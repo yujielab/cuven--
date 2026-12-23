@@ -653,6 +653,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             closeThenAlert(L("无法播放"), e.errorDescription ?? L("服务暂时不可用。请稍后再试。"))
             return true
         }
+        // 一起看借来的，房间已经没了
+        if let e = error as? ExternalShare.Trouble { closeThenAlert(L("无法播放"), e.text); return true }
         if let e = error as? ExternalError, e.isFinal {
             plog("resolve failed: \(e.code)", error: true)
             closeThenAlert(L("无法播放"), e.playbackMessage)
@@ -2180,6 +2182,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                     item.isPlaybackLikelyToKeepUp ? "ok" : "low"))
         guard pos.isFinite, dur.isFinite, dur > 0, pos > 1 else { return }
         ExternalPlayback.shared.progress(req.path, position: pos, paused: p.rate == 0)
+        // 一起看借朋友服务器放的：不留在自己的「继续观看」里
+        if ExternalShare.shared.isBorrowed(req.path) { return }
         // 停着没动过的不再记一遍：换了设备接着看以后，回来把这台停着的播放器关掉，旧位置会带着新的时间盖掉那边的
         if let s = savedAt, s.path == req.path, abs(s.position - pos) < 1 { return }
         savedAt = (req.path, pos)
@@ -2211,7 +2215,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         plog("ended")
         usage.flush(player?.currentItem)
         ExternalPlayback.shared.finished(req.path, position: player?.currentItem?.duration.seconds ?? 0)
-        if req.seriesPath != nil {
+        if ExternalShare.shared.isBorrowed(req.path) {
+            // 一起看借来的：不记（见 saveProgress）
+        } else if req.seriesPath != nil {
             let d = player?.currentItem?.duration.seconds ?? 0, length = d.isFinite && d > 0 ? d : 1
             model?.playback.watched(entry(req, position: length, duration: length), next: nextEntry(after: req))
             savedAt = (req.path, length)
@@ -2467,6 +2473,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 在后台（锁屏听声音、画中画盖在别的 App 上）：先停下，回到前台再关、再说
     private var closingAlert: (title: String, message: String)?
     private var closing: Bool { closingAlert != nil }
+
+    /// 一起看借来的影片没得放了（结束了、对方收回了）：关掉播放器说一声
+    func loanEnded(_ message: String) {
+        guard isOpen || beganPath != nil else { return }
+        closeThenAlert(L("无法继续播放"), message)
+    }
 
     private func closeThenAlert(_ title: String, _ message: String) {
         PlayerLoadingOverlay.shared.hide()

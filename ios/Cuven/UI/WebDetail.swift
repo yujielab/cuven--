@@ -368,9 +368,9 @@ struct MovieDetailView: View {
                     artwork: atv?.background ?? model.backgroundArtString(given) ?? meta?.poster)
     }
 
-    /// 一起看：外接影片只有这台设备连得上那台服务器，别人放不了，不出这一项
+    /// 一起看：自己服务器上的，要是 Emby / Jellyfin 上的（或者片库里也有）才出这一项
     private func inviteAction(_ meta: Meta?) -> ((String) async -> String?)? {
-        guard !video.isExternal else { return nil }
+        guard ExternalShare.shared.invites(video, model) else { return nil }
         return { to in await watchInvite(meta, to: to) }
     }
 
@@ -461,7 +461,7 @@ struct SeriesDetailView: View {
                 if let next, let i = files.firstIndex(of: next.file) { play(index: i) } else if retry { Task { await load() } }
             },
             onRestart: restartAction(next),
-            watchInvite: next == nil || current.isExternal ? nil : { (to: String) async -> String? in
+            watchInvite: next == nil || !ExternalShare.shared.invites(current, model) ? nil : { (to: String) async -> String? in
                 guard let next, let i = files.firstIndex(of: next.file) else { return L("无法播放这一集。") }
                 return await watchInvite(index: i, to: to)
             },

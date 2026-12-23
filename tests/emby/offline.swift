@@ -99,6 +99,7 @@ enum Offline {
         await fragments()
         await reports()
         await errors()
+        await lending()
         print("offline: \(passed) passed, \(failed) failed")
     }
 
@@ -1311,6 +1312,44 @@ enum Offline {
              "外挂的在前，图形的不要")
         same(s?.subtitles.first?.url.absoluteString, "http://nas.local:8096/Videos/1/s%2F1/Subtitles/7/0/Stream.ass", "字幕的地址")
         same(s?.subtitles.map(\.ext), ["ass", "srt", "srt", "vtt", "srt", "ass", "srt", "srt"], "按原来的格式要")
+    }
+
+    // MARK: 一起看借出去的清单（EmbyClient+Share）
+
+    private static func lending() async {
+        let subs: [JSON] = [["Type": "Subtitle", "Codec": "ass", "Index": 7, "IsExternal": true, "Path": "/m/E1.简体.ass"], ["Type": "Subtitle", "Codec": "subrip", "Index": 1],
+                            ["Type": "Subtitle", "Codec": "pgssub", "Index": 8, "IsExternal": true]]
+        func source(_ id: String, _ more: JSON = [:]) -> JSON {
+            ["Id": id, "Path": "/m/E1.mkv", "Container": "mkv", "Size": 5_000_000, "RunTimeTicks": 25_000_000_000, "MediaStreams": subs, "DirectStreamUrl": "/videos/1/x.mkv?api_key=TOKEN"].merging(more) { $1 }
+        }
+        let list: [JSON] = [["Id": "11", "Type": "Episode", "MediaSources": [source("11"), source("b_2", ["Container": "mp4", "Path": "/m/E1.mp4"])]], ["Id": "12", "Type": "Episode", "MediaSources": [source("12", ["VideoType": "BluRay"])]]]
+        let f = Fake { q in q.line == "GET /Shows/9/Episodes" ? page(list) : nil }
+        let season = ExternalSeason(number: 1, key: "S1", count: 3, episodes: [])
+        let got = try? await client(.jellyfin, f).lendable(show: "9", season: season, on: "ab12cd34", wanted: [("11~b_2", "二.mp4"), ("11", "一.mkv"), ("12", "盘"), ("13", "没了")])
+        same(f.asks.count, 1, "一季只问一次"); same(f.asks.first?["SeasonId"], "S1", "按季的编号问")
+        same(got?.map(\.path), ["ext:ab12cd34/11~b_2", "ext:ab12cd34/11"], "照给的先后；光盘、没有了的不在里面")
+        same(got?.map(\.file), ["/Videos/11/stream.mp4?static=true&MediaSourceId=b_2", "/Videos/11/stream.mkv?static=true&MediaSourceId=11"], "地址自己拼，不带主机、令牌")
+        same(got?.last?.subs, [.init(index: 7, ext: "ass", lang: "zh-Hans", name: got?.last?.subs.first?.name)], "只有外挂的文字字幕")
+        same(got?.last?.duration, 2500, "片长"); same(got?.last?.size, 5_000_000, "大小")
+        let json = got.map { "\($0.map(\.json))" } ?? ""
+        ok(!json.isEmpty && !json.contains("TOKEN") && !json.contains("nas.local") && !json.contains("/m/"), "交出去的清单里没有令牌、地址、文件夹")
+        ok(got.map { JSONSerialization.isValidJSONObject($0.map(\.json)) } == true, "写得成 JSON")
+
+        let base = "http://nas.local:8096"
+        var s = ExternalStream(url: URL(string: base + "/Videos/5/stream.mkv?static=true"), container: "mkv", size: 9, item: "5", source: "m5", duration: 60)
+        s.subtitles = [ExternalStreamSubtitle(url: URL(string: base + "/Videos/5/m5/Subtitles/3/0/Stream.srt")!, ext: "srt", lang: "en"),
+                       ExternalStreamSubtitle(url: URL(string: base + "/Videos/5/m5/Subtitles/4/0/Stream.srt#embedded")!, ext: "srt")]
+        same(ExternalShareItem(path: "ext:ab12cd34/5", name: "a.mkv", stream: s)?.subs, [.init(index: 3, ext: "srt", lang: "en")], "正要放的那一份：字幕的编号从地址里认，片子里带的不要")
+        s.container = "iso"; ok(ExternalShareItem(path: "p", name: "a", stream: s) == nil, "镜像不借")
+        s.container = "mkv"; s.url = nil; ok(ExternalShareItem(path: "p", name: "a", stream: s) == nil, "只肯转码的不借")
+        same(ExternalShareItem(path: "p", item: "5", source: nil, name: "a", container: "strm").file, "/Videos/5/stream?static=true", "strm 不写扩展名")
+        func fit(_ source: String?, _ c: String = "mkv") -> Bool { ExternalShareItem(path: "p", item: "5", source: source, name: "a", container: c).isFit }
+        ok(fit("mediasource_5") && fit("ab-1", "") && !fit(nil) && !fit("a/b") && !fit("源") && !fit("a", "mkv,webm"), "后台不收的写法先挑出来")
+        let many = (0..<400).map { ExternalShareItem(path: "ext:ab12cd34/\($0)", item: "\($0)", source: "\($0)", name: "第 \($0) 集 一个很长很长很长的中文名字.mkv", container: "mkv") }
+        func size(_ l: [ExternalShareItem]) -> Int { (try? JSONSerialization.data(withJSONObject: l.map(\.json)))?.count ?? 0 }
+        let mid = ExternalShareItem.fitting(many, around: 100), tail = ExternalShareItem.fitting(many, around: 399), few = Array(many.prefix(24))
+        same(mid.first?.item, "97", "太长的一季：前面留三集"); ok(mid.count > 100 && mid.count <= 200 && size(mid) < 62_000, "后面能装多少装多少", (mid.count, size(mid)))
+        ok(tail.last?.item == "399" && tail.count > 100, "最后一集：往前装"); same(ExternalShareItem.fitting(few, around: 5), few, "平常的一季全带上")
     }
 
     // MARK: 分段列表

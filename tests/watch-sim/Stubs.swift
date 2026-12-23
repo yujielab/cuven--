@@ -370,7 +370,8 @@ struct PlayRequest {
     var seriesPath: String?
     var episode: Int?
     var queue: [PlayRequest] = []
-    init(path: String, name: String, title: String, subtitle: String? = nil, artwork: String? = nil, seriesPath: String? = nil, episode: Int? = nil) {
+    init(path: String, name: String, title: String, subtitle: String? = nil, artwork: String? = nil, seriesPath: String? = nil, episode: Int? = nil, queue: [PlayRequest] = []) {
+        self.queue = queue
         self.path = path; self.name = name; self.title = title; self.subtitle = subtitle
         self.artwork = artwork; self.seriesPath = seriesPath; self.episode = episode
     }
@@ -403,7 +404,7 @@ enum DemoData { static let enabled = false }
     static func present(joining: WatchJoinTicket? = nil, invite: String? = nil, entry: Bool = false) { if let invite { opened.append(invite) } }
     static func dismiss(_ done: @escaping () -> Void) { done() }
 }
-struct EpisodeFile { var path: String; var name: String; var ep: Int? }
+struct EpisodeFile { var path: String; var name: String; var ep: Int?; var text: String? { ep.map { "第 \($0) 集" } } }
 final class APIClient: Sendable {
     static let shared = APIClient()
     func episodes(seriesPath: String) async throws -> [EpisodeFile] { [] }
@@ -420,10 +421,64 @@ final class TokenBroker: Sendable {
     }
 }
 
+/// 借用服务器那一头（真的在 External/ExternalShare.swift，连服务器的那些另外测）：清单用真的 ExternalDesk
+@MainActor final class ExternalShare {
+    static let shared = ExternalShare()
+    struct Trouble: Error { var text: String }
+    let desk = ExternalDesk()
+    /// 自己有哪几台服务器
+    var servers = Set<String>()
+    var lendDelay = 0.3
+    var trouble: String?
+    var lent: [String] = [], released: [Bool] = [], room: String?
+    private var host = false, borrowed = Set<String>()
+
+    nonisolated static func sameShow(_ a: String?, _ b: String?) -> Bool {
+        guard let x = a.flatMap(ExternalPath.tv), let y = b.flatMap(ExternalPath.tv) else { return false }
+        return x.server == y.server && x.show == y.show
+    }
+    func library(for r: PlayRequest, _ m: AppModel) async -> PlayRequest? { nil }
+    func refusal(_ r: PlayRequest) -> String? { owns(r.path) ? nil : "不行" }
+    func lend(_ r: PlayRequest) async throws -> [String: Any] {
+        lent.append(r.path)
+        try? await Task.sleep(for: .milliseconds(Int(lendDelay * 1000)))
+        if let trouble { throw Trouble(text: trouble) }
+        let season = r.seriesPath.flatMap { ExternalPath.tv($0)?.season }
+        let items = season.map { s in (1...3).map { "ext:srv00001/s\(s)e\($0)" } } ?? [r.path]
+        return ["consent": 1, "server": ["base": "https://secret.example.com", "token": "SECRET"], "items": items.map { ["path": $0, "name": ($0 as NSString).lastPathComponent + ".mkv"] }]
+    }
+    func placed(in c: String) { room = c }
+    func release(over: Bool) { released.append(over); desk.clear(); host = false }
+    func sweep(gone: (String) async -> Bool) async {}
+    func take(_ s: [String: Any]?, room: String, host: Bool) { self.host = host; desk.put(s, room: room) }
+    func has(_ p: String) -> Bool { desk.item(p) != nil }
+    func owns(_ p: String) -> Bool { ExternalPath.server(of: p).map { servers.contains($0) } ?? false }
+    func isBorrowed(_ p: String?) -> Bool { p.map { borrowed.contains($0) } ?? false }
+    func opening(_ p: String) { if has(p), !host, !owns(p) { borrowed.insert(p) } else { borrowed.remove(p) } }
+    func name(of p: String) -> String? { desk.item(p)?.name }
+    func queue(after r: PlayRequest) -> [PlayRequest] {
+        let all = desk.items
+        guard r.seriesPath != nil, let i = all.firstIndex(where: { $0.path == r.path }) else { return [] }
+        return all[(i + 1)...].map { PlayRequest(path: $0.path, name: $0.name, title: r.title, seriesPath: r.seriesPath) }
+    }
+}
+@MainActor final class ExternalCloud { static let shared = ExternalCloud(); var agreed = true; var asked = 0; func consent() async -> Bool { asked += 1; return agreed } }
+@MainActor final class ExternalPlayback {
+    static let shared = ExternalPlayback()
+    var warmed: [String] = [], closes = 0
+    func prepare(_ p: String, name: String) { warmed.append(p) }
+    func closed() { closes += 1 }
+}
+
 /// 播放器那一头：一起看要开播时造一个假播放器交给引擎（照 Player.swift 的 show() 的顺序）
 @MainActor final class PlayerCoordinator {
     static let shared = PlayerCoordinator()
     var isPreparingStart = false
+    var isOpen: Bool { player != nil }
+    /// 借来的影片没得放了：播放器关掉时说的
+    var ended: [String] = []
+    func loanEnded(_ why: String) { ended.append(why); player?.pause(); player = nil }
+    var last: PlayRequest?
     var player: AVPlayer?
     var released = false
     /// 改法里新加的：片源还没好就散了，好了照常放
@@ -436,6 +491,8 @@ final class TokenBroker: Sendable {
     /// 自己接到下一集（自动接着放）
     func next(_ r: PlayRequest) { show(r) }
     private func show(_ r: PlayRequest) {
+        last = r
+        ExternalShare.shared.opening(r.path)
         let party = WatchParty.shared.startPoint(for: r)
         let p = AVPlayer(at: party?.pos ?? 0)
         let item = AVPlayerItem()

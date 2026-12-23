@@ -22,6 +22,40 @@ import Foundation
     var commands: [String] = []      // 收到的操作带位置
     var loading = false, resumeOnLoaded = true
     var roomInfo: [String: Any]?     // GET /v1/rooms/… 回什么（nil：连不上）
+    // 借用服务器（房间服务的 share）
+    var share: [String: Any]?        // 发给大家的那一份
+    var knowsShare = true            // false：后台还不会借
+    var tickets = 0
+    var tooOld = false
+    var urls: [String] = []          // 连接的地址
+    var posted: [(line: String, body: [String: Any])] = []
+    var refuse: String?              // 建房、换一份时回的错误码
+    var sent: [String] = []          // WebSocket 上收到的原文
+    func lend(_ paths: [String]) {
+        tickets += 1
+        share = ["ticket": "T\(tickets)", "items": paths.enumerated().map { ["n": $0.offset, "path": $0.element, "name": ($0.element as NSString).lastPathComponent + ".mkv", "container": "mkv", "subs": []] }]
+    }
+    func revoke() { share = nil; send(["t": "share", "share": NSNull()]) }
+    /// 建房、换一份。nil：不归这里
+    func http(_ r: URLRequest) -> (Int, [String: Any])? {
+        let path = r.url?.path ?? "", method = r.httpMethod ?? "GET"
+        guard method == "PUT" || (method == "POST" && path.hasPrefix("/v1/rooms")) else { return nil }
+        let body = (r.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] ?? [:]
+        posted.append((method + " " + path, body))
+        if path.hasSuffix("/invite") { return (200, ["user": ["id": "u9", "name": "小红"]]) }
+        if let refuse { return (409, ["error": refuse, "message": "x"]) }
+        if knowsShare, let s = body["share"] as? [String: Any], let items = s["items"] as? [[String: Any]] {
+            lend(items.compactMap { $0["path"] as? String })
+            if method == "PUT", let share { send(["t": "share", "share": share]) }
+        }
+        if method == "POST" {
+            media = body["media"] as? [String: Any] ?? media
+            started = false
+            alone = true
+            setState(["playing": false, "pos": 0.0, "at": now, "cause": "created"])
+        }
+        return (200, ["code": "ROOM", "ok": true])
+    }
     func member(_ ev: String) {
         send(["t": "member", "ev": ev, "member": ["id": "other", "uid": "other-u", "name": "小明"]])
     }
@@ -64,9 +98,13 @@ import Foundation
     func handle(_ text: String) {
         guard let d = text.data(using: .utf8), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let t = o["t"] as? String else { return }
         let n = now
+        sent.append(text)
         switch t {
         case "hello":
-            send(["t": "welcome", "you": ["id": "me", "uid": "me-u"], "s": n,
+            if tooOld { return send(["t": "error", "code": "update_required", "message": "请先更新 Cuven，再加入这次一起看。"]) }
+            tickets += 1
+            if share != nil { share?["ticket"] = "T\(tickets)" }
+            send(["t": "welcome", "share": share ?? NSNull(), "you": ["id": "me", "uid": "me-u"], "s": n,
                   "room": ["host": alone ? ["id": "me-u", "name": "我"] : ["id": "other-u", "name": "小明"], "started": started, "media": media, "joinUntil": n + 600_000],
                   "members": alone ? [["id": "me", "uid": "me-u", "name": "我"]] : [["id": "me", "uid": "me-u", "name": "我"], ["id": "other", "uid": "other-u", "name": "小明"]],
                   "invited": [], "chat": [], "state": state])
@@ -112,7 +150,14 @@ import Foundation
                 waitFrom = state["pos"] as? Double ?? 0
                 resume("resume")
             }
+        case "start":
+            started = true
+            loading = true
+            setState(["playing": false, "pos": (o["pos"] as? NSNumber)?.doubleValue ?? 0, "at": n, "cause": "start"])
+            broadcastState()
         case "media":
+            if let p = (o["media"] as? [String: Any])?["path"] as? String, p.hasPrefix("ext:"),
+               !((share?["items"] as? [[String: Any]])?.contains { $0["path"] as? String == p } ?? false) { received.append("media-refused"); return }
             received.append("media")
             media = o["media"] as? [String: Any] ?? media
             loading = true
@@ -165,8 +210,11 @@ import Foundation
 final class FakeSession: Sendable {
     struct NoNet: Error {}
     @MainActor static var sockets = 0
-    @MainActor func webSocketTask(with r: URLRequest) -> FakeSocket { FakeSession.sockets += 1; return FakeSocket() }
+    @MainActor func webSocketTask(with r: URLRequest) -> FakeSocket { FakeSession.sockets += 1; FakeServer.shared.urls.append(r.url?.absoluteString ?? ""); return FakeSocket() }
     func data(for r: URLRequest) async throws -> (Data, URLResponse) {
+        if let (st, o) = await MainActor.run(body: { FakeServer.shared.http(r) }) {
+            return (try JSONSerialization.data(withJSONObject: o), HTTPURLResponse(url: r.url!, statusCode: st, httpVersion: nil, headerFields: nil)!)
+        }
         guard let o = await MainActor.run(body: { FakeServer.shared.roomInfo }) else { throw NoNet() }
         let st = o["status"] as? Int ?? 200
         return (try JSONSerialization.data(withJSONObject: o), HTTPURLResponse(url: r.url!, statusCode: st, httpVersion: nil, headerFields: nil)!)
