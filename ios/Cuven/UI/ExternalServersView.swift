@@ -466,7 +466,7 @@ struct ExternalServerSheet: View {
         .animation(DSMotion.fade, value: offersQuick)
         // 地址填完（光标挪走了）才问，不拿填到一半的域名到处试。没接入云端的不问：地址不发出去
         .task(id: focus == .address ? nil : place) {
-            guard let place, ExternalCloud.shared.agreed, known?.address != place else { return }
+            guard let place, ExternalCloud.shared.pools, known?.address != place else { return }
             await look(place)
             if known?.has == true { quick = true }
         }
@@ -497,10 +497,10 @@ struct ExternalServerSheet: View {
     /// 照现在的地址问过的：有没有
     private var asked: Bool? { known.flatMap { $0.address == place ? $0.has : nil } }
 
-    /// 接入了的：云端有这台才出现。没接入的：填了地址就出现，打开时先看数据单子
+    /// 同意过新的说明的：云端有这台才出现。还没有的：填了地址就出现，打开时先看数据单子
     private var offersQuick: Bool {
         guard place != nil, ExternalCloud.shared.user != nil, !done else { return false }
-        return ExternalCloud.shared.agreed ? asked == true || asked == false && quickAsked : focus != .address
+        return ExternalCloud.shared.pools ? asked == true || asked == false && quickAsked : focus != .address
     }
     /// 是人打开了开关、才去问的：没有的话要说一声，不能悄悄不见了
     @State private var quickAsked = false
@@ -512,8 +512,8 @@ struct ExternalServerSheet: View {
         guard asked == nil else { return }
         quickAsked = true
         Task {
-            if !ExternalCloud.shared.agreed { await ExternalCloud.shared.turnOn() }
-            guard ExternalCloud.shared.agreed else { quick = false; quickAsked = false; return }
+            if !ExternalCloud.shared.pools { await ExternalCloud.shared.turnOn() }
+            guard ExternalCloud.shared.pools else { quick = false; quickAsked = false; return }
             await look(place)
             quick = asked == true
         }
