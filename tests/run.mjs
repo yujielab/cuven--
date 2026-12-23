@@ -166,6 +166,22 @@ console.log('\n■ H.264 / AV1 / 字幕 / 异常');
   const nc = await H.call(`/hls/${H.token('/Movies/nocues.mkv')}/master.m3u8`);
   ok(nc.status === 422, `没有 Cues 的文件 → ${nc.status}`);
   const b = `/hls/${H.token('/Movies/hdr10_multi.mkv')}/`;
+  // v25.50：接着放的带 ?t=秒：主列表多一行起点，先取的是那一段；不带、写错了、在头尾的和以前一模一样
+  {
+    const at = async q => (await (await H.call(b + 'master.m3u8' + q)).text());
+    const settle = async () => { while (H.pending.length) await Promise.all(H.pending.splice(0)); };
+    await settle(); caches.default.m.clear();
+    const plain = await at('');
+    await settle();
+    const segs = () => [...caches.default.m.keys()].map(k => /seg2\/[^/]+\/v\/(\d+)$/.exec(k)).filter(Boolean).map(m => +m[1]).sort((x, y) => x - y);
+    const first = segs();
+    caches.default.m.clear();
+    const later = await at('?t=13.5');
+    await settle();
+    ok(!plain.includes('EXT-X-START') && later.includes('\n#EXT-X-START:TIME-OFFSET=13.500\n') && later.replace('#EXT-X-START:TIME-OFFSET=13.500\n', '') === plain, '接着放：主列表只多一行起点');
+    ok(first[0] === 0 && segs().length > 0 && !segs().includes(0), `接着放：先取的是断点那一段 ${first} → ${segs()}`);
+    ok((await Promise.all(['?t=0', '?t=1', '?t=abc', '?t=99999', '?t=-5', '?t=1e3', '?t='].map(at))).every(x => x === plain), '写错的、开头的、片尾以后的不算');
+  }
   ok((await H.call(b.replace(/\.([0-9a-f]{8})/, '.deadbeef') + 'master.m3u8')).status === 401, '错误签名 → 401');
   ok((await H.call(b + 'zzzz/v.m3u8')).status === 410, '过期播放列表 → 410');
   const idh = /\n([^/\n]+)\/v\.m3u8/.exec(await (await H.call(b + 'master.m3u8')).text())[1];

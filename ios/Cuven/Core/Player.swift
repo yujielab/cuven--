@@ -1023,8 +1023,10 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
         controller?.tabletop.model.keyframeSource = keyframes
 
-        // 外接影片接着放：叫播放器一上来就读断点那一段（ExternalReel.url）。跳过去还是照旧在准备好以后做，落在同一处
-        let from = s.external && !s.converted && s.compatApplied == .off ? resumeOverride ?? WatchParty.shared.startPoint(for: req)?.pos ?? startPosition(req) : nil
+        // 接着放：叫播放器一上来就读断点那一段（ExternalReel.url；片库的由 Stream v25.50 写进主列表），不先把开头下一遍。
+        // 跳过去还是照旧在准备好以后做，落在同一处。预先缓存的、改过兼容标记的、服务器转码的，主列表不是这两处出的，不带
+        let from = s.isHLS && !s.converted && !(s.precached && !s.external) && s.compatApplied == .off
+            ? resumeOverride ?? WatchParty.shared.startPoint(for: req)?.pos ?? startPosition(req) : nil
         let url = ExternalReel.url(s.url, from: from)
         let item = AVPlayerItem(asset: AVURLAsset(url: url))
         item.externalMetadata = metadata(req)
