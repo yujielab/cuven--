@@ -331,8 +331,8 @@ export async function ahead({ App, ok, sh, at, get, VX }) {
     line.close();
   }
 
-  // ── 光盘镜像：放服务器上的往前存，下载在本机的不再存一份 ──
-  {
+  // ── 光盘镜像：放服务器上的往前存，下载在本机的不再存一份（清单里认光盘要解码库） ──
+  if (VX) {
     const iso = at('ahead.iso'), dir = at('kept-ahead'), app = new App();
     fs.writeFileSync(iso, Disc.image({ 'Movie/film.mkv': fs.readFileSync(at('ahead.mkv')) }, { bluray: false }));
     fs.rmSync(dir, { recursive: true, force: true });

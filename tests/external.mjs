@@ -603,7 +603,8 @@ async function tracks() {
   for (let i = 0; i < 9; i++) delay[`m${i}.srt`] = 1300;
   let t0 = Date.now(), o = await app.ask('raw', { url: dav.address + '/a.mp4', subtitles: [...Array(8).keys()].map(i => sub(`m${i}.srt`, ['fr', 'en', 'zh-Hant', 'de', 'zh-Hans', 'it', 'es', 'ja'][i])) });
   const spent = Date.now() - t0, probe = async u => JSON.parse((await sh('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', u])).out).streams.filter(x => x.codec_type === 'subtitle').length;
-  ok(hits.slice(0, 4).map(h => h.n).join() === 'm4.srt,m2.srt,m1.srt,m0.srt' && most === 2, 'MP4：默认的先取，再繁体、英文，一次两条', [hits.map(h => h.n), most]);
+  // 头两条是一起发的，谁先到不一定
+  ok(hits.slice(0, 2).map(h => h.n).sort().join() === 'm2.srt,m4.srt' && hits.slice(2, 4).map(h => h.n).join() === 'm1.srt,m0.srt' && most === 2, 'MP4：默认的先取，再繁体、英文，一次两条', [hits.map(h => h.n), most]);
   const first = await probe(o.url);
   ok(spent < 5500 && first >= 4 && first < 8, 'MP4：最多等四秒', [spent, first]);
   await sleep(2500);
