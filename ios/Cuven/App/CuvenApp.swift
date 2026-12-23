@@ -312,9 +312,9 @@ struct RootView: View {
         .modifier(PadTabStyle(wide: window.width >= DSMetrics.xlWidth))
         // 分享来的链接（隔空投送的 cuven://movie/…）：切到主页、推进那一部的详情页（DeepLink）
         .onOpenURL { url in
-            // 一起看的邀请（cuven://watch/房间码）：打开等候室，不换标签
+            // 一起看的邀请（cuven://watch/房间码?key=…）：打开等候室，不换标签
             if let code = WatchLink.code(from: url) {
-                WatchParty.shared.openInvite(code: code, model: model)
+                WatchParty.shared.openInvite(code: code, key: WatchLink.key(from: url), model: model)
                 return
             }
             openLink(url)

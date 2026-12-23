@@ -1793,6 +1793,7 @@
   "邀请已过期": "The invite has expired",
   "邀请有效期": "Invite Expires In",
   "邀请没有发出去": "Couldn’t send the invite",
+  "邀请链接不完整。请让对方重新发给你。": "This invite link is incomplete. Ask your friend to send it again.",
   "部分平台暂时无法搜索：%@。请稍后再试。": "Some platforms can’t be searched right now: %@. Try again later.",
   "都市": "Urban",
   "配音": "Dubbed",

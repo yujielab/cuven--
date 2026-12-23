@@ -21,9 +21,10 @@ if (spawnSync(swiftc, ['--version']).status !== 0) { console.log('watch-sim: 找
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'watch-sim-'));
 const src = f => fs.readFileSync(path.join(ROOT, 'ios/Cuven/Core', f), 'utf8');
 // 引擎原样用，只换掉系统的框架和网络连接；末尾接上测试要看的几个内部量
+const views = fs.readFileSync(path.join(ROOT, 'ios/Cuven/UI/WatchPartyViews.swift'), 'utf8'), link = views.indexOf('\nenum WatchLink {');
 const engine = src('WatchParty.swift').replace(/^import (AVFoundation|UIKit)$/gm, '')
   .replaceAll('URLSession(configuration: .default)', 'FakeSession()').replaceAll('URLSessionWebSocketTask', 'FakeSocket')
-  + '\n' + fs.readFileSync(path.join(HERE, 'watch-sim/Hooks.swift'), 'utf8');
+  + views.slice(link, views.indexOf('\n}\n', link) + 3) + fs.readFileSync(path.join(HERE, 'watch-sim/Hooks.swift'), 'utf8');
 fs.writeFileSync(path.join(dir, 'WatchParty.swift'), engine);
 fs.writeFileSync(path.join(dir, 'WatchSync.swift'), src('WatchSync.swift'));
 // 借用服务器的路径、清单和票：用真的那几份

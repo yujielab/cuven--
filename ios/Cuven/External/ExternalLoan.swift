@@ -62,7 +62,7 @@ final class ExternalDesk: @unchecked Sendable {
 /// 借来的影片怎么取：ExternalHTTP 的每个请求先过这里，换上现在的地址和票。票只给 Cuven 的房间服务。
 /// 断线重连、换季以后票会换：旧的不认了就等新的，手上开着的影片接着读，不用重开
 struct ExternalLoan: Sendable {
-    static let header = "X-Watch-Ticket"
+    static let header = "X-Watch-Token"
 
     let desk: ExternalDesk
     /// 房间服务（Backend.watchBase）

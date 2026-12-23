@@ -221,7 +221,9 @@ final class WatchParty {
 
     var isHost: Bool { meUID != nil && meUID == hostID }
     var inRoom: Bool { phase != .idle }
-    var inviteURL: URL? { code.map { Self.base.appendingPathComponent("w").appendingPathComponent($0) } }
+    var inviteURL: URL? { code.map { Self.at("w/" + $0, linkKeys[$0].map { [URLQueryItem(name: "key", value: $0)] } ?? []) } }
+    /// 房间码 → 邀请链接里的钥匙：点开的链接里带来的，自己建房、进房间时后台给的。放着朋友服务器上的影片的房间，光有房间码进不去
+    private var linkKeys: [String: String] = [:]
     /// 房间正在等谁缓冲（大家停着等他）
     var waitingName: String? { !state.playing && state.cause == "wait" ? state.byName : nil }
     /// 画面上那一条：「等待 某某…」；等的是自己就说「正在缓冲，大家在等你…」
@@ -444,10 +446,10 @@ final class WatchParty {
         return nil
     }
 
-    /// 用户自己服务器上的海报、剧照：地址不发给别人。只有 TMDB 和 Cuven 自己的能发
+    /// 用户自己服务器上的海报、剧照：地址不发给别人。只有 TMDB、Apple 和 Cuven 自己的能发
     nonisolated static func publicArt(_ s: String?) -> String? {
         guard let s, let u = URL(string: s), u.scheme == "https", u.user == nil, let h = u.host?.lowercased(),
-              h == "image.tmdb.org" || h == "cuven.us" || h.hasSuffix(".cuven.us") else { return nil }
+              h == "image.tmdb.org" || h == "cuven.us" || h.hasSuffix(".cuven.us") || h.hasSuffix(".mzstatic.com") else { return nil }
         return s
     }
 
@@ -474,6 +476,7 @@ final class WatchParty {
             }
             guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any], let c = o["code"] as? String else { throw WatchError.network }
             code = c
+            linkKeys[c] = Self.linkKey(o["url"])
             if lending != nil { ExternalShare.shared.placed(in: c) }
             connect()
             return lending == nil ? nil : await lendingTaken(m.path, c)
@@ -562,10 +565,11 @@ final class WatchParty {
         if !inRoom { lastError = nil }
     }
 
-    /// 邀请链接：先打开等候室，看看是什么房间，再点「加入」
-    func openInvite(code c: String, model: AppModel) {
+    /// 邀请链接：先打开等候室，看看是什么房间，再点「加入」。key：链接里的钥匙
+    func openInvite(code c: String, key: String? = nil, model: AppModel) {
         if DemoData.enabled { return }
         self.model = model
+        if let key { linkKeys[c] = key }
         // 还没登录：登录以后再打开（CuvenApp 登录时调 loggedIn）
         if TokenBroker.stored() == nil {
             pendingInvite = c
@@ -606,7 +610,7 @@ final class WatchParty {
     /// 加入前看看是什么房间（等候室里的确认页）
     func info(code: String) async -> Result<RoomInfo, WatchError> {
         do {
-            let data = try await call("GET", "v1/rooms/\(code)")
+            let data = try await call("GET", "v1/rooms/\(code)", query: pass(code))
             guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let room = o["room"] as? [String: Any], let m = Self.media(from: room["media"] as? [String: Any]) else { return .failure(.network) }
             let host = Self.personName((room["host"] as? [String: Any])?["name"]) ?? L("朋友")
@@ -927,14 +931,31 @@ final class WatchParty {
 
     // MARK: HTTP
 
-    private func call(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: Double = 15) async throws -> Data {
+    private static func at(_ path: String, _ query: [URLQueryItem]) -> URL {
+        let url = base.appendingPathComponent(path)
+        guard !query.isEmpty, var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        c.queryItems = query
+        return c.url ?? url
+    }
+
+    /// 后台给的邀请链接里的钥匙
+    private static func linkKey(_ link: Any?) -> String? {
+        (link as? String).flatMap { URL(string: $0) }.flatMap(WatchLink.key)
+    }
+
+    /// 进这个房间要带的：x=1 是说这个 App 会放借来的影片（朋友服务器上的），key 是链接里的钥匙
+    private func pass(_ code: String) -> [URLQueryItem] {
+        [URLQueryItem(name: "x", value: "1")] + (linkKeys[code].map { [URLQueryItem(name: "key", value: $0)] } ?? [])
+    }
+
+    private func call(_ method: String, _ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil, timeout: Double = 15) async throws -> Data {
         let token: String
         switch await TokenBroker.shared.token() {
         case .success(let t): token = t
         // 换不到令牌：登录没了才说「请先登录」；只是连不上就照连不上说（以前一律说「请先登录。」）
         case .failure(let f): throw f.status == 401 ? WatchError.signedOut : WatchError.network
         }
-        var r = URLRequest(url: Self.base.appendingPathComponent(path))
+        var r = URLRequest(url: Self.at(path, query))
         r.httpMethod = method
         r.timeoutInterval = timeout
         r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -973,15 +994,25 @@ final class WatchParty {
         }
     }
 
+    /// 不让进的几种：接口回的、连上以后说的都是这几个码。只认码，话自己说
+    private static func refusal(_ code: String?) -> WatchError? {
+        switch code {
+        case "update_required": return .refused(L("请先更新 Cuven，再加入这次一起看。"))
+        case "link_required": return .refused(L("邀请链接不完整。请让对方重新发给你。"))
+        case "full": return .full
+        default: return nil
+        }
+    }
+
     private static func error(status: Int, data: Data?) -> WatchError {
         let o = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        if let e = refusal(o?["error"] as? String) { return e }
         // 借用服务器的那几种：只认码，话自己说
         switch o?["error"] as? String {
         case "share_unreachable": return .refused(L("Cuven 云端无法连接此服务器，无法一起看。"))
         case "share_mismatch": return .refused(L("此地址上的服务器已更换，无法一起看。请在「我的服务器」中重新登录。"))
         case "share_refused": return .refused(L("服务器拒绝了 Cuven 云端的访问，无法一起看。"))
         case "share_invalid": return .refused(L("无法一起看这部影片。"))
-        case "update_required": return .refused(L("请先更新 Cuven，再加入这次一起看。"))
         default: break
         }
         switch (status, o?["error"] as? String) {
@@ -990,6 +1021,8 @@ final class WatchParty {
         case (409, _): return .full
         case (410, "ended"): return .ended
         case (410, _): return .expired
+        // 问得太多：过一会儿再试，不是没网
+        case (429, _): return .server("")
         default:
             if let m = o?["message"] as? String, !m.isEmpty { return .server(m) }
             return .network
@@ -1028,11 +1061,7 @@ final class WatchParty {
             }
             guard gen == self.socketGen else { return }
             // 带上这台设备的编号：同一个账户的几台设备各算一个人，不会互相挤掉
-            var comps = URLComponents(url: Self.base.appendingPathComponent("v1/rooms/\(code)/ws"), resolvingAgainstBaseURL: false)
-            // x=1：这个 App 会放借来的影片（朋友服务器上的）
-            comps?.queryItems = [URLQueryItem(name: "d", value: Self.deviceID), URLQueryItem(name: "x", value: "1")]
-            guard let url = comps?.url else { return }
-            var r = URLRequest(url: url)
+            var r = URLRequest(url: Self.at("v1/rooms/\(code)/ws", [URLQueryItem(name: "d", value: Self.deviceID)] + self.pass(code)))
             r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             r.timeoutInterval = 20
             let task = self.session.webSocketTask(with: r)
@@ -1064,8 +1093,9 @@ final class WatchParty {
         guard gen == socketGen, inRoom else { return }
         connected = false
         pingTask?.cancel()
-        // 握手就被拒（房间不在了、满了、过期了）：不重试。已经在房间里的（重连时被拒）：是这次一起看结束了 / 登录过期了，不是邀请失效
-        if let http = task.response as? HTTPURLResponse, (400..<500).contains(http.statusCode) {
+        // 握手就被拒（房间不在了、满了、过期了）：不重试。已经在房间里的（重连时被拒）：是这次一起看结束了 / 登录过期了，不是邀请失效；
+        // 只是问得太多（429）的，过一会儿接着连
+        if let http = task.response as? HTTPURLResponse, (400..<500).contains(http.statusCode), meID == nil || http.statusCode != 429 {
             var e = Self.error(status: http.statusCode, data: nil)
             if meID != nil {
                 if http.statusCode == 404 || http.statusCode == 410 { e = .ended } else if http.statusCode == 401 { e = .sessionExpired }
@@ -1208,6 +1238,7 @@ final class WatchParty {
             meID = you?["id"] as? String
             meUID = (you?["uid"] as? String) ?? meID
             if let c = code {
+                linkKeys[c] = Self.linkKey(o["link"])
                 let host = ((o["room"] as? [String: Any])?["host"] as? [String: Any])?["id"] as? String
                 ExternalShare.shared.take(o["share"] as? [String: Any], room: c, host: host != nil && host == meUID)
             }
@@ -1414,9 +1445,9 @@ final class WatchParty {
                 lastError = by.map { L("\($0) 结束了一起看。") } ?? L("这次一起看已结束。")
             }
         case "error":
-            // 这个版本放不了对方服务器上的影片：说完它就断开，不再重连
-            if o["code"] as? String == "update_required" {
-                fail(.refused(L("请先更新 Cuven，再加入这次一起看。")))
+            // 不让进的（这个版本放不了对方服务器上的影片、链接不完整、坐满了）：说完它就断开，不再重连
+            if let e = Self.refusal(o["code"] as? String) {
+                fail(e)
                 return
             }
             // 换季时房间没收下新的那一集

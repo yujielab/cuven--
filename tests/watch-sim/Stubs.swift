@@ -18,6 +18,9 @@ enum L10n {
     static func t(_ s: String) -> String { s }
 }
 
+/// 邀请链接（WatchLink）用的前缀
+enum DeepLink { static let scheme = "cuven" }
+
 // MARK: CoreMedia
 struct CMTime: Equatable {
     var seconds: Double

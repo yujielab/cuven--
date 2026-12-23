@@ -33,6 +33,10 @@ final class ExternalCloud {
         var erase: Int64?
         /// 保管处记下同意了
         var told = false
+        /// 别的设备关掉的：到这时候（秒）替它看一眼云端真的清空了没有。那台可能没说成，也可能再没打开过
+        var sweep: Double?
+        /// 这次同意是在这台设备上点的：什么时候（秒，这台自己的钟，只拿来算过了多久）。从账户里来的没有
+        var tapped: Double?
         /// 这台设备上移除了、还没告诉云端的
         var removals: [String: Int64] = [:]
         /// 云端说移除了的
@@ -116,7 +120,7 @@ final class ExternalCloud {
     }
 
     func appActive() {
-        guard user != nil, state.erase != nil || (Date().timeIntervalSince1970 - state.pulled > 600 && Date() >= quiet) else { return }
+        guard user != nil, state.erase != nil || state.sweep != nil || (Date().timeIntervalSince1970 - state.pulled > 600 && Date() >= quiet) else { return }
         kick(pull: true)
     }
 
@@ -186,7 +190,7 @@ final class ExternalCloud {
     func agree() async {
         guard user != nil, !agreed else { return }
         state.consent = max(CloudClock.now, (state.withdrawn ?? 0) + 1)
-        (state.asked, state.declined, state.told) = (true, false, false)
+        (state.asked, state.declined, state.told, state.tapped) = (true, false, false, Date().timeIntervalSince1970)
         started()
         CloudSync.shared.push(.external)
     }
@@ -229,6 +233,12 @@ final class ExternalCloud {
         state = s
         copy = ExternalDoc()
         save()
+    }
+
+    /// 云端说已经关掉了（别的设备关的，后台清掉的）：这台也停，账户数据里那一份跟着关
+    private func closed(_ at: Int64) {
+        ended(max(at, state.consent ?? 0))
+        CloudSync.shared.push(.external)
     }
 
     // MARK: 服务器加了、改了、删了
@@ -301,6 +311,11 @@ final class ExternalCloud {
         let mine = epoch
         guard let uid = user else { return }
         func live() -> Bool { mine == epoch && user == uid }
+        if let t = state.sweep, Date().timeIntervalSince1970 >= t {
+            state.sweep = nil
+            if !agreed, state.erase == nil { state.erase = state.withdrawn }
+            save()
+        }
         if state.erase != nil {
             guard await erase(uid, live), live() else { return }
         }
@@ -333,7 +348,7 @@ final class ExternalCloud {
         return true
     }
 
-    private struct Trouble: Decodable { var error: String?; var withdrawn: Int64? }
+    private struct Trouble: Decodable { var error: String?; var withdrawn: Int64?; var now: Int64? }
     private static func trouble(_ d: Data) -> Trouble { (try? JSONDecoder().decode(Trouble.self, from: d)) ?? Trouble() }
 
     /// 全部删掉。隔了一阵再试的：先看看别的设备是不是又打开了，是的话那边后来的那一次算数
@@ -342,7 +357,7 @@ final class ExternalCloud {
         if !erasing {
             let (code, d) = await send(uid, "GET", "/v1/servers", nil)
             guard live(), code == 200, let s = try? JSONDecoder().decode(CloudServers.self, from: d) else { return false }
-            if let c = s.consent, c > at { state.erase = nil; save(); return true }
+            guard let c = s.consent, c <= at else { state.erase = nil; save(); return true }
         }
         erasing = false
         let (code, d) = await send(uid, "DELETE", "/v1/servers", nil)
@@ -359,26 +374,31 @@ final class ExternalCloud {
         return true
     }
 
-    /// 告诉保管处同意了
+    /// 告诉保管处同意了。它关掉过的话，要说得出最后一次是什么时候关的才算数（几台设备的钟不一样，不拿时刻比先后）
     private func tell(_ uid: String, _ live: () -> Bool) async -> Bool {
+        var seen = state.withdrawn
         for turn in 0..<2 {
-            guard let at = state.consent, let body = try? JSONSerialization.data(withJSONObject: ["consent": ["version": Self.version, "at": at]]) else { return false }
+            guard let at = state.consent else { return false }
+            var consent: [String: Any] = ["version": Self.version, "at": at]
+            if let seen { consent["withdrawn"] = seen }
+            guard let body = try? JSONSerialization.data(withJSONObject: ["consent": consent]) else { return false }
             let (code, d) = await send(uid, "PUT", "/v1/servers", body)
             guard live() else { return false }
             if (200..<300).contains(code) { state.told = true; save(); return true }
-            guard code == 409 else { _ = rest(code); return false }
-            var w = Self.trouble(d).withdrawn
-            if w == nil {
-                let (code, d) = await send(uid, "GET", "/v1/servers", nil)
-                guard live() else { return false }
-                if code == 200 { w = (try? JSONDecoder().decode(CloudServers.self, from: d))?.withdrawn }
+            let why = Self.trouble(d)
+            guard code == 409, let w = why.withdrawn else { _ = rest(code); return false }
+            // 等回话的这会儿，别的设备新点的同意到了：按新的那次再来
+            guard state.consent == at else { again = true; return false }
+            guard let tapped = state.tapped else {
+                // 从账户里来的同意：点的那台可能正要告诉云端，过一阵再看；比关掉的还早的就是关掉了
+                if w < at { quiet = Date().addingTimeInterval(600) } else { closed(w) }
+                return false
             }
-            guard let w, w >= at else { return false }
-            // 刚点的同意、只差一点：是两边的钟对不上。差得多的是别的设备后来关掉了
-            guard turn == 0, CloudClock.now - at < 60_000, w - at < 600_000 else { ended(w); return false }
-            state.consent = w + 1
-            save()
-            CloudSync.shared.push(.external)
+            // 在这台点的，按点了多久算：关掉以后才点的，只是这台还不知道它是什么时候关的，说对了再来一次；关掉以前点的不算
+            let age = max(0, Date().timeIntervalSince1970 - tapped) * 1000
+            guard turn == 0, Double(why.now ?? CloudClock.now) - age > Double(w) - 5000 else { closed(w); return false }
+            seen = w
+            if w >= at { state.consent = w + 1; save(); CloudSync.shared.push(.external) }
         }
         return false
     }
@@ -400,7 +420,7 @@ final class ExternalCloud {
             case (200..<300, _):
                 break
             case (403, "consent_required"):
-                if let w = why.withdrawn, w >= state.consent ?? 0 { ended(w); return false }
+                if state.told, let w = why.withdrawn { closed(w); return false }
                 state.told = false
                 save()
                 quiet = Date().addingTimeInterval(600)
@@ -470,7 +490,11 @@ final class ExternalCloud {
         let (code, d) = await send(uid, "GET", "/v1/servers", nil)
         guard live() else { return nil }
         guard code == 200, let all = try? JSONDecoder().decode(CloudServers.self, from: d) else { _ = rest(code); return nil }
-        if let w = all.withdrawn, w >= state.consent ?? 0 { ended(w); return nil }
+        // 记下过这次同意（told）、现在却关着：是后来关掉的，不管两边的钟
+        if all.consent == nil, let w = all.withdrawn {
+            if state.told { closed(w) } else { again = true }
+            return nil
+        }
         quiet = .distantPast
         state.pulled = Date().timeIntervalSince1970
         // 云端那边没有记着同意（以前没交成）：下一轮补上
@@ -730,10 +754,20 @@ final class ExternalCloud {
         checked = true
         let was = agreed, d = ExternalDoc.merge(localDoc(), theirs ?? ExternalDoc())
         if d.agreed {
-            (state.consent, state.withdrawn, state.declined) = (d.consent, d.withdrawn, false)
+            // 别的设备重新点的同意：云端清空过，说过没有、交过没有都从头算
+            let anew = d.consent != state.consent
+            if anew {
+                (state.told, state.tapped) = (false, nil)
+                for id in marks.keys { marks[id]?.sent = false }
+                saveMarks()
+            }
+            (state.consent, state.withdrawn, state.declined, state.erase, state.sweep) = (d.consent, d.withdrawn, false, nil, nil)
             if was { save() } else { started() }
+            if was, anew { kick(pull: true) }
         } else if was, let w = d.withdrawn {
             ended(w)
+            state.sweep = Date().timeIntervalSince1970 + 600
+            save()
         } else if let w = d.withdrawn, w > state.withdrawn ?? 0 {
             // 别的设备关掉了：这台也不再自己弹出来问
             (state.withdrawn, state.declined, state.asked) = (w, true, true)

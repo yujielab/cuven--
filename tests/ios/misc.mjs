@@ -170,7 +170,7 @@ ${open(cut(req, 'private func notifyIfChanged('))}
   // ── 从外面进来：先收起盖着的，再去那一页；退出登录：都停下来 ───────
   {
     const root = cut(app, 'struct RootView: View');
-    ok(/WatchParty\.shared\.openInvite\(code: code, model: model\)\s*return\s*\}\s*openLink\(url\)\s*\}/.test(root), '小组件、分享来的链接都走 openLink');
+    ok(/WatchParty\.shared\.openInvite\(.*model: model\)\s*return\s*\}\s*openLink\(url\)\s*\}/.test(root), '小组件、分享来的链接都走 openLink');
     // 全屏放着的是哪一部：用源码里那一行真的算
     swift.push([null, `
     let p = Player()

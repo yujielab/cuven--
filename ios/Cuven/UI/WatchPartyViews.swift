@@ -24,7 +24,7 @@ import DistortionWavesKit
 // MARK: 邀请链接
 
 enum WatchLink {
-    /// cuven://watch/123456，或者落地页 https://watch.cuven.us/w/123456 → 房间码
+    /// cuven://watch/123456?key=…，或者落地页 https://watch.cuven.us/w/123456?key=… → 房间码
     static func code(from url: URL) -> String? {
         let parts = url.pathComponents.filter { $0 != "/" }
         var raw: String?
@@ -34,6 +34,13 @@ enum WatchLink {
             raw = parts[1]
         }
         guard let raw, raw.count == 6, raw.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return raw
+    }
+
+    /// 链接里的钥匙：放着朋友服务器上的影片时，光有房间码进不去。老版本发出来的链接没有
+    static func key(from url: URL) -> String? {
+        let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "key" }?.value
+        guard let raw, raw.count == 22, raw.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_".contains($0)) }) else { return nil }
         return raw
     }
 }

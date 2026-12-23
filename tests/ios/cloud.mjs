@@ -197,6 +197,59 @@ export default ({ code, cut, ok, swift }) => {
     ok(Net.log.count - m <= 1, "过一阵再试，不一直敲"); Net.missing = false
     ExternalCloud.shared.quiet = .distantPast; ExternalCloud.shared.appActive(); await settle(); same(Net.vault["u3"]?.servers.count, 1, "上线了：补上")
 
+    // ── 设备的钟不准：先后不靠它 ──
+    let f = Phone("f"), g = Phone("g"), hour: Int64 = 3_600_000
+    for skew in [-hour, 0, hour] {
+        let u = "k\\(skew)", what = " 钟差 \\(skew / hour) 小时"
+        Net.skew = skew
+        for p in [f, g] { p.model.playback.entries = [:]; p.store.lists = [:]; p.store.servers = [] ; p.sign(u); await settle() }
+        f.use(); ExternalStore.shared.add(dd, secret: pass); await ExternalCloud.shared.turnOn(); await settle(); await g.pull()
+        ok(ExternalCloud.shared.agreed && Net.vault[u]!.servers.count == 1, "两台都开着" + what)
+        // 一台关了，马上又开
+        f.use(); await ExternalCloud.shared.withdraw(); await settle(); await ExternalCloud.shared.turnOn(); await settle()
+        ok(ExternalCloud.shared.agreed && Net.vault[u]!.consent != nil && Net.vault[u]!.servers.count == 1, "关了马上又开：开得了" + what)
+        await g.pull(); ok(ExternalCloud.shared.agreed && ExternalCloud.shared.state.told, "另一台跟着，也说过了" + what)
+        // 只有另一台上才有的：云端清空过，它要重新交
+        ExternalStore.shared.add(cc, secret: pass); await settle()
+        f.use(); await ExternalCloud.shared.withdraw(); await settle(); await ExternalCloud.shared.turnOn(); await settle(); await g.pull()
+        same(Net.vault[u]!.servers.count, 2, "别处关了又开：只有这台才有的重新交" + what)
+        // 后台替 TA 清掉的（账户数据里没有记）：两台都停，也不会互相又打开
+        Net.vault[u] = Net.Vault(withdrawn: max(CloudClock.now + skew, Net.vault[u]!.consent! + 1))
+        await g.pull(); ok(!ExternalCloud.shared.agreed, "后台清掉的：这台停" + what)
+        await f.pull(); ok(!ExternalCloud.shared.agreed, "那台也停" + what); await g.pull()
+        ok(!ExternalCloud.shared.agreed && Net.vault[u]!.consent == nil && Net.vault[u]!.servers.isEmpty, "没有又打开" + what)
+        // 没网时点的同意，后来在别处关掉了：点得早，不算
+        f.use(); await ExternalCloud.shared.turnOn(); await settle(); await g.pull(); ok(ExternalCloud.shared.agreed, "又开了" + what)
+        f.use(); await ExternalCloud.shared.withdraw(); await settle()
+        Net.down = true; await ExternalCloud.shared.turnOn(); await settle(); Net.down = false
+        ExternalCloud.shared.state.tapped! -= 1200
+        Net.vault[u]!.withdrawn = CloudClock.now + skew - 600_000
+        await f.pull(); ok(!ExternalCloud.shared.agreed && Net.vault[u]!.consent == nil, "没网时点的、后来在别处关掉了：不算" + what)
+        // 没网时点的，在关掉以后：算
+        Net.down = true; await ExternalCloud.shared.turnOn(); await settle(); Net.down = false
+        ExternalCloud.shared.state.tapped! -= 1200
+        Net.vault[u]!.withdrawn = CloudClock.now + skew - 1_800_000
+        await f.pull(); ok(ExternalCloud.shared.agreed && Net.vault[u]!.consent != nil, "没网时点的、比关掉晚：算" + what)
+    }
+    Net.skew = 0
+    // 关掉的那台没说成，也再没打开过：别的设备过一阵替它删
+    let h = "k\\(hour)"
+    f.use(); await ExternalCloud.shared.withdraw(); await settle(); await ExternalCloud.shared.turnOn(); await settle(); await g.pull(); await g.pull()
+    f.use(); Net.missing = true; await ExternalCloud.shared.withdraw(); await settle(); Net.missing = false
+    await g.pull(); ok(!ExternalCloud.shared.agreed && Net.vault[h]!.consent != nil, "云端还开着，这台知道关掉了")
+    await g.pull(); ok(Net.vault[h]!.consent != nil && ExternalCloud.shared.state.sweep != nil, "先等一阵：那台也许正要说")
+    ExternalCloud.shared.state.sweep! -= 700; await g.pull()
+    ok(Net.vault[h]!.consent == nil && Net.vault[h]!.servers.isEmpty && ExternalCloud.shared.state.erase == nil, "替它删掉了")
+    await f.pull(); ok(!ExternalCloud.shared.agreed && ExternalCloud.shared.state.erase == nil, "那台回来：没有别的事")
+    // 账户里有新的同意，点的那台还没告诉云端：等它，不替 TA 关掉
+    let k = "k\\(hour)"
+    f.use(); await ExternalCloud.shared.withdraw(); await settle(); await g.pull()
+    Net.vault[k]!.withdrawn! -= 7
+    Net.data[k]!["external"] = (String(decoding: try! JSONEncoder().encode(ExternalDoc(consent: Net.vault[k]!.withdrawn! + 60_000, withdrawn: 5)), as: UTF8.self), "vz")
+    await g.pull(); ok(ExternalCloud.shared.agreed && Net.vault[k]!.consent == nil && Net.doc("external", k)!.agreed, "点的那台还没说：先等着")
+    Net.vault[k]!.consent = CloudClock.now; await g.pull(); ok(ExternalCloud.shared.state.told && Net.vault[k]!.servers.count == 2, "它说了：接着交")
+    e.use()
+
     // ── 口令不对的：加进来，只试一次 ──
     Net.vault["u3"]!.servers["ffffffff"] = ["id": "ffffffff", "kind": "emby", "name": "己", "base": "https://f.example.com", "username": "alice", "password": "wrong", "updated": CloudClock.now, "lan": false]
     EmbyClient.logins = 0; ExternalCloud.shared.state.opened = 0; await e.pull(); await e.pull()
@@ -305,6 +358,8 @@ ${cut(nt, 'static func arrived(')}
     struct Vault { var consent: Int64?, withdrawn: Int64?, servers: [String: [String: Any]] = [:], removed: [String: Int64] = [:], extra: [String: [String: Any]] = [:] }
     static var log: [Call] = [], vault: [String: Vault] = [:], data: [String: [String: (String, String)]] = [:], down = false, missing = false, slow = false, flying = 0, serial = 0
     static var before: (() -> Void)?
+    /// 云端的钟比设备快多少（设备的钟快一小时 = -3600_000）
+    static var skew: Int64 = 0
     static func json(_ o: Any) -> Data { try! JSONSerialization.data(withJSONObject: o) }
     static func servers(_ u: String, _ method: String, _ path: String, _ body: Data?) async -> (Int, Data) {
         flying += 1; defer { flying -= 1 }
@@ -315,16 +370,18 @@ ${cut(nt, 'static func arrived(')}
         let o = body.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:], bare = String(path.split(separator: "?")[0])
         var v = vault[u] ?? Vault()
         defer { if v.consent != nil || v.withdrawn != nil { vault[u] = v } }
-        func no(_ c: Int, _ e: String) -> (Int, Data) { (c, json(["error": e, "message": "", "withdrawn": v.withdrawn.map { $0 as Any } ?? NSNull()])) }
+        let now = CloudClock.now + skew
+        func no(_ c: Int, _ e: String) -> (Int, Data) { (c, json(["error": e, "message": "", "withdrawn": v.withdrawn.map { $0 as Any } ?? NSNull(), "now": now])) }
         if bare == "/v1/servers" {
             switch method {
             case "PUT":
-                let at = ((o["consent"] as! [String: Any])["at"] as! NSNumber).int64Value
-                if let w = v.withdrawn, w > at { return no(409, "withdrawn") }
-                v.consent = at; v.withdrawn = nil
+                let c = o["consent"] as! [String: Any], at = (c["at"] as! NSNumber).int64Value
+                // 关掉过的：要说得出最后一次是什么时候关的
+                if v.consent == nil, let w = v.withdrawn, (c["withdrawn"] as? NSNumber)?.int64Value != w { return no(409, "withdrawn") }
+                v.consent = max(min(at, now), (v.withdrawn ?? 0) + 1, v.consent ?? 0); v.withdrawn = nil
                 return (200, json(["ok": true]))
             case "DELETE":
-                v = Vault(withdrawn: CloudClock.now)
+                if v.consent != nil || v.withdrawn == nil { v = Vault(withdrawn: max(now, (v.consent ?? 0) + 1)) }
                 return (200, json(["ok": true, "withdrawn": v.withdrawn!]))
             default:
                 let all = path.contains("secrets=1")
@@ -347,7 +404,7 @@ ${cut(nt, 'static func arrived(')}
         return (200, json(["ok": true]))
     }
     static func text(_ n: String, _ u: String = "u1") -> String { data[u]?[n]?.0 ?? "" }
-    static func doc(_ n: String) -> ExternalDoc? { try? JSONDecoder().decode(ExternalDoc.self, from: Data(text(n).utf8)) }
+    static func doc(_ n: String, _ u: String = "u1") -> ExternalDoc? { try? JSONDecoder().decode(ExternalDoc.self, from: Data(text(n, u).utf8)) }
     static func edit(_ n: String, _ f: (inout ExternalDoc) -> Void) { var d = doc(n)!; f(&d); serial += 1; data["u1"]![n] = (String(decoding: try! JSONEncoder().encode(d), as: UTF8.self), "v\\(serial)") }
 }
 @MainActor enum SecurityAPI {

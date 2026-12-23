@@ -2104,7 +2104,7 @@ export class ServerVault {
       case 'consent': {
         const { consent, withdrawn } = await this.need(false);
         // 关掉过的：说得出最后一次是什么时候关的，才是看见它关了、又点了同意。不比两台设备的钟——钟快的那台会把关掉的又打开
-        if (!consent && withdrawn && b.withdrawn !== withdrawn) return json({ error: 'withdrawn', message: 'Cuven 云端已经关闭', withdrawn }, 409);
+        if (!consent && withdrawn && b.withdrawn !== withdrawn) return json({ error: 'withdrawn', message: 'Cuven 云端已经关闭', withdrawn, now }, 409);
         if (!(await this.spend('writes', WRITES_DAY))) throw slow();
         await s.put({ uid, consent: { version: 1, at: Math.max(Math.min(b.at, now), (withdrawn || 0) + 1, consent ? consent.at : 0) }, seen: now });
         await s.delete('withdrawn');

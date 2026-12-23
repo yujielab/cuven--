@@ -42,8 +42,8 @@ export default ({ code, cut, ok, swift }) => {
     same(line(server("https://a.example.com", [.init(base: "https://b.example.com")], trusted: "ff"))?.base, "https://b.example.com", "自签证书的排后面")
     same(line(server("https://a.example.com", [.init(base: "https://b.example.com")]))?.base, "https://a.example.com", "都行的用正在用的")
     ok(sameShow("ext:ab12cd34/tv/9/1", "ext:ab12cd34/tv/9/2") && !sameShow("ext:ab12cd34/tv/9/1", "ext:ffffffff/tv/9/1") && !sameShow("/tv/x", "/tv/x") && !sameShow(nil, nil), "同一部剧的两季")
-    ok(publicArt("https://image.tmdb.org/t/p/w342/a.jpg") != nil && publicArt("https://x.cuven.us/a.jpg") != nil, "TMDB、Cuven 的海报可以发")
-    for u in ["https://emby.example.com/Items/1/Images/Primary", "http://image.tmdb.org/a", "https://image.tmdb.org.example.com/a", "https://notcuven.us/a", "https://u:p@image.tmdb.org/a"] { ok(publicArt(u) == nil, "不发：" + u) }
+    ok(publicArt("https://image.tmdb.org/t/p/w342/a.jpg") != nil && publicArt("https://x.cuven.us/a.jpg") != nil && publicArt("https://is1-ssl.mzstatic.com/a.jpg") != nil, "TMDB、Cuven、Apple 的海报可以发")
+    for u in ["https://emby.example.com/Items/1/Images/Primary", "http://image.tmdb.org/a", "https://image.tmdb.org.example.com/a", "https://notcuven.us/a", "https://notmzstatic.com/a", "https://u:p@image.tmdb.org/a"] { ok(publicArt(u) == nil, "不发：" + u) }
 
     // 清单和票
     let desk = ExternalDesk(), a = "ext:ab12cd34/1", b = "ext:ab12cd34/2~x/y&z"
