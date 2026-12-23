@@ -26,7 +26,7 @@ function windowed(s) {
   put('  async alarm() {\n    const s = this.ctx.storage;\n    // 先记下', "\n    console.log('ring');\n    //");
   put('  async film(op, b) {\n', "    if (op === 'film-trouble') { this.trouble = b; return json({}); }\n    if (this.trouble && this.trouble.op === op && this.trouble.times-- > 0) throw new Error('trouble');\n");
   put("      const gen = this.gen, v = await unseal(this.env, uid, `${key}|${uid}`, await this.ctx.storage.get(key));\n", '      if (PEEK_PAUSE) await new Promise(r => setTimeout(r, PEEK_PAUSE));\n');
-  put('async function placed(env, share, code) {\n', '  if (PLACE_PAUSE) await new Promise(r => setTimeout(r, PLACE_PAUSE));\n');
+  put(/^async function placed\(.*\n/m.exec(s)[0], '  if (PLACE_PAUSE) await new Promise(r => setTimeout(r, PLACE_PAUSE));\n');
   return s + '\nconst PEEK_PAUSE = 0;\nconst PLACE_PAUSE = 0;\n';
 }
 function quick(s, over) {
@@ -217,9 +217,9 @@ const parts = {
     const many = await Promise.all(Array.from({ length: 24 }, (_, i) => put({ name: 'a\u0000b\u202ec\nd', updated: 5 }, (0xbbbb0000 + i).toString(16))));
     ok(many.filter(x => x.status === 200).length === 20 && many.filter(x => x.err === 'too_many').length === 4, '同时来 24 台：只收 20 台');
     ok((await M.call('GET', '/v1/servers', who)).data.servers[0].name === 'a b c d', '名字里的控制字符去掉');
-    const codes = [];
-    for (let i = 0; i < 190; i += 38) codes.push(...await Promise.all(Array.from({ length: 38 }, () => put({ updated: 6 }, 'bbbb0000'))));
-    ok(codes.filter(x => x.status === 429).length >= 5 && (await M.call('DELETE', '/v1/servers/bbbb0000?at=99', who)).status === 200, '一天写 200 次：再写 429；删照样能删');
+    const codes = [], one = (0xbbbb0000 + many.findIndex(x => x.status === 200)).toString(16);     // 收下的是哪 20 台不一定
+    for (let i = 0; i < 190; i += 38) codes.push(...await Promise.all(Array.from({ length: 38 }, () => put({ updated: 6 }, one))));
+    ok(codes.filter(x => x.status === 429).length >= 5 && (await M.call('DELETE', `/v1/servers/${one}?at=99`, who)).status === 200, '一天写 200 次：再写 429；删照样能删');
   },
 
   async '没有 VAULT_KEY、换了钥匙'() {
@@ -625,9 +625,9 @@ const parts = {
     await until(async () => (await F.dump('VAULT', 'vault:acc_tina')).length === 2); await sleep(600);
     ok((await F.dump('VAULT', 'vault:acc_tina')).map(x => x[0]).join() === 'quota,withdrawn' && (await F.lend('tina', share(w))).err === 'consent_required' && (await F.take('gail', a.key)).status === 410, '关掉以后：只剩关掉的时刻，掐断以后也不再写进来');
     // 移除那台服务器
-    const m = emby('https://moved.example.com'); await F.consent('mona'); await F.call('PUT', '/v1/servers/ab12cd34', 'mona', record(m));
-    const P = await F.lend('mona', share(m)), Q = await F.take('gail', P.key);
-    ok(await st(Q.ticket) === 206 && (await F.call('DELETE', '/v1/servers/ab12cd34?at=' + (Date.now() + 1000), 'mona')).data.ok && await st(Q.ticket) === 410 && await until(() => m.dead.size) && !(await F.dump('VAULT', 'vault:acc_mona')).some(x => /^[hku]:/.test(x[0])), '移除那台服务器：它的分享也停了、登出');
+    const m = emby('https://moved.example.com'); await F.consent('moira'); await F.call('PUT', '/v1/servers/ab12cd34', 'moira', record(m));
+    const P = await F.lend('moira', share(m)), Q = await F.take('gail', P.key);
+    ok(await st(Q.ticket) === 206 && (await F.call('DELETE', '/v1/servers/ab12cd34?at=' + (Date.now() + 1000), 'moira')).data.ok && await st(Q.ticket) === 410 && await until(() => m.dead.size) && !(await F.dump('VAULT', 'vault:acc_moira')).some(x => /^[hku]:/.test(x[0])), '移除那台服务器：它的分享也停了、登出');
     // 验的当中关掉
     const v = emby('https://race.example.com'); await F.consent('rae');
     v.over['/Users/'] = async () => { await sleep(500); return null; };
@@ -642,8 +642,8 @@ const parts = {
     ok(Date.now() - t1 < 5000, '对方服务器收了请求不出声：断开，不一直占着');
     // 令牌坏了就停
     q.over = {}; q.dead.add(q.token);
-    const s1 = await F.film(S.ticket), before = wire.length, s2 = await F.film(S.ticket);
-    ok(s1.status === 502 && await until(async () => (await F.film(S.ticket)).status === 502) && s2.status === 502 && wire.slice(before).filter(x => x.host === 'silent.example.com').length <= 1, '服务器说 401：停下，不一遍遍去问');
+    const s1 = await F.film(S.ticket), known = await until(async () => (await F.call('GET', '/v1/shares', 'sid')).data.shares[0].relogin), before = wire.length, s2 = await F.film(S.ticket);
+    ok(s1.status === 502 && known && s2.status === 502 && !wire.slice(before).some(x => x.host === 'silent.example.com'), '服务器说 401：停下，不一遍遍去问');
   },
 
   async '停止分享的那一刻：正解着密、正写着是哪个房间'() {
@@ -687,6 +687,15 @@ const parts = {
     ok(p.filter(x => x.status === 206).length === 2 && p.filter(x => x.err === 'share_busy').length === 2, '同时几条的上限');
     const G = await L.take('gary', d.key), G2 = await L.take('gary', d.key, 'dev-gary-0002'), p2 = await Promise.all([G, G2, G, G2].map(x => L.film(x.ticket, 0, { Range: 'bytes=0-1' })));
     ok(p2.filter(x => x.status === 206).length === 3 && p2.filter(x => x.err === 'share_busy').length === 1, '一个账户的几台设备合在一起也有上限 ' + p2.map(x => x.err || x.status));
+    await L.consent('iris');
+    const f = emby('https://flows.example.com'), many = [];
+    for (const i of [1, 2, 3]) many.push((await L.take('gwen', (await L.lend('iris', share(f, [item(i)], i > 1 ? { token: undefined } : {}))).key)).ticket);
+    let go, busy = 0; const held = new Promise(r => { go = r; });
+    f.over['/Videos/'] = async (u, h) => { await held; return bytes(h); };
+    const asked = [...many, ...many].map(t => L.film(t, 0, { Range: 'bytes=0-1' }).then(x => { busy += x.err === 'share_busy'; return x; }));
+    await until(() => busy === 3, 3000); go();
+    const p3 = await Promise.all(asked);
+    ok(p3.filter(x => x.status === 206).length === 3 && p3.filter(x => x.err === 'share_busy').length === 3, '……同一个人分享的几份也合着算 ' + p3.map(x => x.err || x.status));
     // 一个人分享出去的合在一起也有上限；停了重新分享、关掉再打开都不清零
     const c = client(start(quick(base, { FILM_OWNER_BYTES: 300_000, SMALL_TIMEOUT: 1500 })));
     await c.consent('owen');
@@ -810,24 +819,27 @@ const parts = {
   async '猜房间码：数着'() {
     const c = client(start(base, { knocks: 6 })), s = emby('https://knock.example.com');
     await c.consent('kim');
-    const code = (await c.party('kim', share(s))).data.code, key = c.keys.get(code);
-    const from = ip => ({ 'CF-Connecting-IP': ip }), six = '200,200,200,200,200,200,429,429', miss = [], hit = [], v6 = [], ask = [], mine = [];
+    const made = await c.party('kim', share(s)), code = made.data.code, key = c.keys.get(code);
+    const from = ip => ({ 'CF-Connecting-IP': ip }), six = '200,200,200,200,200,200,429,429', miss = [], hit = [], v6 = [], ask = [], mine = [], half = [];
+    if (Date.now() % 60_000 > 50_000) await sleep(60_100 - Date.now() % 60_000);       // 次数按整分钟算：别数到一半换了一分钟
     for (let i = 0; i < 8; i++) {
       miss.push((await c.call('GET', '/w/90000' + i, null, null, from('203.0.113.7'))).status);
       hit.push((await c.call('GET', '/w/' + code, null, null, from('203.0.113.8'))).status);
       v6.push((await c.call('GET', '/w/90000' + i, null, null, from(`2001:db8:1:2:${i}::${i}`))).status);
       ask.push((await c.call('GET', '/v1/rooms/90000' + i, 'sly', null, from('198.51.100.' + i))).status);
       mine.push((await c.call('GET', '/v1/rooms/' + code, 'kim')).status);
+      half.push((await c.call('GET', `/v1/rooms/${code}?x=2&key=${made.key}`, 'sam')).status);
     }
     ok(miss.join() === six && hit.join() === six, '落地页：有没有这个房间都一样数，超了 429 ' + miss + ' ' + hit);
     ok((await c.call('GET', `/w/${code}?key=${key}`, null, null, from('203.0.113.8'))).status === 200 && String((await c.call('GET', '/w/900001', null, null, from('203.0.113.7'))).raw).includes('请稍后再试'), '带着完整链接的不数；超了的那一页说稍后再试');
     ok(v6.join() === six && (await c.call('GET', '/w/900001', null, null, from('2001:db8:1:3::1'))).status === 200, 'IPv6：同一户（前 64 位）算一个');
     ok(ask.join() === six.replaceAll('200', '404'), '登录了的按账户数，换网络也一样 ' + ask);
+    ok(half.join() === six.replaceAll('200', '403'), '只有那一份分享的钥匙：也算在猜 ' + half);
     const more = await Promise.all([c.join(code, 'sly', undefined, true, { key: null }), c.call('POST', `/v1/rooms/${code}/invite`, 'sly', { to: 'kim' }), c.call('PUT', `/v1/rooms/${code}/share`, 'sly', { key })]);
     ok(more.every(r => r.status === 429 && r.err === 'rate_limited'), '进房间、邀请、换一份：一样数');
     ok(mine.every(x => x === 200) && (await c.join(code, 'sly')).welcome, '自己的房间、带着完整链接的：不数');
     const open = []; for (let i = 0; i < 8; i++) open.push((await c.take('ollie', key)).status);
-    ok(open.join() === six, '打开分享：一个账户一分钟有上限 ' + open);
+    ok(open.join() === six && (await c.call('POST', '/v1/rooms', 'ollie', { media: media(1), key })).err === 'rate_limited', '打开分享、拿着它开房间：一个账户一分钟有上限 ' + open);
     await c.mf.dispose();
   },
 
@@ -947,6 +959,126 @@ print(json.dumps(m.metadata(json.loads(sys.argv[2]),json.loads(sys.argv[3]))))`,
   },
 };
 
+// ———— 2026-12-23 安全检查里改的，一处一段 ————
+const checks = {
+  async '只有分享的钥匙：试着了房间码也进不去'() {
+    const s = emby('https://guess.example.com');
+    await M.consent('hedy');
+    const a = await M.lend('hedy', share(s)), b = await M.lend('hedy', share(s, [item(5)], { token: undefined })), open = async () => (await M.call('POST', '/v1/rooms', 'hedy', { media: media(1), key: a.key })).data.code;
+    const code = await open(), first = M.keys.get(code), other = M.keys.get(await open());
+    await M.join(code, 'hedy');
+    const page = async q => String((await M.call('GET', q, null, null, { 'Accept-Language': 'zh' })).raw), info = async q => String((await M.call('GET', `/v1/rooms/${code}?x=2${q}`, 'xena')).raw), enter = async key => (await M.join(code, 'xena', undefined, true, { key })).all.join();
+    const bare = [await page('/w/' + code), await info(''), await enter(null)];
+    for (const [name, key] of [['那一份的钥匙', a.key], ['同一份、另一个房间的链接', other]]) {
+      const got = [(await page(`/w/${code}?key=${key}`)).replaceAll('?key=' + key, ''), await info('&key=' + key), await enter(key)];
+      ok(got.join() === bare.join() && (await page(`/s?key=${key}&w=${code}`)).replaceAll(code, '999999') === await page(`/s?key=${key}&w=999999`), name + '：和什么都没带一样，看不出猜没猜着');
+    }
+    // 完整的链接：建房回的、房间里给的、换了一份以前的，都进得来，里面的钥匙也都打得开那一份
+    const given = c => new URL(c.welcome.link).searchParams.get('key'), opens = async key => (await M.take('kate', key)).share?.id;
+    const K = await M.join(code, 'kate', undefined, true, { key: first }), before = given(K);
+    await M.call('PUT', `/v1/rooms/${code}/share`, 'hedy', { key: b.key });
+    const old = await M.join(code, 'lars', undefined, true, { key: before }), after = given(old), late = await M.join(code, 'lily', undefined, true, { key: after });
+    ok(K.welcome && old.welcome && late.welcome && [await opens(first), await opens(before), await opens(after)].join() === [a.id, a.id, b.id].join() && await enter(b.key) === bare[2], '完整的链接照常：换了一份以前的也进得来，每一把都打得开自己那一份');
+  },
+
+  async '半路放起分享的：只知道房间码的，那一会儿也请不了人'() {
+    const s = emby('https://lurk.example.com');
+    await M.consent('hugh');
+    const lent = await M.lend('hugh', share(s)), p = (await M.call('POST', '/v1/rooms', 'hugh', { media: { path: '/a', title: 'a' } })).data.code, H = await M.join(p, 'hugh'), Z = await M.join(p, 'zara', undefined, true, { key: null }), ask = (who, to) => M.call('POST', `/v1/rooms/${p}/invite`, who, { to });
+    Z.ws.close(1000, 'net');
+    ok(Z.welcome && await until(() => H.all.some(x => x.includes('"away"'))) && (await M.call('PUT', `/v1/rooms/${p}/share`, 'hugh', { key: lent.key })).status === 200, '（放片库影片时凭房间码进来的，刚掉线，位置还留着）');
+    ok((await ask('zara', 'zara')).err === 'not_member' && !(await M.dump('INBOX', 'inbox:acc_zara')).length && (await ask('hugh', 'zed')).status === 200, '请不了自己，拿不到那一份的钥匙；发起人照常请');
+  },
+
+  async '存着的令牌只给登录时的那台'() {
+    const s = emby('https://bound.example.com'), lend = over => M.lend('olga', share(s, [item(3)], { token: undefined, ...over })), far = 'https://elsewhere.example.net';
+    hosts.set(far, u => J({ Id: u.pathname.endsWith('/Public') ? 'whatever1' : s.user }));
+    await M.consent('olga'); await M.lend('olga', share(s));
+    const r = [await lend({ base: far, serverId: 'whatever1' }), await lend({ base: far }), await lend({ serverId: 'whatever1' }), await lend({ userId: 'someone1' })];
+    ok(r.every(x => x.err === 'login_needed') && !wire.some(x => x.host === 'elsewhere.example.net') && (await lend({})).status === 200, '换了地址、换了一台、换了用户：请 App 重新登录，存着的不往别处送 ' + r.map(x => x.err || x.status));
+  },
+
+  async '正验着的时候：移除了那台、关掉又打开、换了登录、登出了；没有分享的服务器不留登录'() {
+    const c = client(start(quick(base, { LOGIN_TRUST: 0, SHARES_MAX: 3, TERM_DAY: 60 }))), stored = async who => (await c.dump('VAULT', 'vault:acc_' + who)).map(x => x[0]).filter(k => /^[hku]:/.test(k));
+    // 服务器认了，回答先扣着：做完 f 再放
+    const during = async (s, who, sh, f) => {
+      let go; const asked = new Promise(r => { s.over['/Users/'] = async () => { r(); await new Promise(done => { go = done; }); return J({ Id: s.user }); }; });
+      const going = c.lend(who, sh, 0);
+      await Promise.race([asked, going]); s.over = {}; await f(); go?.();
+      return await going;
+    };
+    const cut = { 移除了那台: w => c.call('DELETE', '/v1/servers/ab12cd34?at=' + Date.now(), w), 关掉又打开: w => c.again(w) };
+    for (const [i, [name, f]] of Object.entries(cut).entries()) {
+      const s = emby(`https://undone${i}.example.com`), who = 'dora' + i;
+      await c.consent(who); await c.call('PUT', '/v1/servers/ab12cd34', who, record(s, { lan: true }));
+      const r = await during(s, who, share(s), () => f(who));
+      ok(r.status === 410 && r.err === 'share_gone' && await until(() => s.dead.size) && !(await stored(who)).length, `正验着时${name}：不算，新登录的登出，什么都不留 ${r.err || r.status}`);
+    }
+    // 拿存着的登录去验，这当中另一台设备换了新的
+    const s = emby('https://swap.example.com'), who = 'hope', bare = n => share(s, [item(n)], { token: undefined });
+    await c.consent(who);
+    const a = await c.lend(who, share(s, [item(1)]), 0), G = await c.take('gus', a.key);
+    let b;
+    const r = await during(s, who, bare(2), async () => { s.token = 'tok-second-abcd'; b = await c.lend(who, share(s, [item(3)]), 0); });
+    ok(r.err === 'login_needed' && b.status === 200 && (await c.film(G.ticket, 0, { Range: 'bytes=0-9' })).status === 206 && !s.dead.has(s.token), '换了新的登录：旧的不写回去，新的不登出，以前的票接着能用 ' + (r.err || r.status));
+    const r2 = await during(s, who, bare(4), async () => { for (const x of [a, b]) await c.call('DELETE', '/v1/shares/' + x.id, who); });
+    ok(r2.err === 'login_needed' && await until(() => s.dead.has(s.token)) && !(await stored(who)).length, '最后一份停了、登出了：不写回去 ' + (r2.err || r2.status));
+    // 没有分享的服务器：不留登录
+    const x = emby('https://idle1.example.com', { at: 'bb000001' }), y = emby('https://idle2.example.com', { at: 'bb000002' }), logins = async () => (await stored('fay')).filter(k => k.startsWith('k:')).join();
+    await c.consent('fay');
+    const r3 = await c.call('POST', '/v1/shares', 'fay', { share: { consent: 1, server: share(x).server } });
+    ok(r3.err === 'share_gone' && !(await logins()) && await until(() => x.dead.size), '一份都没分享，只交登录：不收，登出 ' + (r3.err || r3.status));
+    x.dead.clear();
+    await c.lend('fay', share(x, [item(1)]), 5); for (const n of [1, 2]) await c.lend('fay', share(y, [item(n)]), 0);
+    await sleep(400);
+    ok((await c.lend('fay', share(y, [item(3)], { token: undefined }), 0)).status === 200 && await until(() => x.dead.size, 2000) && await logins() === 'k:bb000002' && !y.dead.size, '过期的让出位置：它那台没有别的分享了，登录也登出');
+    await c.mf.dispose();
+  },
+
+  async '停止分享：谁开的房间都知道'() {
+    const s = emby('https://rooms.example.com'), more = [];
+    await M.consent('gina');
+    const a = await M.party('gina', share(s)), O = await M.join(a.data.code, 'gina');
+    for (let i = 0; i < 20; i++) more.push(await M.call('POST', '/v1/rooms', 'fritz', { media: media(1), key: a.key }));
+    const N = await M.join(more[19].data?.code, 'fritz');
+    await M.call('DELETE', '/v1/shares/' + a.id, 'gina');
+    ok(more.every(r => r.status === 200) && (await O.next('share'))?.share === null && (await N.next('share'))?.share === null, '朋友拿着它开了 20 个房间：分享的人自己的那个照样知道停了');
+  },
+
+  async '回 401 的不一定是令牌坏了'() {
+    const s = emby('https://partly.example.com'), lend = (n, over) => M.lend('omar', share(s, [item(n)], over)), relogin = async () => (await M.call('GET', '/v1/shares', 'omar')).data.shares.some(x => x.relogin);
+    await M.consent('omar');
+    const A = await M.take('noel', (await lend(1)).key), B = await M.take('nina', (await lend(2, { token: undefined })).key), subs = () => M.film(A.ticket, 0, {}, '/subs/0'), st = [];
+    hosts.set('https://signin.example.net', () => new Response('x', { status: 401 }));
+    s.over['/Subtitles/'] = () => new Response('x', { status: 401 });
+    // 自己是谁：认的，问不出来，被转到别处（那里说不行）
+    for (const f of [() => null, () => new Response('x', { status: 503 }), () => new Response(null, { status: 302, headers: { Location: 'https://signin.example.net/' } })]) { s.over['/Users/'] = f; st.push((await subs()).status); }
+    delete s.over['/Users/']; await sleep(200);
+    ok(st.join() === '502,502,502' && !(await relogin()) && (await M.film(B.ticket, 0, { Range: 'bytes=0-9' })).status === 206, '只是字幕那一条不给：别的照常，不叫分享的人重新登录 ' + st);
+    s.dead.add(s.token);
+    ok((await subs()).status === 502 && await until(relogin), '自己是谁那里也不认：才算坏了');
+  },
+
+  async '清单按字节数着，一个账户合起来也有上限'() {
+    const c = client(start(quick(base, { ITEMS_TEXT: 3000, SHARES_TEXT: 6000, TERM_DAY: 60, SMALL_TIMEOUT: 1500 }))), s = emby('https://bytes.example.com'), who = 'mimi';
+    // 一条约 1000 字节（500 个字）
+    const lend = (t, list, over = { token: undefined }) => c.lend(who, { ...share(s, list.map(n => item(n, { name: '片'.repeat(255) })), over), film: { path: `ext:ab12cd34/tv/${t}/1`, title: '片' } }, 0);
+    const keys = async () => (await c.dump('VAULT', 'vault:acc_mimi')).map(x => x[0]), films = async () => (await c.call('GET', '/v1/shares', who)).data.shares.map(x => x.film.path.split('/')[2]).sort().join();
+    await c.consent(who);
+    const a = await lend('a', [1, 2], {});
+    await lend('a', [3]);
+    ok((await c.take('ned', a.key)).share.items.map(i => i.path.slice(-1)).join() === '2,3', '一份的长短按字节算，不按几个字：先丢最早交的');
+    const b = await lend('b', [4, 5]), no = await lend('c', [6, 7]);
+    ok(b.status === 200 && no.status === 409 && no.err === 'too_many' && (await lend('b', [4, 5])).id === b.id && await films() === 'a,b', '合起来放不下了：不收新的，已经有的照样能再分享');
+    await c.call('PUT', '/v1/shares/' + a.id, who, { days: 5 }); await sleep(400);
+    ok((await lend('c', [6, 7])).status === 200 && await films() === 'b,c', '过期的让出位置');
+    ok((await c.call('DELETE', '/v1/shares/' + b.id, who)).status === 200 && await films() === 'c' && (await lend('b', [4, 5])).status === 200 && (await c.call('DELETE', '/v1/servers/ab12cd34?at=' + Date.now(), who)).status === 200 && !(await keys()).some(k => /^[hku]:/.test(k)) && await until(() => s.dead.size), '满了：照样停得掉，移除得了');
+    s.dead.clear(); await lend('a', [1, 2], {}); await lend('b', [4, 5]);
+    ok((await lend('c', [6, 7])).err === 'too_many' && (await c.call('DELETE', '/v1/servers', who)).status === 200 && (await keys()).join() === 'quota,withdrawn', '……关得掉');
+    await c.mf.dispose();
+  },
+};
+
 /** 真的服务器：分享 → 转一段 → 字幕 → 停止分享 → 令牌真的作废；监控也走一遍 */
 async function real(kind, url, accounts) {
   const env = Object.fromEntries(fs.readFileSync(accounts, 'utf8').split('\n').filter(Boolean).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
@@ -983,8 +1115,8 @@ async function real(kind, url, accounts) {
 }
 for (const k of ['EMBY', 'JELLYFIN']) if (process.env[k + '_URL']) parts['真的 ' + k] = () => real(k.toLowerCase(), process.env[k + '_URL'], process.env[k + '_ACCOUNTS']);
 
-// 各段用各自的账户、各自的假服务器：一起跑
-await Promise.all(Object.entries(parts).filter(([k]) => !process.env.ONLY || k.includes(process.env.ONLY)).map(async ([name, f]) => {
+// 各段用各自的账户、各自的假服务器：一起跑。分成两组：同时起的 Worker 太多，掐着时间的那几段会超
+for (const list of [parts, checks]) await Promise.all(Object.entries(list).filter(([k]) => !process.env.ONLY || k.includes(process.env.ONLY)).map(async ([name, f]) => {
   try { await f(); console.log('■', name); } catch (e) { fail++; console.log('  ✗', name, e.stack); }
 }));
 ok(!logs.join('').match(/example\.(com|net|org)|hunter2|tok-/), '日志里没有地址、口令、令牌');
