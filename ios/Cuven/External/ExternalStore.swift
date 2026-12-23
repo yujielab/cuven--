@@ -796,7 +796,8 @@ final class ExternalStore {
         var client: EmbyClient?
     }
 
-    func open(_ path: String, name: String) async throws -> Opened {
+    /// ahead：还没点播放，先打开着的（ExternalPlayback.ready）：不算进运行情况，也不收进清单，真的放了再补（took）
+    func open(_ path: String, name: String, ahead: Bool = false) async throws -> Opened {
         await waitReady()
         guard let (id, key) = ExternalPath.split(path), let s = servers.first(where: { $0.id == id }) else { throw ExternalError.notFound }
         guard s.kind.isMediaServer else {
@@ -806,13 +807,25 @@ final class ExternalStore {
         }
         // 管理员不许这个账户播放：服务器自己不拦，由客户端照办
         if s.policy?.plays == false { throw ExternalError.refused }
-        let known = listed(id, key), f = known ?? Self.guess(key, name)
-        let stream = try await ExternalCloud.shared.noting(.open, id) { try await media(s) { try await $0.stream(f) } }
-        // 从翻库、搜索那里直接放的：收进清单，「继续观看」才有它
-        if known == nil, !isPart(path), !ExternalMore.shared.isExtra(path), model?.playback.entries[path]?.seriesPath == nil { adopt(path) }
+        let f = listed(id, key) ?? Self.guess(key, name), ask = { try await self.media(s) { try await $0.stream(f) } }
+        let stream = ahead ? try await ask() : try await ExternalCloud.shared.noting(.open, id, ask)
+        if !ahead { took(path) }
         // 问的时候可能换过线路
         let now = server(id) ?? s
         return Opened(http: http(now), file: f, stream: stream, client: client(now))
+    }
+
+    /// 服务器知道这份文件是什么、多大。.strm 没放过的不知道
+    func isProbed(_ path: String) -> Bool {
+        guard let (id, key) = ExternalPath.split(path), let f = listed(id, key) else { return false }
+        return f.container != "strm" && (f.size ?? 0) > 0
+    }
+
+    /// 从翻库、搜索那里直接放的：收进清单，「继续观看」才有它
+    func took(_ path: String) {
+        guard let (id, key) = ExternalPath.split(path), listed(id, key) == nil, server(id)?.kind.isMediaServer == true,
+              !isPart(path), !ExternalMore.shared.isExtra(path), model?.playback.entries[path]?.seriesPath == nil else { return }
+        adopt(path)
     }
 
     /// 媒体服务器上的一份：清单里的，点开过的那几季里的

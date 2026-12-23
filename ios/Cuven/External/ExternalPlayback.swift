@@ -56,6 +56,8 @@ final class ExternalPlayback {
         var sending: Task<Void, Never>?
         /// 还有几条没发完
         var unsent = 0
+        /// 详情页上先打开着、还没人点播放的（见 ready）：打开花了多久。点了才算放过
+        var unseen: (film: ExternalFilm?, took: TimeInterval)?
 
         init(key: String, path: String, token: String, reel: ReelService, entry: String, isHLS: Bool, video: HLSVideoInfo?,
              converted: Bool, opened: ExternalStore.Opened) {
@@ -67,6 +69,17 @@ final class ExternalPlayback {
 
     private var sessions: [Session] = []
     private var opening: [String: Task<Session, Error>] = [:]
+
+    /// 详情页上正先打开着的那一份
+    @MainActor
+    private final class Early {
+        let path: String
+        let job: Task<Session, Error>
+        /// 人已经点了播放，等着它：离开那一页也不停
+        var wanted = false
+        init(_ path: String, _ job: Task<Session, Error>) { self.path = path; self.job = job }
+    }
+    private var early: Early?
     /// 关掉播放器加一：那以后才打开好的不要了
     private var round = 0
     /// 正在报进度的那一部
@@ -88,6 +101,8 @@ final class ExternalPlayback {
         let s: Session
         if let have = sessions.first(where: { $0.key == key }) {
             s = have
+        } else if !fresh, key == path, let got = await waited(path) {
+            s = got
         } else {
             let job = opening[key] ?? Task { try await ExternalCloud.shared.noting(.play, path, failures: true) { try await self.first(path, name: name, key: key, convert: convert, local: local) } }
             opening[key] = job
@@ -95,6 +110,7 @@ final class ExternalPlayback {
             s = try await job.value
         }
         s.used = Date()
+        seen(s)
         // 端口可能换过（代理在后台被系统收了又重开）：每次按现在的拼
         guard let port = await PrecacheServer.shared.start(), let url = URL(string: "http://127.0.0.1:\(port)/e/\(s.token)/\(s.entry)") else {
             throw URLError(.cannotLoadFromNetwork)
@@ -106,6 +122,41 @@ final class ExternalPlayback {
     func prepare(_ path: String, name: String) {
         guard !sessions.contains(where: { $0.path == path }) else { return }
         Task { _ = try? await open(path, name: name) }
+    }
+
+    // MARK: 先打开着
+
+    /// 在详情页上停了一下：把「播放」要放的那一份先打开好（问地址、读文件头、建索引、找字幕），点下去直接开播。
+    /// 只读几百 KB，也不跟服务器说在放。一次只留一份，换一部就收掉上一部；页面离开时还没开好的停下。
+    /// 这几种不做：按流量计费、开了低数据模式；正在放着、正在打开别的；朋友分享来的（流量算在云端）；下载好了的（本来就快）；
+    /// 服务器自己还没探过的（.strm：一问播放信息，它就要去把整个文件探一遍）、刚说过太忙的；要它转码的、要引擎先试解一段的（见 make）
+    func ready(_ path: String, name: String) async {
+        guard reporting == nil, opening.isEmpty, early?.path != path, !sessions.contains(where: { $0.path == path }),
+              let net = NetworkAuto.shared.currentPath, net.online, !net.metered, !net.constrained,
+              let s = ExternalStore.shared.server(ExternalPath.server(of: path)), !ExternalShare.shared.isBorrowed(path), ExternalStore.shared.isProbed(path),
+              ExternalBusy.recent(ExternalBusy.origin(s.base)) == nil, await ExternalStore.shared.kept(path) == nil, !Task.isCancelled else { return }
+        early?.job.cancel()
+        for s in sessions where s.unseen != nil { end(s) }
+        let e = Early(path, Task { try await self.make(path, name: name, key: path, convert: false, ahead: true) })
+        early = e
+        _ = await withTaskCancellationHandler { try? await e.job.value } onCancel: { Task { @MainActor in if !e.wanted { e.job.cancel() } } }
+        if early === e { early = nil }
+    }
+
+    /// 点下去的正是先打开着的那一份，还差一点：等它开完。没开成是 nil，照平常再开一遍
+    private func waited(_ path: String) async -> Session? {
+        guard let e = early, e.path == path else { return nil }
+        e.wanted = true
+        guard let s = try? await e.job.value, sessions.contains(where: { $0 === s }) else { return nil }
+        return s
+    }
+
+    /// 先打开着的那一份，现在真的放了：平常打开时记的那几样补上（时间记的还是那台服务器真花的）
+    private func seen(_ s: Session) {
+        guard let u = s.unseen else { return }
+        s.unseen = nil
+        ExternalStore.shared.took(s.path)
+        ExternalCloud.shared.played(s.path, s.opened.stream, u.film, since: Date(timeIntervalSinceNow: -u.took))
     }
 
     /// 本机放不了时，那台服务器能不能转码。没说不行的先当能：真要转时才去问
@@ -143,10 +194,14 @@ final class ExternalPlayback {
         }
     }
 
-    private func make(_ path: String, name: String, key: String, convert: Bool, kept: ExternalStore.Opened? = nil) async throws -> Session {
+    /// ahead：详情页上先打开的（ready）。只开本机直接换封装、原样放的那几种；别的不碰，点了再说
+    private func make(_ path: String, name: String, key: String, convert: Bool, kept: ExternalStore.Opened? = nil, ahead: Bool = false) async throws -> Session {
         let mine = round, t0 = Date()
         var opened: ExternalStore.Opened
-        if let kept { opened = kept } else { opened = try await ExternalShare.shared.open(path, name: name) }
+        if let kept { opened = kept } else if ahead { opened = try await ExternalStore.shared.open(path, name: name, ahead: true) } else {
+            opened = try await ExternalShare.shared.open(path, name: name)
+        }
+        if ahead, opened.stream.isList || opened.stream.url == nil || !["mkv", "webm", "mp4", "m4v", "mov"].contains(opened.stream.container.lowercased()) { throw ExternalError.cancelled }
         let token = PrecacheServer.newToken()
         let s: Session
         var film: ExternalFilm?
@@ -169,7 +224,7 @@ final class ExternalPlayback {
                 film = try await Self.read(path, opened, online)
             } catch let e as ExternalError {
                 // 真的给转才算：不给的，说的是本机放不了
-                guard case .unsupported(let why) = e, await opened.stream.converts() else { throw e }
+                guard !ahead, case .unsupported(let why) = e, await opened.stream.converts() else { throw e }
                 Perf.log("external: \(why), asking the server to convert")
             }
         }
@@ -194,16 +249,17 @@ final class ExternalPlayback {
             listen(relay, path)
             s = Session(key: key, path: path, token: token, reel: relay, entry: "master.m3u8", isHLS: true, video: nil, converted: true, opened: opened)
         }
-        return try await keep(s, mine, t0, film)
+        return try await keep(s, mine, t0, film, ahead: ahead)
     }
 
-    private func keep(_ s: Session, _ mine: Int, _ t0: Date, _ film: ExternalFilm? = nil) async throws -> Session {
+    private func keep(_ s: Session, _ mine: Int, _ t0: Date, _ film: ExternalFilm? = nil, ahead: Bool = false) async throws -> Session {
         guard mine == round, !Task.isCancelled else {
             await s.reel.close()
             throw ExternalError.cancelled
         }
         Perf.log("external: \(s.opened.stream.url?.isFileURL == true ? "downloaded, " : "")\(s.converted ? "server conversion" : s.isHLS ? "repackaged" : "original") ready in \(Perf.ms(since: t0)) ms\(s.video.map { " (\($0.summary))" } ?? "")")
-        if s.opened.stream.url?.isFileURL != true { ExternalCloud.shared.played(s.path, s.opened.stream, film, since: t0) }
+        if ahead { s.unseen = (film, Date().timeIntervalSince(t0)) }
+        else if s.opened.stream.url?.isFileURL != true { ExternalCloud.shared.played(s.path, s.opened.stream, film, since: t0) }
         PrecacheServer.shared.mount(s.reel, token: s.token)
         sessions.append(s)
         // 上一集、这一集、下一集
@@ -276,6 +332,8 @@ final class ExternalPlayback {
         round += 1
         for j in opening.values { j.cancel() }
         opening = [:]
+        early?.job.cancel()
+        early = nil
         for s in sessions { end(s) }
     }
 

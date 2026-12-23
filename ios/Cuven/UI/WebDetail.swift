@@ -189,6 +189,7 @@ struct MovieDetailView: View {
             if !Task.isCancelled { full = m }
         }
         .task(id: given.path) { await gather() }
+        .modifier(ReadyToPlay(path: video.path, name: video.name))
         .onChange(of: picked?.path) { Task { await weigh() } }
         // 在线字幕：打开详情页时先让后台去找（不等），点播放时主列表里就有这一条备选
         .task(id: video.path) {
@@ -436,6 +437,22 @@ struct MovieDetailView: View {
     }
 }
 
+/// 在详情页上停了一秒：「播放」要放的那一份先备好，点下去直接开播（PlayerCoordinator.ready）。
+/// 换了版本、换了季就换一份；一翻而过的不做
+private struct ReadyToPlay: ViewModifier {
+    let path: String?
+    let name: String?
+
+    func body(content: Content) -> some View {
+        content.task(id: path) {
+            guard let path, let name else { return }
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            await PlayerCoordinator.shared.ready(path, name: name)
+        }
+    }
+}
+
 /// 只读这一部有没有进度的一小块（卡顿）：播放进度每 5 秒写一次时只有它重算，有 / 没有翻转了才写回详情页
 private struct DetailResumeWatch: View {
     @Environment(AppModel.self) private var model
@@ -554,6 +571,7 @@ struct SeriesDetailView: View {
                 .modifier(ExternalSharingModifier(sharing: sharing))
         }
         .navigationDestination(item: $ask) { t in CatalogDetailView(title: t).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
+        .modifier(ReadyToPlay(path: nextUp?.path, name: files.first(where: { $0.path == nextUp?.path })?.name))
         .task { await gather() }
         .task(id: current.path) { await load() }
         // 刚知道有哪几季（可能是在别的条目、别的服务器上找到的，来得晚）：马上停到该看的那一季

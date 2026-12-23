@@ -1172,18 +1172,32 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
     }
 
+    /// 签名、入口、资料一次问好。没有 HLS 的（没签名、原样放的 MP4）是 nil
+    private static func prefetch(_ path: String) async -> NextPrefetch? {
+        let sign = try? await APIClient.shared.streamSign(path: path)
+        let route = await PassPro.shared.mediaBase()
+        guard let hls = sign?.hls, !hls.isEmpty, let master = URL(string: route.base + hls) else { return nil }
+        let r = await APIClient.shared.hlsInfo(master.deletingLastPathComponent().appendingPathComponent("info.json"))
+        return NextPrefetch(path: path, at: Date(), route: route, master: master, status: r.status, info: r.info)
+    }
+
+    /// 在详情页上停了一下：「播放」要放的那一份先备好，点下去少等几个来回（见 WebDetail 的 readyToPlay）。
+    /// 片库的：签名、入口、资料，服务器那边也顺手把索引建好了；用户自己服务器上的见 ExternalPlayback.ready。
+    /// 正在放着（画中画也算）、一起看里、演示模式不做
+    func ready(_ path: String, name: String) async {
+        guard !DemoData.enabled, !isOpen, !WatchParty.shared.inRoom, NetworkAuto.shared.currentPath?.online != false else { return }
+        if ExternalPath.isExternal(path) { return await ExternalPlayback.shared.ready(path, name: name) }
+        if let have = nextPrefetch, have.path == path, Date().timeIntervalSince(have.at) < 240 { return }
+        guard let got = await Self.prefetch(path), !Task.isCancelled, !isOpen else { return }
+        nextPrefetch = got
+    }
+
     /// 下一集先问好签名、入口、资料（失败了就算了：接下一集时照常问）
     private func prefetchNext(_ next: PlayRequest) {
         prefetchTried = next.path
         if ExternalPath.isExternal(next.path) { return ExternalPlayback.shared.prepare(next.path, name: next.name) }
         prefetchTask = Task { [weak self] in
-            let sign = try? await APIClient.shared.streamSign(path: next.path)
-            let route = await PassPro.shared.mediaBase()
-            var ready: NextPrefetch?
-            if let hls = sign?.hls, !hls.isEmpty, let master = URL(string: route.base + hls) {
-                let r = await APIClient.shared.hlsInfo(master.deletingLastPathComponent().appendingPathComponent("info.json"))
-                ready = NextPrefetch(path: next.path, at: Date(), route: route, master: master, status: r.status, info: r.info)
-            }
+            let ready = await Self.prefetch(next.path)
             guard let self else { return }
             self.prefetchTask = nil
             if let ready {
