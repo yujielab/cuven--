@@ -255,6 +255,9 @@ final class WatchInboxStore {
         /// 自己片库里找得到就换成界面语言的（displayTitle(_:)）
         var path: String? = nil
         var seriesPath: String? = nil
+        /// 放的是朋友分享的影片：那一份的钥匙。一起看结束以后（over）分享还有效，点开就是那部影片
+        var key: String? = nil
+        var over = false
     }
 
     /// 邀请里那一部给人看的片名：按自己这边的界面语言；邀请没带路径、自己片库里找不到，就照传来的显示
@@ -331,7 +334,8 @@ final class WatchInboxStore {
                 return
             }
             guard g == self.gen, self.socket == nil, UIApplication.shared.applicationState != .background else { return }
-            var r = URLRequest(url: WatchParty.base.appendingPathComponent("v1/inbox/ws"))
+            // x=2：认得分享的影片（带着钥匙、散场以后还留着的那几条）
+            var r = URLRequest(url: WatchParty.base.appendingPathComponent("v1/inbox/ws").appending(queryItems: [URLQueryItem(name: "x", value: "2")]))
             r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             // WebSocket 的这个时限是「多久没收到东西就断」：以前 20 秒、心跳却 25 秒一次，
             // 连上收到列表以后没人邀请就 20 秒超时、5 秒后重连——线上每 27 秒左右断一次，邀请在空档里会晚到、没有提示。
@@ -446,6 +450,12 @@ final class WatchInboxStore {
             invites.removeAll { $0.code == code }
             // 等候室上正问着要不要去 TA 那边：TA 过来了、不等了，不用问了
             if WatchParty.shared.crossInvite?.code == code { WatchParty.shared.crossInvite = nil }
+        case "over":
+            // 散场了，分享还有效：留着，点开就是那部影片
+            guard let code = o["code"] as? String else { return }
+            restored.removeValue(forKey: code)
+            for i in invites.indices where invites[i].code == code { invites[i].over = true }
+            if WatchParty.shared.crossInvite?.code == code { WatchParty.shared.crossInvite = nil }
         default:
             break
         }
@@ -457,7 +467,7 @@ final class WatchInboxStore {
     private func offerNext(announce: Bool) {
         let party = WatchParty.shared
         let now = Date()
-        guard let next = invites.first(where: { offered[$0.code] == nil && $0.code != party.code && $0.expires > now }), let model else { return }
+        guard let next = invites.first(where: { !$0.over && offered[$0.code] == nil && $0.code != party.code && $0.expires > now }), let model else { return }
         if party.inRoom {
             if party.isWaiting(for: next.fromID) {
                 offerCross(next)
@@ -520,6 +530,10 @@ final class WatchInboxStore {
     /// 「加入」：先进房间；进去了（房间说欢迎）才把这个账户所有设备上的这条收起（WatchParty 调 joined）——
     /// 以前一点就收，加入没成就再也找不回来
     func accept(_ inv: Invite) {
+        if inv.over, let key = inv.key {
+            WatchLobby.dismiss { [model] in SharedFilm.shared.open(key, model: model) }
+            return
+        }
         markOffered(inv.code, until: inv.expires)
         guard let model else { return }
         // 自己正在看的片子先停下（不然加入页、等候室底下还在出声）
@@ -593,6 +607,6 @@ final class WatchInboxStore {
         return Invite(id: d["id"] as? String ?? code, code: code, fromID: from?["id"] as? String,
                       fromName: WatchParty.personName(from?["name"]) ?? L("朋友"), fromAvatar: avatar,
                       title: title, subtitle: media["subtitle"] as? String, poster: media["poster"] as? String, expires: expires,
-                      path: media["path"] as? String, seriesPath: media["seriesPath"] as? String)
+                      path: media["path"] as? String, seriesPath: media["seriesPath"] as? String, key: d["key"] as? String, over: d["over"] as? Bool ?? false)
     }
 }

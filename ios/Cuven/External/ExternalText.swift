@@ -26,6 +26,7 @@ extension ExternalError {
         case .limited: return L("服务器现在不允许此账户播放。可能已达到同时播放的上限，或不在允许的时间内。")
         case .noStream: return L("服务器上没有可播放的版本。请稍后再试。")
         case .moved: return L("服务器的地址已变更。请确认新地址后重新连接。")
+        case .lent(let expired): return expired ? L("这个分享已过期。请对方再发一次。") : L("对方已停止分享这部影片。")
         case .cancelled: return ""
         }
     }
@@ -57,7 +58,7 @@ extension ExternalError {
     /// 再试也没用、要人动手的（放片时直接说，不自动重连）
     var isFinal: Bool {
         switch self {
-        case .badAddress, .localNetworkDenied, .untrusted, .signIn, .denied, .forbidden, .blocked, .challenged, .notServer, .notFound, .unsupported, .refused, .noDownload, .limited, .noStream, .moved: return true
+        case .badAddress, .localNetworkDenied, .untrusted, .signIn, .denied, .forbidden, .blocked, .challenged, .notServer, .notFound, .unsupported, .refused, .noDownload, .limited, .noStream, .moved, .lent: return true
         case .unreachable, .server, .badResponse, .cancelled: return false
         }
     }

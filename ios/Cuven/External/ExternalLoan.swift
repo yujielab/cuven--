@@ -3,72 +3,92 @@ import Foundation
 import FoundationNetworking        // 只有 Linux 上测的时候要
 #endif
 
-/// 一起看借来的清单和票（房间服务的 share）：只在内存里。读影片的不在主线程上，也来这里问
+/// 朋友分享来的影片去哪儿取：每一份分享的票和清单。只在内存里。读影片的不在主线程上，也来这里问
 final class ExternalDesk: @unchecked Sendable {
-    struct Sub: Equatable, Sendable { var n: Int; var ext: String; var lang: String?; var name: String? }
+    struct Sub: Codable, Equatable, Sendable { var n: Int; var ext: String; var lang: String?; var name: String? }
 
-    struct Item: Equatable, Sendable {
-        /// 房间服务上的第几个。对方换了季，清单整份换掉，同一个 n 就是别的影片了：每次要用时按 path 现查
+    struct Item: Codable, Equatable, Sendable {
+        /// 这份分享里的第几条：一直不变
         var n: Int
         var path: String
         var name: String
         var container: String
         var size: Int64?
         var duration: Double?
-        var subs: [Sub]
+        /// 剧集的：第几集、到第几集为止、没写集号的叫什么、这一集的标题（同 ExternalEpisode）
+        var ep: Int?
+        var last: Int?
+        var label: String?
+        var title: String?
+        var subs: [Sub] = []
+
+        init(n: Int, path: String, name: String, container: String = "", size: Int64? = nil, duration: Double? = nil, ep: Int? = nil, last: Int? = nil,
+             label: String? = nil, title: String? = nil, subs: [Sub] = []) {
+            self.n = n; self.path = path; self.name = name; self.container = container; self.size = size; self.duration = duration
+            self.ep = ep; self.last = last; self.label = label; self.title = title; self.subs = subs
+        }
+
+        /// 后台回的那一条。没写大小、片长的它写 0
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            n = try c.decode(Int.self, forKey: .n)
+            path = try c.decode(String.self, forKey: .path)
+            name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+            container = ((try? c.decodeIfPresent(String.self, forKey: .container)) ?? "").lowercased()
+            size = (try? c.decodeIfPresent(Int64.self, forKey: .size)).flatMap { $0 > 0 ? $0 : nil }
+            duration = (try? c.decodeIfPresent(Double.self, forKey: .duration)).flatMap { $0 > 0 ? $0 : nil }
+            ep = try? c.decodeIfPresent(Int.self, forKey: .ep)
+            last = try? c.decodeIfPresent(Int.self, forKey: .last)
+            label = try? c.decodeIfPresent(String.self, forKey: .label)
+            title = try? c.decodeIfPresent(String.self, forKey: .title)
+            subs = ((try? c.decodeIfPresent([Sub].self, forKey: .subs)) ?? []).map { s in
+                Sub(n: s.n, ext: s.ext, lang: s.lang.flatMap { $0.isEmpty ? nil : $0 }, name: s.name.flatMap { $0.isEmpty ? nil : $0 })
+            }
+        }
     }
 
+    /// 拿哪一份分享的、第几条、哪张票
+    struct Pass: Equatable, Sendable { var share: String; var n: Int; var ticket: String }
+
     private let lock = NSLock()
-    private var room = "", ticket = "", list: [Item] = []
+    /// 后来的在前：同一部有两个人分享过的，先用新的那份
+    private var list: [(id: String, ticket: String, items: [String: Item])] = []
 
     private func sync<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
 
-    /// share：房间服务发来的那一项。没有、看不懂的是收回了。回有没有借到
-    @discardableResult
-    func put(_ share: [String: Any]?, room code: String) -> Bool {
-        let t = share?["ticket"] as? String ?? ""
-        let l = (share?["items"] as? [[String: Any]] ?? []).compactMap(Self.item)
-        return sync {
-            (room, ticket, list) = l.isEmpty ? ("", "", []) : (code, t, l)
-            return !l.isEmpty
-        }
-    }
-
-    func clear() { put(nil, room: "") }
-
-    var items: [Item] { sync { list } }
-    func item(_ path: String) -> Item? { sync { list.first { $0.path == path } } }
-
-    /// 现在该去哪儿取、带哪张票
-    fileprivate func pass(_ path: String) -> (at: String, ticket: String)? {
+    /// 打开了一份，或者换了一张新票
+    func put(_ id: String, ticket: String, items: [Item]) {
+        let by = Dictionary(items.map { ($0.path, $0) }) { a, _ in a }
         sync {
-            guard !ticket.isEmpty, let i = list.first(where: { $0.path == path }) else { return nil }
-            return ("/v1/rooms/\(room)/film/\(i.n)", ticket)
+            if let i = list.firstIndex(where: { $0.id == id }) { list[i] = (id, ticket, by) } else { list.insert((id, ticket, by), at: 0) }
         }
     }
 
-    private static func item(_ d: [String: Any]) -> Item? {
-        guard let n = (d["n"] as? NSNumber)?.intValue, let path = d["path"] as? String, ExternalPath.isExternal(path) else { return nil }
-        let subs = (d["subs"] as? [[String: Any]] ?? []).compactMap { s -> Sub? in
-            guard let n = (s["n"] as? NSNumber)?.intValue, let ext = s["ext"] as? String else { return nil }
-            return Sub(n: n, ext: ext, lang: s["lang"] as? String, name: s["name"] as? String)
-        }
-        return Item(n: n, path: path, name: d["name"] as? String ?? "", container: (d["container"] as? String ?? "").lowercased(),
-                    size: (d["size"] as? NSNumber).flatMap { $0.int64Value > 0 ? $0.int64Value : nil },
-                    duration: (d["duration"] as? NSNumber).flatMap { $0.doubleValue > 0 ? $0.doubleValue : nil }, subs: subs)
+    /// 停止分享了、过期了、不要了
+    func drop(_ id: String) { sync { list.removeAll { $0.id == id } } }
+    func clear() { sync { list = [] } }
+
+    func item(_ path: String) -> Item? { sync { list.lazy.compactMap { $0.items[path] }.first } }
+
+    /// 现在该拿哪张票去取
+    func pass(_ path: String) -> Pass? {
+        sync { list.lazy.compactMap { s in s.items[path].map { Pass(share: s.id, n: $0.n, ticket: s.ticket) } }.first }
     }
 }
 
 /// 借来的影片怎么取：ExternalHTTP 的每个请求先过这里，换上现在的地址和票。票只给 Cuven 的房间服务。
-/// 断线重连、换季以后票会换：旧的不认了就等新的，手上开着的影片接着读，不用重开
+/// 票用 12 小时，不认了就去换一张：手上开着的影片接着读，不用重开
 struct ExternalLoan: Sendable {
     static let header = "X-Watch-Token"
+
+    /// 换票换得怎么样：换到了；没得换了（expired：只是过期，对方改一下有效期又能看）；这会儿问不到
+    enum Renewed: Equatable, Sendable { case fresh, gone(expired: Bool), offline }
 
     let desk: ExternalDesk
     /// 房间服务（Backend.watchBase）
     let base: String
-    /// 票不认了，最多等新的多久；多久看一次
-    var patience = 15.0, step = 0.25
+    /// 哪一份分享要换票。换到的放进 desk
+    let renew: @Sendable (String) async -> Renewed
 
     /// 影片的地址（sub：第几条字幕）。里面写的是哪一部，不是房间服务上的地址：真去取时才换上
     func url(_ path: String, sub: Int? = nil) -> URL? {
@@ -80,22 +100,30 @@ struct ExternalLoan: Sendable {
         guard let u = request.url, let c = URLComponents(url: u, resolvingAgainstBaseURL: false), u.absoluteString.hasPrefix(base + "/film"),
               let path = c.queryItems?.first(where: { $0.name == "p" })?.value else { throw ExternalError.badAddress }
         let tail = c.path.components(separatedBy: "/film").last ?? ""
-        var tried: (at: String, ticket: String)?, waited = 0.0
+        var refused: [ExternalDesk.Pass] = [], asked = Set<String>(), expired = false
         while true {
-            if let p = desk.pass(path), tried == nil || p != tried!, let to = URL(string: base + p.at + tail) {
+            guard let p = desk.pass(path) else { throw ExternalError.lent(expired: expired) }
+            if !refused.contains(p), let to = URL(string: "\(base)/v1/share/film/\(p.n)\(tail)") {
                 var r = request
                 r.url = to
                 r.setValue(p.ticket, forHTTPHeaderField: Self.header)
                 let got = try await start(r)
-                guard [401, 403].contains(status(got)) else { return got }
+                // 401：票到时候了；410：停止分享了、过期了（也可能刚改过有效期）。别的照样交回去
+                guard [401, 410].contains(status(got)) else { return got }
                 drop(got)
-                tried = p
+                refused.append(p)
                 continue
             }
-            // 收回了的也从这里出去：播放器过一会儿再来问，那时说「一起看已结束。」
-            guard waited < patience else { throw ExternalError.unreachable }
-            do { try await Task.sleep(nanoseconds: UInt64(step * 1e9)) } catch { throw ExternalError.cancelled }
-            waited += step
+            // 刚换过的又不认：不一直换下去
+            guard asked.insert(p.share).inserted else { throw ExternalError.unreachable }
+            switch await renew(p.share) {
+            case .fresh: break
+            case .gone(let e):
+                expired = e
+                desk.drop(p.share)
+            case .offline: throw Task.isCancelled ? ExternalError.cancelled : ExternalError.unreachable
+            }
+            if Task.isCancelled { throw ExternalError.cancelled }
         }
     }
 }

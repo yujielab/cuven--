@@ -90,7 +90,12 @@ extension ExternalStore {
     /// 点开了一部剧：有哪几季
     func open(show path: String) async throws {
         await waitReady()
-        guard let t = ExternalPath.tv(path), let s = server(t.server) else { throw ExternalError.notFound }
+        guard let t = ExternalPath.tv(path) else { throw ExternalError.notFound }
+        guard let s = server(t.server) else {
+            // 朋友分享来的：有的就是清单里那几季
+            if catalog(t.server)?.show(t.show) != nil { return }
+            throw ExternalError.notFound
+        }
         guard s.kind.isMediaServer else { return }
         let have = catalogs[s.id]?.show(t.show), known = have?.seasons.isEmpty == false
         if let have, known, Date().timeIntervalSince1970 - (have.opened ?? 0) < Self.fresh { return }

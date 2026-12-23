@@ -312,12 +312,31 @@ struct RootView: View {
         .modifier(PadTabStyle(wide: window.width >= DSMetrics.xlWidth))
         // 分享来的链接（隔空投送的 cuven://movie/…）：切到主页、推进那一部的详情页（DeepLink）
         .onOpenURL { url in
+            SharedFilm.shared.model = model
             // 一起看的邀请（cuven://watch/房间码?key=…）：打开等候室，不换标签
             if let code = WatchLink.code(from: url) {
                 WatchParty.shared.openInvite(code: code, key: WatchLink.key(from: url), model: model)
                 return
             }
+            // 朋友分享的影片（cuven://share?key=…）：收进来，打开它的详情页
+            if let key = WatchLink.share(from: url) {
+                SharedFilm.shared.open(key, model: model)
+                return
+            }
             openLink(url)
+        }
+        .onChange(of: SharedFilm.shared.route) { _, r in
+            guard let r else { return }
+            SharedFilm.shared.route = nil
+            openFromOutside {
+                switchQuietly(.home)
+                model.openRequest = r
+            }
+        }
+        .alert(L("无法打开这个分享"), isPresented: Binding(get: { SharedFilm.shared.problem != nil }, set: { if !$0 { SharedFilm.shared.problem = nil } })) {
+            Button(L("好"), role: .cancel) {}
+        } message: {
+            Text(SharedFilm.shared.problem ?? "")
         }
         .onChange(of: model.movies.count) { _, _ in
             model.retryPendingLink()
@@ -398,6 +417,8 @@ struct RootView: View {
                 model.start()
                 // 没登录时点开的一起看邀请链接：现在打开
                 WatchParty.shared.loggedIn(model: model)
+                SharedFilm.shared.model = model
+                SharedFilm.shared.loggedIn()
                 // 小组件换成这个人的「继续观看」
                 WidgetExport.shared.schedule(after: 0)
             } else {

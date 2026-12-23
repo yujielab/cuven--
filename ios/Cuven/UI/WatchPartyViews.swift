@@ -24,11 +24,14 @@ import DistortionWavesKit
 // MARK: 邀请链接
 
 enum WatchLink {
-    /// cuven://watch/123456?key=…，或者落地页 https://watch.cuven.us/w/123456?key=… → 房间码
+    /// 房间码。一起看的邀请：cuven://watch/123456?key=…、落地页 https://watch.cuven.us/w/123456?key=…；
+    /// 放的是分享的影片：cuven://share?key=…&w=123456、https://watch.cuven.us/s?key=…&w=123456（只分享影片、没有房间的不带 w）
     static func code(from url: URL) -> String? {
         let parts = url.pathComponents.filter { $0 != "/" }
         var raw: String?
-        if url.scheme == DeepLink.scheme, url.host == "watch" {
+        if isShare(url) {
+            raw = item("w", url)
+        } else if url.scheme == DeepLink.scheme, url.host == "watch" {
             raw = parts.first
         } else if url.host == WatchParty.base.host, parts.count >= 2, parts[0] == "w" {
             raw = parts[1]
@@ -37,11 +40,30 @@ enum WatchLink {
         return raw
     }
 
-    /// 链接里的钥匙：放着朋友服务器上的影片时，光有房间码进不去。老版本发出来的链接没有
+    /// 链接里的钥匙：房间自己的（22 个字符），或者那一份分享的（长的）。放着分享的影片时，光有房间码进不去。老版本发出来的链接没有
     static func key(from url: URL) -> String? {
-        let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "key" }?.value
-        guard let raw, raw.count == 22, raw.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_".contains($0)) }) else { return nil }
+        guard let raw = item("key", url), raw.count == 22 || (50...260).contains(raw.count),
+              raw.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_".contains($0)) }) else { return nil }
         return raw
+    }
+
+    /// 朋友分享的影片（带没带房间都算）：那一份的钥匙
+    static func share(from url: URL) -> String? { isShare(url) ? key(from: url).flatMap { $0.count > 22 ? $0 : nil } : nil }
+
+    /// 房间码和钥匙拼回完整的邀请链接（和后台给的同一个样子）
+    static func url(code: String, key: String) -> URL? {
+        var c = URLComponents(url: WatchParty.base, resolvingAgainstBaseURL: false)
+        c?.path = key.count == 22 ? "/w/" + code : "/s"
+        c?.queryItems = [URLQueryItem(name: "key", value: key)] + (key.count == 22 ? [] : [URLQueryItem(name: "w", value: code)])
+        return c?.url
+    }
+
+    private static func isShare(_ url: URL) -> Bool {
+        url.scheme == DeepLink.scheme && url.host == "share" || url.host == WatchParty.base.host && url.pathComponents.filter { $0 != "/" } == ["s"]
+    }
+
+    private static func item(_ name: String, _ url: URL) -> String? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == name }?.value
     }
 }
 
@@ -506,7 +528,8 @@ struct WatchLobbyView: View {
                             HStack(spacing: 14) {
                                 WatchAvatar(image: inv.fromAvatar, size: 46)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(L("\(inv.fromName) 邀请你一起看"))
+                                    // 散场了、分享还有效的：点开就是那部影片
+                                    Text(inv.over ? L("\(inv.fromName) 分享的影片") : L("\(inv.fromName) 邀请你一起看"))
                                         .font(.system(size: 17, weight: .semibold))
                                         .lineLimit(1)
                                     Text(L("《\(WatchInboxStore.shared.displayTitle(inv))》", "title"))
@@ -516,7 +539,7 @@ struct WatchLobbyView: View {
                                 }
                                 Spacer(minLength: 0)
                                 Button { acceptInvite(inv) } label: {
-                                    Text(L("加入"))
+                                    Text(inv.over ? L("打开") : L("加入"))
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 18)
@@ -527,7 +550,7 @@ struct WatchLobbyView: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(PressableStyle(scale: 0.95))
-                                .accessibilityLabel(L("加入\(inv.fromName)的一起看"))
+                                .accessibilityLabel(inv.over ? L("打开《\(WatchInboxStore.shared.displayTitle(inv))》") : L("加入\(inv.fromName)的一起看"))
                             }
                             .lobbyCard(padding: 16)
                         }
@@ -598,6 +621,12 @@ struct WatchLobbyView: View {
                 withAnimation(.smooth(duration: 0.3)) { ticket = t }
             }
         case .failure(let e):
+            // 散场了，可是链接里带着那一份分享：直接打开那部影片
+            if ticket == nil, [.ended, .expired, .notFound].contains(e), let key = party.shareKey(of: c) {
+                party.forgetRoom(c)
+                WatchLobby.dismiss { SharedFilm.shared.open(key, model: party.model) }
+                return
+            }
             infoError = e.errorDescription
             // 刚离开的那个房间没了：详情页上的「回到一起看」也收掉
             if [.ended, .expired, .notFound].contains(e) { party.forgetRoom(c) }

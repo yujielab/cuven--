@@ -120,6 +120,7 @@ final class ExternalCloud {
     }
 
     func appActive() {
+        ExternalGifts.shared.refresh()
         guard user != nil, state.erase != nil || state.sweep != nil || (Date().timeIntervalSince1970 - state.pulled > 600 && Date() >= quiet) else { return }
         kick(pull: true)
     }
@@ -160,6 +161,15 @@ final class ExternalCloud {
         await look()
         guard user != nil, checked, !agreed, !state.declined, ExternalStore.shared.user == user, !ExternalStore.shared.servers.isEmpty else { return }
         _ = await ask()
+    }
+
+    /// 要交东西给云端之前（分享）：它记下同意了没有。刚点「同意」的那一下可能还在路上；again：它说没记着，再告诉它一次
+    func confirmed(again: Bool = false) async -> Bool {
+        guard agreed else { return false }
+        if again { state.told = false; save() }
+        if !state.told { kick(pull: true) }
+        for _ in 0..<75 where agreed && !state.told && !Task.isCancelled { try? await Task.sleep(nanoseconds: 200_000_000) }
+        return agreed && state.told
     }
 
     /// 刚登录：别的设备上也许同意过了，等一下
@@ -231,6 +241,8 @@ final class ExternalCloud {
         state = s
         copy = ExternalDoc()
         save()
+        // 分享跟着停了
+        ExternalShare.shared.withdrawn()
     }
 
     /// 云端说已经关掉了（别的设备关的，后台清掉的）：这台也停，账户数据里那一份跟着关
@@ -499,6 +511,8 @@ final class ExternalCloud {
         if all.consent == nil, all.withdrawn == nil, state.told { state.told = false; again = true }
         for c in all.servers {
             guard let id = c.id else { continue }
+            // 分享用的那个登录，服务器不认了：重新登录一次
+            if c.relogin == true { Task { await ExternalShare.shared.relogin(id) } }
             if let h = c.status, h.state != "lan" { state.health[id] = h }
             if let n = c.news { arrived(n, id, c.name ?? "") }
         }
@@ -717,6 +731,8 @@ final class ExternalCloud {
 
     /// 自己拍的、音乐视频的名字哪儿都不发；还说不准是不是的（清单没读到）先不交
     private func shares(_ path: String, _ series: String?) -> Bool {
+        // 朋友分享来的：那边只收得进电影和剧集，不是自己拍的
+        if ExternalShare.shared.isGift(path) { return true }
         guard let (id, key) = ExternalPath.split(path), let s = ExternalStore.shared.servers.first(where: { $0.id == id }) else { return false }
         if !s.kind.isMediaServer || series != nil || ExternalPath.tv(path) != nil { return true }
         guard let m = ExternalStore.shared.catalogs[id]?.movie(String(key.prefix { $0 != "~" })) else { return false }
@@ -808,8 +824,17 @@ final class ExternalCloud {
     }
 }
 
-/// 房间服务（watch.cuven.us）的 /v1/servers
+/// 房间服务（watch.cuven.us）的 /v1/servers、/v1/shares、/v1/share
 enum ExternalCloudAPI {
+    /// 这台设备在房间服务里的编号（一起看也用它）：装上 App 时生成一次，存在本机
+    static var device: String {
+        let key = "cuven_watch_device"
+        if let v = UserDefaults.standard.string(forKey: key), !v.isEmpty { return v }
+        let v = UUID().uuidString
+        UserDefaults.standard.set(v, forKey: key)
+        return v
+    }
+
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -822,7 +847,8 @@ enum ExternalCloudAPI {
         guard !DemoData.enabled, !Hardening.blocksNetwork, let url = URL(string: Backend.watchBase + path) else { return (0, Data()) }
         for force in [false, true] {
             guard case .success(let token) = await TokenBroker.shared.token(force: force), TokenBroker.stored()?.userId == user else { return (0, Data()) }
-            var r = URLRequest(url: url, timeoutInterval: 20)
+            // 分享时云端要先连过去验一遍，慢的服务器得等一等
+            var r = URLRequest(url: url, timeoutInterval: method == "POST" && path == "/v1/shares" ? 45 : 20)
             r.httpMethod = method
             r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             r.setValue("application/json", forHTTPHeaderField: "Accept")

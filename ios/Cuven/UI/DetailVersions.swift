@@ -57,16 +57,17 @@ struct DetailVersionMenu: View {
     }
 
     /// 这条路径在哪儿（用户要求 2026-12-23）：片库是 Cuven Max，用户服务器上的是 Cuven Max Cloud。
-    /// list：一起列出来的几条。里面有几台服务器的，后面加上各自的名字，不然分不开
+    /// list：一起列出来的几条。里面有几台服务器的，后面加上各自的名字，不然分不开；朋友分享来的写是谁分享的
     static func source(of path: String, among list: [String]) -> String {
         guard let id = ExternalPath.server(of: path) else { return "Cuven Max" }
-        guard Set(list.compactMap { ExternalPath.server(of: $0) }).count > 1, let name = ExternalStore.shared.server(id)?.name else { return "Cuven Max Cloud" }
+        let own = ExternalStore.shared.server(id)?.name
+        guard own == nil || Set(list.compactMap { ExternalPath.server(of: $0) }).count > 1, let name = own ?? ExternalGifts.shared.name(id) else { return "Cuven Max Cloud" }
         return "Cuven Max Cloud · " + name
     }
 
     /// 按来源分组：片库在前，服务器按加的先后；一处有几份的，规格高的在前
     static func groups(_ list: [Video]) -> [Place] {
-        let order = [""] + ExternalStore.shared.servers.map(\.id)
+        let order = [""] + ExternalStore.shared.servers.map(\.id) + ExternalGifts.shared.shelves.map(\.server.id)
         let by = Dictionary(grouping: list) { ExternalPath.server(of: $0.path) ?? "" }, paths = list.map(\.path)
         return by.sorted { (order.firstIndex(of: $0.key) ?? .max) < (order.firstIndex(of: $1.key) ?? .max) }.map { id, files in
             let sorted = files.sorted { AppModel.higherSpec($0, than: $1) }

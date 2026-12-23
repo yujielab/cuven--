@@ -132,6 +132,7 @@ final class ExternalStore {
     func signedOut() {
         guard !DemoData.enabled else { return }
         close()
+        ExternalGifts.shared.signedOut()
         user = nil
         Self.owner = ""
         DiskCache.remove(ExternalShelf.file)
@@ -139,6 +140,7 @@ final class ExternalStore {
     }
 
     private func close() {
+        ExternalShare.shared.close()
         for j in jobs.values { j.cancel() }
         for j in logins.values { j.cancel() }
         for j in looking.values { j.cancel() }
@@ -163,7 +165,8 @@ final class ExternalStore {
         // 上次就知道密码不对了：等人来改
         for s in servers where s.kind.isMediaServer && secret(s.id).stale == true { status[s.id] = .failed(.signIn) }
         trustImages()
-        guard !servers.isEmpty else {
+        ExternalGifts.shared.begin(uid)
+        guard hasAny else {
             ready = true
             model?.setShelf(ExternalShelf())
             review()
@@ -202,6 +205,15 @@ final class ExternalStore {
         trustImages()
         ExternalCloud.shared.serversChanged()
     }
+
+    /// 有没有要并进片库的：自己加的服务器，或者朋友分享来的
+    private var hasAny: Bool { !servers.isEmpty || !ExternalGifts.shared.list.isEmpty }
+
+    /// 朋友分享来的：自己没有那台服务器的几份，各当成一台
+    private var given: [(server: ExternalServer, catalog: ExternalCatalog)] { ExternalGifts.shared.shelves.filter { s in server(s.server.id) == nil } }
+
+    /// 这台服务器的清单；自己没有它、有朋友分享过上面的影片的，是分享来的那几部
+    func catalog(_ id: String) -> ExternalCatalog? { server(id) == nil ? ExternalGifts.shared.catalog(id) : catalogs[id] }
 
     /// 存着的清单读好了没有（刚打开就点继续观看时等一下）
     func waitReady() async { await loading?.value }
@@ -246,6 +258,7 @@ final class ExternalStore {
 
     func remove(_ id: String) {
         guard let user, let i = servers.firstIndex(where: { $0.id == id }) else { return }
+        ExternalShare.shared.forget(id)
         let gone = servers.remove(at: i)
         if gone.kind.isMediaServer {
             // 换一条连接去说：手上那条马上要停
@@ -454,6 +467,7 @@ final class ExternalStore {
 
     /// 清掉缓存以后（设置 › 移除缓存）：存着的清单没了，手上的先用着，重取一遍存回去
     func cachesCleared() {
+        ExternalGifts.shared.cachesCleared()
         guard ready, !servers.isEmpty else { return }
         synced = [:]
         looked = [:]
@@ -462,7 +476,7 @@ final class ExternalStore {
 
     /// 界面语言换了：片名、简介换成那种语言的
     func languageChanged() {
-        guard ready, !servers.isEmpty else { return }
+        guard ready, hasAny else { return }
         Task { await shelve() }
         ask()
     }
@@ -551,7 +565,7 @@ final class ExternalStore {
         defer { building = false; for w in waiting { w.resume() }; waiting = [] }
         repeat {
             buildAgain = false
-            let list = servers.compactMap { s in catalogs[s.id].map { (server: s, catalog: $0) } }
+            let list = servers.compactMap { s in catalogs[s.id].map { (server: s, catalog: $0) } } + given
             let b = book, english = ContentLanguage.current != nil, uid = user, films = model?.metas ?? [:], shows = model?.seriesMetas ?? [:]
             var shelf = await Task.detached(priority: .userInitiated) { ExternalShelf.build(list, book: b, english: english, films: films, shows: shows) }.value
             guard uid == user, ready else { return }
@@ -580,7 +594,7 @@ final class ExternalStore {
 
     /// 哪些片子还没问过资料：在后台一批批问，问到一些就并一次
     func ask() {
-        guard ready, !servers.isEmpty else { return }
+        guard ready, hasAny else { return }
         if asking != nil { askAgain = true; return }
         asking = Task { [weak self] in
             // 和片库自己的几个请求错开
@@ -597,8 +611,7 @@ final class ExternalStore {
     /// 用得着的编号、要拿片名去认的，新的在前
     private func wanted() -> (ids: [(kind: ExternalBook.Kind, id: Int)], names: [Title]) {
         var ids: [(kind: ExternalBook.Kind, id: Int, at: String)] = [], names: [Title: String] = [:]
-        for s in servers {
-            guard let c = catalogs[s.id] else { continue }
+        for (s, c) in servers.compactMap({ s in catalogs[s.id].map { (s, $0) } }) + given.map({ ($0.server, $0.catalog) }) {
             func note(_ k: ExternalBook.Kind, _ given: Int?, _ title: String, _ year: Int?, _ added: String?) {
                 let tmdb = ExternalShelf.known(given)
                 if let id = tmdb ?? book.id(k, title, year) { ids.append((k, id, added ?? "")) }
@@ -664,7 +677,8 @@ final class ExternalStore {
         let w = wanted()
         book.sizes = book.sizes?.filter { server(ExternalPath.server(of: $0.key)) != nil }
         book.keep(ids: Set(w.ids.map { ExternalBook.key($0.kind, $0.id) }), names: Set(w.names.map { ExternalBook.key($0.kind, $0.title, $0.year) }))
-        if servers.isEmpty { DiskCache.remove(ExternalBook.file); DiskCache.remove(Self.syncFile) } else { DiskCache.save(book, ExternalBook.file) }
+        if servers.isEmpty { DiskCache.remove(Self.syncFile) }
+        if hasAny { DiskCache.save(book, ExternalBook.file) } else { DiskCache.remove(ExternalBook.file) }
     }
 
     static func chunks<T>(_ l: [T], _ n: Int) -> [[T]] { stride(from: 0, to: l.count, by: n).map { Array(l[$0..<min($0 + n, l.count)]) } }
@@ -679,6 +693,11 @@ final class ExternalStore {
 
     private func episodes(_ seriesPath: String) async throws -> [ExternalEpisode] {
         await waitReady()
+        // 朋友分享来的：全在清单里，那台服务器问不到
+        if let t = ExternalPath.tv(seriesPath), server(t.server) == nil {
+            guard let s = catalog(t.server)?.show(t.show)?.seasons.first(where: { $0.number == t.season }) else { throw ExternalError.notFound }
+            return s.episodes
+        }
         // 清单里没有的（清过缓存、从别处点进来的）：先问有哪几季
         if find(seriesPath) == nil { try await open(show: seriesPath) }
         guard let f = find(seriesPath) else { throw ExternalError.notFound }

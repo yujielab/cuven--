@@ -444,6 +444,8 @@ enum ExternalError: Error, Equatable, Sendable {
     case noStream
     /// 服务器搬到了别的地址（带着新的）。原来那条没加密：半路上谁都能改这个跳转，要人看过才跟
     case moved(String)
+    /// 朋友分享来的影片，对方停止分享了（expired：只是过了有效期）
+    case lent(expired: Bool)
     case cancelled
 
     /// 写进诊断记录的：只有是哪一种，没有地址、没有服务器的原话
@@ -455,6 +457,7 @@ enum ExternalError: Error, Equatable, Sendable {
         case .untrusted: return "certificate"
         case .signIn: return "sign-in"
         case .moved: return "moved"
+        case .lent(let expired): return expired ? "share expired" : "share ended"
         case .forbidden: return "forbidden"
         case .notServer: return "not a server"
         case .notFound: return "not found"

@@ -115,8 +115,10 @@ final class ExternalPlayback {
 
     /// 出错是不是因为服务器忙（429、5xx）：什么码、它要人等几秒。放着放着断的，error 只说本机代理没给，看刚才记下的
     func busy(_ path: String, _ error: Error?) -> (code: Int, wait: Double?)? {
-        guard let id = ExternalPath.server(of: path), let s = ExternalStore.shared.servers.first(where: { $0.id == id }) else { return nil }
-        let noted = ExternalBusy.recent(ExternalBusy.origin(s.base))
+        // 朋友分享来的，是从房间服务取的
+        guard let id = ExternalPath.server(of: path),
+              let base = ExternalShare.shared.isBorrowed(path) ? Backend.watchBase : ExternalStore.shared.servers.first(where: { $0.id == id })?.base else { return nil }
+        let noted = ExternalBusy.recent(ExternalBusy.origin(base))
         guard let e = error as? ExternalError else { return noted }
         guard case .server(let c) = e else { return nil }
         return (c, noted?.code == c ? noted?.wait : nil)

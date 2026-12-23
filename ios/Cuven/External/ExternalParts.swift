@@ -35,7 +35,7 @@ extension ExternalStore {
     /// 这一季放完了接哪一季：服务器上的下一季（特别篇不接）。清单里没有的是 nil
     func season(after path: String) -> String? {
         guard let t = ExternalPath.tv(path), let n = t.season, n > 0,
-              let next = catalogs[t.server]?.show(t.show)?.seasons.filter({ $0.number > n && $0.count > 0 }).min(by: { $0.number < $1.number }) else { return nil }
+              let next = catalog(t.server)?.show(t.show)?.seasons.filter({ $0.number > n && $0.count > 0 }).min(by: { $0.number < $1.number }) else { return nil }
         return ExternalPath.season(t.server, t.show, next.number)
     }
 }

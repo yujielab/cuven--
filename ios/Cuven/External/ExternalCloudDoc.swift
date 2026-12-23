@@ -130,6 +130,8 @@ struct CloudServer: Codable, Equatable, Sendable {
     var lan: Bool?
     var status: CloudHealth?
     var news: [CloudNews]?
+    /// 分享用的那个登录，服务器不认了（只有拿回来的有）
+    var relogin: Bool?
 
     init(_ s: ExternalServer, _ secret: ExternalSecret, updated: Int64 = 0) {
         kind = s.kind.rawValue; name = s.name; username = s.username; password = secret.password; token = secret.token

@@ -4,7 +4,7 @@ import Foundation
 extension ExternalStore {
     private func work(_ path: String) -> ExternalOnline.Work {
         guard let (id, key) = ExternalPath.split(path) else { return .init() }
-        let c = catalogs[id], item = String(key.prefix { $0 != "~" })
+        let c = catalog(id), item = String(key.prefix { $0 != "~" })
         if let (series, number) = episode(path, id, key), let t = ExternalPath.tv(series) {
             let show = c?.show(t.show)
             return .init(isMovie: false, tmdb: ExternalShelf.known(show?.tmdb) ?? ExternalShelf.known(model?.season(path: series)?.tmdbId ?? model?.seriesMetas[series]?.id),
@@ -19,7 +19,7 @@ extension ExternalStore {
         if let hit = opened(episode: key, on: id) { return hit }
         // 副标题不是「第 n 集」的，是没写集号的那种
         if let e = model?.playback.entries[path], let s = e.seriesPath, let n = e.episode { return (s, e.subtitle?.hasPrefix("第 \(n)") == false ? nil : n) }
-        for t in catalogs[id]?.shows ?? [] {
+        for t in catalog(id)?.shows ?? [] {
             for s in t.seasons { if let e = s.episodes.first(where: { $0.file.key == key }) { return (ExternalPath.season(id, t.key, s.number), e.number) } }
         }
         return nil
@@ -41,12 +41,12 @@ extension ExternalStore {
     func isClip(_ path: String) -> Bool {
         guard let (id, key) = ExternalPath.split(path) else { return false }
         let item = String(key.prefix { $0 != "~" })
-        return (catalogs[id]?.movie(item) ?? guests[ExternalPath.file(id, item)]?.movie).map { $0.clip == true } ?? (model?.metas[path]?.isClip == true)
+        return (catalog(id)?.movie(item) ?? guests[ExternalPath.file(id, item)]?.movie).map { $0.clip == true } ?? (model?.metas[path]?.isClip == true)
     }
 
     private func listed(_ path: String) -> ExternalFile? {
         guard let (id, key) = ExternalPath.split(path) else { return nil }
-        return catalogs[id]?.movie(String(key.prefix { $0 != "~" }))?.files.first { $0.key == key }
+        return catalog(id)?.movie(String(key.prefix { $0 != "~" }))?.files.first { $0.key == key }
     }
 
     /// 详情页：还没打开文件，只有编号。片长不报：服务器列表里写的和放的时候说的常常差一点，那边会当成两份去查
