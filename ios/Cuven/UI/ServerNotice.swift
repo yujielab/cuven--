@@ -61,7 +61,7 @@ final class ServerNoticeHost: UIHostingController<ServerNoticeSheet> {
     init() {
         super.init(rootView: ServerNoticeSheet())
         rootView = ServerNoticeSheet(opened: { [weak self] in self?.opened() }, turning: { [weak self] in self?.turning() }, close: { [weak self] in self?.dismiss(animated: true) })
-        let height = min(760, UIFontMetrics(forTextStyle: .body).scaledValue(for: 610))
+        let height = min(760, UIFontMetrics(forTextStyle: .body).scaledValue(for: 680))
         modalPresentationStyle = .formSheet
         modalPresentationCapturesStatusBarAppearance = true
         overrideUserInterfaceStyle = .light
@@ -134,10 +134,6 @@ struct ServerNoticeSheet: View {
     fileprivate static let red = Color(red: 0.984, green: 0.216, blue: 0.047), deep = Color(red: 0.863, green: 0.188, blue: 0.031)
     private static let flood = LinearGradient(stops: [.init(color: red, location: 0), .init(color: red, location: 0.6), .init(color: deep, location: 1)], startPoint: .top, endPoint: .bottom)
     fileprivate static let ink = Color(red: 0.114, green: 0.114, blue: 0.122), mist = Color(red: 0.961, green: 0.961, blue: 0.969), gray = Color(red: 0.431, green: 0.431, blue: 0.451)
-
-    /// 画面底下褪成白的那一截：先慢后快再慢，看不出从哪儿开始、到哪儿为止
-    private static let melt: [Gradient.Stop] = zip([0.7, 0.75, 0.8, 0.86, 0.92, 0.97, 1] as [CGFloat], [1, 0.93, 0.76, 0.5, 0.24, 0.07, 0] as [Double])
-        .map { Gradient.Stop(color: Color.black.opacity($1), location: $0) }
 
     /// 透的那几层、实的那一层各怎么走
     private static let veil = Animation.timingCurve(0.7, 0.1, 0.5, 0.8, duration: 0.78)
@@ -234,14 +230,14 @@ struct ServerNoticeSheet: View {
     private var first: some View {
         let scene = ServerNoticeZoom(out: shown || reduceMotion ? 1 : 0, title: L("检测到 Cuvee 协议"))
             .animation(.timingCurve(0.62, 0, 0.2, 1, duration: 1.45).delay(1.3), value: shown)
-        // 底下没有硬边（用户要求 2026-12-24）：清楚的先淡掉，露出糊的那一层，糊的再一路褪成白
+        // 下沿是中间垂下来、两边收上去的一道弧，糊开了褪成白（用户要求 2026-12-24「曲线模糊边界」）：清楚的先淡掉，露出糊的那一层
         let picture = ZStack {
             scene
                 .blur(radius: 16, opaque: true)
                 .scaleEffect(x: 1.08)
-                .mask { LinearGradient(stops: Self.melt, startPoint: .top, endPoint: .bottom) }
+                .mask { ServerNoticeBowl(side: 0.62, low: 0.84).blur(radius: 20) }
             scene
-                .mask { LinearGradient(stops: [.init(color: .black, location: 0.62), .init(color: .clear, location: 0.8)], startPoint: .top, endPoint: .bottom) }
+                .mask { ServerNoticeBowl(side: 0.58, low: 0.72).blur(radius: 10) }
         }
         .clipped()
         .accessibilityElement()
@@ -251,16 +247,17 @@ struct ServerNoticeSheet: View {
         let words = ZStack(alignment: .top) {
             line(1, L("乍看之下，它很大。")).accessibilityHidden(true)
             line(2, L("不妨退后一步。")).accessibilityHidden(true)
-            VStack(spacing: 8) {
+            VStack(spacing: 0) {
                 line(3, L("一字之差，天壤之别。"))
                 // 说对方的只有这一句，是事实：它那条 WebSocket 传登录、首页、详情这些，不传视频（他们公开的安装包里看得到）
-                line(3, L("Cuvee 协议用 WebSocket 传信息。Cuven Max 专为 Apple 设备原生打造，采用先进的 Apple 原生技术栈，以高标准的 HLS 传输视频，直通系统播放器，实现原生解码与色彩呈现。"), small: true)
+                enter(3, ServerNoticeBlock(text: L("Cuvee 协议用 WebSocket 传信息。Cuven Max 专为 Apple 设备原生打造，采用先进的 Apple 原生技术栈，以高标准的 HLS 传输视频，直通系统播放器，实现原生解码与色彩呈现。")).foregroundStyle(Self.gray), delay: 0.14)
+                    .padding(.top, 22)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: 460)
-        // 往上叠进画面褪色的那一截
-        .padding(EdgeInsets(top: -22, leading: 24, bottom: 0, trailing: 24))
+        // 画面底下那四十点已经褪成白的了，字叠上去；到红的、到按钮都留足（用户要求 2026-12-24「保持充足留白」）
+        .padding(EdgeInsets(top: -28, leading: 24, bottom: 0, trailing: 24))
         let foot = VStack(spacing: 0) {
             button(L("继续"), .white, Self.ink) {
                 guard !turned else { return }
@@ -279,18 +276,18 @@ struct ServerNoticeSheet: View {
             .buttonStyle(PressableStyle(scale: 0.97))
         }
         .frame(maxWidth: 460)
-        .padding(EdgeInsets(top: 22, leading: 24, bottom: 4, trailing: 24))
+        .padding(EdgeInsets(top: 48, leading: 24, bottom: 6, trailing: 24))
         // 画面占掉剩下的高；字调得很大、装不下时上面能滚
         return ViewThatFits(in: .vertical) {
             VStack(spacing: 0) {
-                picture.frame(minHeight: 260, idealHeight: 260, maxHeight: .infinity)
+                picture.frame(minHeight: 300, idealHeight: 300, maxHeight: .infinity)
                 words
                 foot
             }
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(spacing: 0) {
-                        picture.frame(height: 260)
+                        picture.frame(height: 300)
                         words
                     }
                 }
@@ -301,18 +298,21 @@ struct ServerNoticeSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// 第几句：没轮到的糊在下面一点，说过的糊着往上退。最后一句从画面的红里出来，慢慢沉成黑的
-    private func line(_ n: Int, _ t: String, small: Bool = false) -> some View {
-        Text(t)
-            .font(small ? .subheadline : .title2.bold())
-            .lineSpacing(small ? 3 : 0)
+    /// 第几句。最后一句从画面的红里出来，慢慢沉成黑的
+    private func line(_ n: Int, _ t: String) -> some View {
+        enter(n, Text(t)
+            .font(.title2.bold())
             .multilineTextAlignment(.center)
-            .foregroundStyle(small ? Self.gray : n == 3 && beat < 3 ? Self.red : Self.ink)
-            .animation(.easeInOut(duration: 0.75), value: beat)
-            .blur(radius: beat == n || reduceMotion ? 0 : 10)
+            .foregroundStyle(n == 3 && beat < 3 ? Self.red : Self.ink)
+            .animation(.easeInOut(duration: 0.75), value: beat))
+    }
+
+    /// 没轮到的糊在下面一点，说过的糊着往上退
+    private func enter<V: View>(_ n: Int, _ v: V, delay: Double = 0) -> some View {
+        v.blur(radius: beat == n || reduceMotion ? 0 : 10)
             .opacity(beat == n ? 1 : 0)
             .offset(y: beat == n || reduceMotion ? 0 : beat < n ? 8 : -8)
-            .animation(.easeInOut(duration: 0.42).delay(beat == n && small ? 0.14 : 0), value: beat)
+            .animation(.easeInOut(duration: 0.42).delay(beat == n ? delay : 0), value: beat)
     }
 
     /// 左右一对；字调得特别大时上下摞着
@@ -473,6 +473,74 @@ private struct ServerNoticeWave: Shape {
     }
 }
 
+/// 一段话排成左右都齐的一块（用户挑的样子，2026-12-24）：行数不变，先收到最窄，再把每行的字距匀开、撑到一样宽
+private struct ServerNoticeBlock: View {
+    let text: String
+    /// 最多能排多宽
+    @State private var room: CGFloat = 320
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private struct Line {
+        let text: String
+        /// 每个字后面多加多少
+        let extra: CGFloat
+        /// 太短了，撑开会散：居中放着
+        let loose: Bool
+    }
+
+    var body: some View {
+        VStack(spacing: 9) {
+            if dynamicTypeSize.isAccessibilitySize {
+                Text(text).font(.subheadline).multilineTextAlignment(.center)
+            } else {
+                let font = UIFont.preferredFont(forTextStyle: .subheadline)
+                let block = Self.cut(text, font, room)
+                ForEach(Array(block.lines.enumerated()), id: \.offset) { _, line in
+                    Text(verbatim: line.text)
+                        .font(Font(font))
+                        .tracking(line.extra)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .frame(width: block.width, alignment: line.loose ? .center : .leading)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+    }
+
+    private static func cut(_ text: String, _ font: UIFont, _ room: CGFloat) -> (lines: [Line], width: CGFloat) {
+        let s = text as NSString, setter = CTTypesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]) as CFAttributedString)
+        func breaks(_ width: CGFloat) -> [NSRange] {
+            var out: [NSRange] = [], at = 0
+            while at < s.length {
+                let n = max(1, CTTypesetterSuggestLineBreak(setter, at, Double(width)))
+                out.append(NSRange(location: at, length: n))
+                at += n
+            }
+            return out
+        }
+        let count = breaks(room).count
+        var low = room / 2, high = room
+        while high - low > 0.5 {
+            let middle = (low + high) / 2
+            if breaks(middle).count > count { low = middle } else { high = middle }
+        }
+        let width = high.rounded(.up)
+        let lines = breaks(width).map { r -> Line in
+            let t = s.substring(with: r).trimmingCharacters(in: .whitespaces)
+            let own = NSAttributedString(string: t, attributes: [.font: font]).size().width
+            // 行尾的逗号、句号右半边是空的：让它探出去半个字，看着才齐
+            let goal = width + ("，。、".contains(t.last ?? " ") ? font.pointSize * 0.42 : 0)
+            let extra = max(0, goal - own) / CGFloat(max(1, t.count - 1)), loose = extra > font.pointSize * 0.16
+            return Line(text: t, extra: loose ? 0 : extra, loose: loose)
+        }
+        return (lines, width)
+    }
+}
+
 /// 镜头往后拉（用户要求 2026-12-24）：满屏的「Cuvee」越来越小，拉到头才看出来，它在「Cuven.」末尾那个句点里。
 /// out：0 只看见「Cuvee」，1 拉到头。字是按轮廓画的：放大几十倍也是清楚的，不糊
 private struct ServerNoticeZoom: View, Animatable {
@@ -485,9 +553,9 @@ private struct ServerNoticeZoom: View, Animatable {
     var body: some View {
         Canvas { g, box in
             guard box.width > 40, box.height > 80 else { return }
-            // 拉到头时的样子：「Cuven」加句点，横着居中；上面有标题，底下一截要褪成白，字放在中间那块里
+            // 拉到头时的样子：按重心横着居中：句点很轻，只算它两成的宽（整个算进去，字看着偏左，用户反馈 2026-12-24）；上面有标题，底下一截要褪成白，字放在中间那块里
             let size = min(120, box.width * 0.25), width = Self.ours.width * size, r = size * 0.088, gap = size * 0.05
-            let middle = (box.height * 0.82 + 44) / 2, left = (box.width - width - gap - r * 2) / 2, base = middle + size * 0.36
+            let middle = (box.height * 0.7 + 44) / 2, left = box.width / 2 - Self.ours.middle * size - (gap + r * 2) * 0.18, base = middle + size * 0.36
             let end = CGPoint(x: left + width + gap + r, y: base - r), start = CGPoint(x: box.width / 2, y: middle)
             // 开头句点要大到盖满整块画面：放大这么多倍，绕着 pivot 缩回来
             let most = hypot(box.width / 2, max(middle, box.height - middle)) * 1.06 / r, k = pow(most, 1 - out)
@@ -515,7 +583,7 @@ private struct ServerNoticeZoom: View, Animatable {
                 l.fill(Path(CGRect(origin: .zero, size: box)), with: .color(.white.opacity(max(0, out - 0.7) / 0.3)))
                 name(l, ServerNoticeSheet.ink)
                 let small = box.width * 0.2 * k / most
-                l.fill(word(Self.theirs, small, CGPoint(x: c.x - Self.theirs.width * small / 2, y: c.y + small * 0.27)), with: .color(ServerNoticeSheet.ink))
+                l.fill(word(Self.theirs, small, CGPoint(x: c.x - Self.theirs.middle * small, y: c.y + small * 0.27)), with: .color(ServerNoticeSheet.ink))
             }
         }
     }
@@ -524,6 +592,8 @@ private struct ServerNoticeZoom: View, Animatable {
     private struct Outline {
         let path: Path
         let width: CGFloat
+        /// 看得见的笔画的正中间
+        var middle: CGFloat { path.boundingRect.midX }
 
         init(_ word: String) {
             let size: CGFloat = 100, font = UIFont.systemFont(ofSize: size, weight: .bold)
@@ -541,6 +611,24 @@ private struct ServerNoticeZoom: View, Animatable {
             }
             path = Path(all).applying(CGAffineTransform(scaleX: 1 / size, y: -1 / size))
             width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) / size + 0.035
+        }
+    }
+}
+
+/// 画面的下沿：一道弧。side、low：两边、中间垂到哪儿（占高的几成）。上面和左右画出去一截，糊的时候只糊下沿
+private struct ServerNoticeBowl: Shape {
+    let side: CGFloat
+    let low: CGFloat
+
+    func path(in r: CGRect) -> Path {
+        let far: CGFloat = 60, half = max(1, r.width / 2), reach = half + far
+        let bottom = r.minY + r.height * low, edge = bottom - r.height * (low - side) * (reach / half) * (reach / half)
+        return Path { p in
+            p.move(to: CGPoint(x: r.midX - reach, y: r.minY - far))
+            p.addLine(to: CGPoint(x: r.midX + reach, y: r.minY - far))
+            p.addLine(to: CGPoint(x: r.midX + reach, y: edge))
+            p.addQuadCurve(to: CGPoint(x: r.midX - reach, y: edge), control: CGPoint(x: r.midX, y: bottom * 2 - edge))
+            p.closeSubpath()
         }
     }
 }
