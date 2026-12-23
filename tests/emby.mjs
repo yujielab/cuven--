@@ -367,7 +367,7 @@ async function server(kind, url, env) {
   ok(await say('started', 0) && await say('progress', 131.5) && await at() === 131.5, n('放到哪儿了'), await at());
   ok(await say('stopped', 245) && await at() === 245, n('停在哪儿'), await at());
   ok(await say('started', 0) && await say('progress', 0, { paused: true }) && await say('stopped', 0, { converted: true }) && await at() === 245, n('没放起来就关了的，不冲掉记着的位置'), await at());
-  // 会话 1：打开时只问一句；没有服务器给的会话编号（下载在本机的那一份）、带着片长的也记得上
+  // 打开时只问一句；没有服务器给的会话编号（下载在本机的那一份）、带着片长的也记得上
   const once = await E.go({ do: 'stream', as: 'v', name: 'a', file: film('Arrival').files[0], plain: true });
   ok(once.value?.url && !once.value.transcode && once.requests.filter(q => /PlaybackInfo/.test(q.url)).length === 1, n('能直接取的，只问一句'), [once.error, once.requests]);
   ok(await say('started', 0, { bare: true, length: 720 }) && await say('progress', 150, { length: 720 }) && await at() === 150 && await say('stopped', 260, { length: 720 }) && await at() === 260, n('自己编的会话编号'), await at());

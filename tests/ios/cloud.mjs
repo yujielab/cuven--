@@ -1,13 +1,13 @@
-// Cuven 云端（会话 9）：同意、关掉、换设备恢复、几台设备之间、监控、遥测。
+// Cuven 云端：同意、关掉、换设备恢复、几台设备之间、监控、遥测。
 // App 自己的 ExternalCloud、CloudSync 原样编进来跑，两头的后端（保管处 /v1/servers、账户数据 /v1/data）和设备是假的
 export default ({ code, cut, ok, swift }) => {
   const cloud = code('Cuven/External/ExternalCloud.swift'), cs = code('Cuven/Core/CloudSync.swift'), st = code('Cuven/Core/Stores.swift'), nt = code('Cuven/Core/NewTitles.swift');
   const xs = code('Cuven/External/ExternalStore.swift'), xp = code('Cuven/External/ExternalPlayback.swift'), views = code('Cuven/UI/ExternalCloudViews.swift');
   const plain = s => s.replace(/@ObservationIgnored |@Observable\n?/g, '').replace(/^import .*$/gm, '').replace(/private(\(set\))? /g, '').replace(/static let shared/g, 'static var shared');
 
-  ok(/trustImages\(\)\s*ExternalCloud\.shared\.serversChanged\(\)/.test(cut(xs, 'private func save()')), '名单一存就告诉云端那边');
+  ok(/trustImages\(\)\s*ExternalCloud\.shared\.serversChanged\(\)/.test(cut(xs, 'func save()')), '名单一存就告诉云端那边');
   ok((cut(xs, 'private func login(').match(/ExternalCloud\.shared\.serversChanged\(\)/g) || []).length === 1, '换了令牌也交');
-  ok(/if kept == nil \{ ExternalCloud\.shared\.played/.test(xp), '放下载好的那一份不算服务器的');
+  ok(/stream\.url\?\.isFileURL != true \{ ExternalCloud\.shared\.played/.test(xp), '放下载好的那一份不算服务器的');
   ok((views.match(/Toggle\(/g) || []).length === 1, '只有一个开关');
   ok(!/Perf\.log|print\(/.test(cloud), '云端这一份什么都不写进诊断');
 

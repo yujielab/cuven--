@@ -263,7 +263,7 @@ struct EmbyClient: Sendable {
 
     // 没有编号的：和片库里同名同年的是同一部（中文名、原名、差一年都算）；分不清的不认
     let films = ["a.mkv": Meta(id: 11, title: "英雄", en: "Hero", year: "2002", poster: "p", type: "movie"), "b.mkv": Meta(id: 21, title: "同名", year: "2010", type: "movie"), "c.mkv": Meta(id: 22, title: "同名", year: "2010", type: "movie")]
-    // 家庭视频、音乐视频（会话 5）：同名同年也不并进电影、不拿名字去认，影片库里没有；按路径找得到（「继续观看」要用）
+    // 家庭视频、音乐视频：同名同年也不并进电影、不拿名字去认，影片库里没有；按路径找得到（「继续观看」要用）
     do {
         let c = Model()
         c.ownVideos = m.ownVideos; c.metaPair.zh = ["沙丘.2160p.mkv": Meta(id: 438631, title: "沙丘", year: "2021", poster: "p", type: "movie")]

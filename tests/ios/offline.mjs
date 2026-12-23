@@ -848,7 +848,7 @@ ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
     ok(c.gaveUp && c.shown.count == 8, "转了码也老是断：停下来问（\(c.shown.count)）")
     ok(PassPro.shared.marked == 0 && PassPro.shared.alternates == 0, "外接影片不记片库入口的坏账，也不换加速线路")
 
-    // 会话 1：服务器限流（429）的，照它说的等，没说的隔 2、5、10 秒，最多 3 次；忙的时候不请它转码
+    // 服务器限流（429）的，照它说的等，没说的隔 2、5、10 秒，最多 3 次；忙的时候不请它转码
     for (code, wait, times, gaps) in [(429, nil, 3, [2, 5, 10]), (429, 20, 3, [20, 20, 20]), (429, 300, 3, [30, 30, 30]), (503, nil, 4, [0.5, 2, 5, 10])] as [(Int, Double?, Int, [Double])] {
         c = playing("外接"); c.external = true; c.current = PlayRequest(path: "ext:nas/1", name: "1.mkv")
         ExternalPlayback.shared.trouble = (code, wait)
@@ -1175,7 +1175,7 @@ ${step('func offlineSource(')}
         ok(fine && World.signs <= Int(200 / life) + 3 && pieces(a) < 192 + World.signs * 3 + 1, "直链 \\(Int(life)) 秒过期：下完（问了 \\(World.signs) 次，下了 \\(pieces(a)) 截，\\(state(a))）")
     }
 
-    // ── 会话 7：下载守规矩 ──
+    // ── 下载守规矩 ──
     // 一次一部、一部两截；下完一部接着下一部
     World.reset()
     a = add("甲", 2 << 30)

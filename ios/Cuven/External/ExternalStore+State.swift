@@ -156,10 +156,10 @@ extension ExternalStore {
             // 从这里到并进去不能停：清单正好在这会儿换新的话，刚收进来、还没有进度的剧会被它去掉
             for t in found { catalogs[s.id, default: ExternalCatalog()].put(t, now: 0) }
             let grown = grow(s.id, rows)
-            let cat = catalogs[s.id] ?? ExternalCatalog(), all = have(), book = books[k]
+            let cat = catalogs[s.id] ?? ExternalCatalog(), all = have(), book = books[k], split = Set(all.map(\.path).filter(isSplit))
             var paths: [String: String] = [:]
             var m = ExternalMerge.rows(rows, whole: whole, have: all, late: Dictionary(book.late.values.map { ($0.path, $0) }) { a, b in a.saved > b.saved ? a : b }, shown: book.shown, dates: dates,
-                                       gone: book.gone, since: book.pulled, now: Date().timeIntervalSince1970) { r in
+                                       gone: book.gone, split: split, since: book.pulled, now: Date().timeIntervalSince1970) { r in
                 let e = Self.entry(r, s.id, cat, all)
                 paths[r.item] = e?.path ?? ""          // 认不出的也记着：不每一轮都去问它的时间
                 return e
@@ -238,7 +238,7 @@ extension ExternalStore {
         let list = Array(books[k].late.values.sorted { $0.began < $1.began }.prefix(100))
         guard !list.isEmpty, let serverId = s.serverId, let model else { return }
         let now = try await media(s) { try await $0.marks(of: list.map(\.item)) }, got = Dictionary(now.list.map { ($0.item, $0) }) { a, _ in a }
-        let send = list.compactMap { l in got[l.item].flatMap { l.settled($0, model.playback.entry(l.path)) } }, known = Set(now.list.filter { $0.duration != nil }.map(\.item))
+        let send = list.compactMap { l in got[l.item].flatMap { l.settled($0, isSplit(l.path) ? nil : model.playback.entry(l.path)) } }, known = Set(now.list.filter { $0.duration != nil }.map(\.item))
         if !send.isEmpty {
             do { try await media(s) { try await $0.late(send, known: known, server: serverId, ahead: now.ahead) } } catch {
                 // 服务器不认这一条、不许的：再补也一样，不留着每一轮都试
@@ -311,7 +311,12 @@ extension ExternalStore {
     /// 服务器上记着的（取全过的才知道）；nil = 不知道
     func state(_ path: String) -> ExternalState? {
         guard let (id, key) = ExternalPath.split(path), let c = catalogs[id] else { return nil }
-        guard let t = ExternalPath.tv(path) else { return c.movie(String(key.prefix { $0 != "~" }))?.state ?? guests[path]?.movie?.state }
+        guard let t = ExternalPath.tv(path) else {
+            var s = c.movie(String(key.prefix { $0 != "~" }))?.state ?? guests[path]?.movie?.state
+            // 放完 CD1 服务器就说看过了：这边还没看到头的不算
+            if isSplit(path), model?.playback.entries[path] != nil { s?.played = nil }
+            return s
+        }
         guard let n = t.season else { return c.show(t.show)?.state ?? guests[path]?.show?.state }
         return c.show(t.show)?.seasons.first { $0.number == n }?.state
     }

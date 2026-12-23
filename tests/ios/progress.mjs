@@ -128,7 +128,7 @@ ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     r5.relink(videos: lib, series: [Series(path: "/ram2/剧.S01.4K")], moves: ["\\(S)/E3.mkv": "/ram2/剧.S01.4K/E3.mkv"])
     same(r5.entry("/ram2/剧.S01.4K/E3.mkv")?.seriesPath, "/ram2/剧.S01.4K", "剧集：这一集接到留下的那一季上")
 
-    // 观看状态和服务器互通（会话 4）：拉回来的、从「继续观看」拿掉的、详情页用哪一边的
+    // 观看状态和服务器互通：拉回来的、从「继续观看」拿掉的、详情页用哪一边的
     let X = ExternalPath.season("nas", "9", 1), touched = CloudSync.shared.n
     func ext(_ i: String, _ n: Int?, _ pos: Double, _ dur: Double = 2700, at: Double, queued: Bool? = nil) -> WatchEntry {
         WatchEntry(path: "ext:nas/\\(i)", position: pos, duration: dur, updated: t0.addingTimeInterval(at), seriesPath: n == nil ? nil : X, episode: n, queued: queued)
@@ -263,7 +263,7 @@ ${cut(st, 'func replaced(_ req: PlayRequest)')}
     // 混在一起的队列（不是同一部剧）不当下一集
     s.log = []; p.current = PlayRequest(path: "E5", seriesPath: "S", episode: 5, queue: [PlayRequest(path: "别的", seriesPath: "T")]); p.player = AV(2700, 2700); p.finished()
     same(s.log, ["看完 E5 接 -"], "队列里是别的剧：不排")
-    // 播放器那一块（会话 3）：分成几个文件的影片（CD1 一小时、CD2 四十分钟），进度记在整部上
+    // 播放器那一块：分成几个文件的影片（CD1 一小时、CD2 四十分钟），进度记在整部上
     func disc(_ n: Int) -> PlayRequest {
         PlayRequest(path: "CD\\(n)", name: "cd\\(n).mkv", queue: n == 1 ? [disc(2)] : [], part: FilmPart(film: "片", name: "片.mkv", before: n == 1 ? 0 : 3600, length: n == 1 ? 3600 : 2400, total: 6000))
     }

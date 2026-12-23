@@ -183,9 +183,10 @@ struct ExternalMerge: Equatable {
     static let fresh: Double = 60
 
     /// have：本机这台服务器的；late：待补的（路径 →）；shown：上一轮列表里有的（条目 → 路径）；dates：每部剧最近看完一集的时间；
-    /// gone：在这台设备上拿掉的（条目 → 什么时候）；since：上一轮是什么时候；make：换成本机的一条（路径沿用本机已有的）
+    /// gone：在这台设备上拿掉的（条目 → 什么时候）；since：上一轮是什么时候；make：换成本机的一条（路径沿用本机已有的）；
+    /// split：分成几个文件的影片（CD1、CD2）的路径。服务器只按文件记，放完 CD1 就把整部记成已看；本机按整部记：没列出来不说明看完了
     static func rows(_ rows: [ExternalMark], whole: Bool, have: [WatchEntry], late: [String: ExternalLate] = [:], shown: [String: String] = [:], dates: [String: Double] = [:],
-                     gone: [String: Double] = [:], since: Double = 0, now: Double, make: (ExternalMark) -> WatchEntry?) -> ExternalMerge {
+                     gone: [String: Double] = [:], split: Set<String> = [], since: Double = 0, now: Double, make: (ExternalMark) -> WatchEntry?) -> ExternalMerge {
         var out = ExternalMerge(), seen = Set<String>(), above = now
         let mine = Dictionary(have.map { ($0.path, $0) }) { a, _ in a }
         /// 每部剧看到一半的那一集是什么时候开始放的
@@ -213,6 +214,7 @@ struct ExternalMerge: Equatable {
                     if was - at > apart || l == nil && was > at && now - was < fresh { continue }
                     // 位置差不多的不动：一个记的是停下的时间，一个是开始的时间，换过去先后会乱跳
                     if old.hidden != true, abs(old.position - e.position) < 15, old.duration > 0 { continue }
+                    if split.contains(e.path) { e.duration = max(e.duration, old.duration) }          // 服务器给的只是头一段的片长
                 }
             }
             e.updated = Date(timeIntervalSince1970: at)
@@ -220,7 +222,7 @@ struct ExternalMerge: Equatable {
         }
         // 本机有、列表里没有的：上一轮还在列表里的，或者上一轮以后才放的（问过一次就不再问）
         let known = Dictionary(shown.map { ($0.value, $0.key) }) { a, _ in a }
-        for e in have where !seen.contains(e.path) && late[e.path] == nil && !(e.seriesPath != nil && e.fraction >= 0.95) {
+        for e in have where !seen.contains(e.path) && late[e.path] == nil && !split.contains(e.path) && !(e.seriesPath != nil && e.fraction >= 0.95) {
             guard let key = ExternalPath.split(e.path)?.rest, out.doubt.count < 100 else { continue }
             if let i = known[e.path] { out.doubt[i] = e.path } else if whole, e.updated.timeIntervalSince1970 > since { out.doubt[String(key.prefix { $0 != "~" })] = e.path }
         }

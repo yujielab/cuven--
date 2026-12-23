@@ -294,7 +294,7 @@ async function redirect() {
   app.end(); dav.close();
 }
 
-// ── 会话 1：读文件时直链被拒、限流、一次只给一小截 ─────────────────
+// ── 读文件时直链被拒、限流、一次只给一小截 ─────────────────
 async function refused() {
   const app = new App(), film = fs.readFileSync(at('film.mkv')), log = [];
   /** 一台服务器：how(第几次, 请求) 回 [状态, 头]，不回的照 Range 给；most：一次最多给多少 */

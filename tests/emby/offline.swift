@@ -136,7 +136,7 @@ enum Offline {
 
     private static func decoded<T: Decodable>(_ v: Any) -> T? { (try? JSONSerialization.data(withJSONObject: v)).flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
 
-    // MARK: 预告片、花絮、演员、剧照、下载的门（会话 7）
+    // MARK: 预告片、花絮、演员、剧照、下载的门
 
     private static func more() async {
         for (name, stereo) in [("Gravity.2013.1080p.3D.HSBS.BluRay.x264.mkv", true), ("Avatar (2009).3D.mkv", true), ("Avatar (2009) [3D] 1080p.mkv", true), ("Hugo.2011.Half-OU.1080p.mkv", true), ("Hugo.H-SBS.mkv", true),
@@ -281,7 +281,7 @@ enum Offline {
         same(await ask(home, .emby) { a in Fake.Reply(html, landed: home + "/" + UUID().uuidString + "/web/") }, "not a server", "没完没了地跳")
     }
 
-    // MARK: 登录、权限（会话 6）
+    // MARK: 登录、权限
 
     private static func account() async {
         // 被挡在外面的：不说「没有找到服务器」
@@ -393,7 +393,7 @@ enum Offline {
 
         /// 问的是什么（不管要哪几样资料、一页几条）
         private static func main(_ key: String) -> [String] {
-            // 后来按编号取、搜索时连家庭视频、音乐视频一起要（会话 5）：录的时候还没有这两样
+            // 后来按编号取、搜索时连家庭视频、音乐视频一起要：录的时候还没有这两样
             key.replacingOccurrences(of: "=Movie,Series,Video,MusicVideo", with: "=Movie,Series").replacingOccurrences(of: "=Movie,Series,Video&", with: "=Movie,Series&")
                 .split(whereSeparator: { "?& ".contains($0) }).map(String.init).filter { p in !["Fields=", "Enable", "Limit=", "ImageTypeLimit="].contains { p.hasPrefix($0) } }.sorted()
         }
@@ -645,7 +645,7 @@ enum Offline {
         same(await by(tv, [1999], ["剧情"], false, true), "t 1999 剧情 Series DateCreated,SortName Descending  60", "年份和类型一起，只要剧")
     }
 
-    // MARK: 家庭视频、音乐视频、合集、筛选（会话 5）
+    // MARK: 家庭视频、音乐视频、合集、筛选
 
     private static func library() async {
         func root(_ type: String) -> ExternalRoot { ExternalRoot(id: "L", name: type, type: type) }
@@ -718,7 +718,7 @@ enum Offline {
         }
     }
 
-    /// 立体片（会话 5）
+    /// 立体片
     private static func stereo() {
         for (name, want) in [("Avatar (2009).3D.HSBS.mkv", true), ("Gravity.2013.1080p.3D.Half-SBS.x264.mkv", true), ("Gravity (2013) 3D.mkv", true), ("Gravity.2013.H-OU.mkv", true), ("Dredd [2012] [3D].mkv", true),
                              ("Saw 3D (2010) 1080p.mkv", false), ("Step Up 3D.mkv", false), ("沙丘.2021.2160p.DTS-HD.mkv", false), ("Couples.Retreat.2009.mkv", false)] {
@@ -729,7 +729,7 @@ enum Offline {
         same([name("/m/Gravity.mkv", "HalfSideBySide"), name("/m/Gravity.mkv", "FullTopAndBottom"), name("/m/Gravity.3D.HSBS.mkv", "HalfSideBySide")], ["Gravity 3D SBS.mkv", "Gravity 3D HOU.mkv", "Gravity.3D.HSBS.mkv"], "服务器说是立体片的补进名字")
     }
 
-    /// 有几个库用户不想在「最新」里看到（会话 5）
+    /// 有几个库用户不想在「最新」里看到
     private static func home() async {
         for kind in [ExternalKind.jellyfin, .emby] {
             func ask(hidden: [String], skipped: [String], _ roots: [ExternalRoot] = []) async -> (all: [String], asks: [String], movies: [String], shows: [String]) {
@@ -1495,7 +1495,7 @@ enum Offline {
         ok(r.stream?.url == nil && r.stream?.transcode != nil && r.fake.asks.count == 1, "Emby 限了码率：嘴上还说能直接放，地址是转码的", r.stream as Any)
         r = await run(.emby, info(source(no)), can)
         ok(r.error == "no stream" && r.fake.asks.count == 1, "两样都不给：停下，不硬取原文件", [r.error, r.fake.asks.count])
-        // 会话 1：不许转码的账户、反代说不能转却留着地址的、限流
+        // 不许转码的账户、反代说不能转却留着地址的、限流
         r = await run(.emby, info(source(["DirectStreamUrl": direct])), can, policy: ExternalPolicy(converts: false))
         can1 = await r.stream?.converts()
         ok(r.stream?.url != nil && r.stream?.mayConvert == false && can1 == false && r.fake.asks.count == 1 && r.fake.asks[0].body["EnableTranscoding"] as? Bool == false, "不许转码的账户：一句都不提转码", r.fake.asks.map(\.body))
@@ -1985,7 +1985,7 @@ enum Offline {
         a = await say(.jellyfin, .stopped, 9, converted: true, status: 500)
         ok(a.count == 2, "报不上去就算了")
 
-        // 会话 1：报片库里那个条目、片长；会话编号是自己编的；没真的转过码的不去停；没报上去说原因
+        // 报片库里那个条目、片长；会话编号是自己编的；没真的转过码的不去停；没报上去说原因
         var second = ExternalStream(url: url, container: "mkv", playSession: ExternalStream.newSession(), item: "28", source: "mediasource_28", duration: 60)
         second.entry = "27"
         func tell(_ e: EmbyClient.PlaybackEvent, _ s: ExternalStream, _ length: Double? = nil, status: Int = 204) async -> (Fake.Ask?, String?) {
@@ -2123,7 +2123,7 @@ enum Offline {
         }
     }
 
-    // MARK: 观看状态和服务器互通（会话 4）
+    // MARK: 观看状态和服务器互通
 
     private static let day = 86_400.0, t0 = 1_790_000_000.0
 
@@ -2137,8 +2137,8 @@ enum Offline {
     }
 
     private static func merge(_ rows: [ExternalMark], _ have: [WatchEntry] = [], whole: Bool = true, late: [ExternalLate] = [], shown: [String: String] = [:], dates: [String: Double] = [:], gone: [String: Double] = [:],
-                              since: Double = 0, now: Double = 2 * 86_400) -> ExternalMerge {
-        ExternalMerge.rows(rows, whole: whole, have: have, late: Dictionary(uniqueKeysWithValues: late.map { ($0.path, $0) }), shown: shown, dates: dates.mapValues { t0 + $0 }, gone: gone.mapValues { t0 + $0 }, since: t0 + since, now: t0 + now) { r in
+                              split: Set<String> = [], since: Double = 0, now: Double = 2 * 86_400) -> ExternalMerge {
+        ExternalMerge.rows(rows, whole: whole, have: have, late: Dictionary(uniqueKeysWithValues: late.map { ($0.path, $0) }), shown: shown, dates: dates.mapValues { t0 + $0 }, gone: gone.mapValues { t0 + $0 }, split: split, since: t0 + since, now: t0 + now) { r in
             // 同一集的别的版本，沿用本机那一条的路径
             let twin = have.first { $0.episode != nil && $0.episode == r.episode }?.path
             var e = mine(r.item, r.position, r.position > 0 ? r.duration ?? 0 : 0, at: 0, ep: r.episode, queued: r.position > 0 ? nil : true)
@@ -2196,6 +2196,12 @@ enum Offline {
         ok(m.put.first?.hidden == true && m.put.first?.position == 1500, "在别处从「继续观看」拿掉：不列，位置留着", m)
         same(answer(far("1", 1500, at: 40), one[0], listed: false), ExternalMerge(), "那个库不在首页显示：不当成拿掉了")
         same(answer(far("1", 1500, at: 40), one[0], whole: false), ExternalMerge(), "只是被挤出了前 30 条")
+
+        // 分两张碟的：本机按整部记，服务器放完 CD1 就说看过了
+        let two = [mine("1", 7000, 12000, at: 50)]
+        same([merge([], two, split: ["ext:nas/1"], since: 10).doubt, merge([], two, shown: ["1": "ext:nas/1"], split: ["ext:nas/1"], since: 10).doubt], [[:], [:]], "停在 CD2 的：没列出来不去问，不会当成看完了删掉")
+        m = merge([far("1", 1000, at: 100)], two, split: ["ext:nas/1"])
+        ok(m.put.first?.position == 1000 && m.put.first?.duration == 12000, "在别处从 CD1 重新看了：位置听服务器，片长还是整部的", m)
 
         // 拿掉的不回来
         same(merge([far("1", 1200, at: 50)], gone: ["1": 100]).put.count, 0, "清掉的不回来")
