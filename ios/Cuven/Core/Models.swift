@@ -389,13 +389,17 @@ struct EpisodeFile: Codable, Hashable, Identifiable, Sendable {
     var last: Int?
     /// 没写集号的：播出日期（「2024-05-06」），或者它自己的名字。这时 ep 只表示先后，不给人看
     var label: String?
+    /// 外接的：服务器上记着的看到哪儿、看完没有；多少分钟
+    var state: ExternalState?
+    var runtime: Int?
     var id: String { path }
 
     /// 「第 5 集」「第 2–3 集」，没写集号的是日期、名字。它是数据（存进观看记录、发给一起看的人），写中文，显示的地方过 L10n.t
     var text: String? { label ?? ep.map { n in last.map { "第 \(n)–\($0) 集" } ?? "第 \(n) 集" } }
 
     enum CodingKeys: String, CodingKey { case ep, path, name, size }
-    init(ep: Int?, path: String, name: String, size: Int64? = nil, last: Int? = nil, label: String? = nil) {
+    init(ep: Int?, path: String, name: String, size: Int64? = nil, last: Int? = nil, label: String? = nil, state: ExternalState? = nil, runtime: Int? = nil) {
+        self.state = state; self.runtime = runtime
         self.ep = ep; self.path = path; self.name = name; self.size = size; self.last = last; self.label = label
     }
     init(from decoder: Decoder) throws {

@@ -43,6 +43,7 @@ struct ShelfView: View {
                 } else {
                     EntryGrid(entries: entries, metrics: metrics, slot: "shelf-" + shelf.key,
                               movieID: "shelf-movie", seriesID: "shelf-series")
+                        .environment(\.listsContinue, isContinueWatching)
                         // 大标题到网格、页底留多少：各页同一套（pageTop / pageBottom），以前 8 / 40
                         .padding(.top, metrics.pageTop)
                         .padding(.bottom, metrics.pageBottom)
@@ -192,14 +193,15 @@ private struct ClearContinueButton: View {
             .accessibilityIdentifier("shelf-clear-continue")
             .confirmationDialog(L("要清除继续观看吗？"), isPresented: $confirm, titleVisibility: .visible) {
                 Button(L("清除"), role: .destructive) {
-                    model.playback.clearAll()
+                    model.clearContinue()
                     Haptics.success()
                     // 旁白用户看不到网格清空：念一句结果
                     UIAccessibility.post(notification: .announcement, argument: L("已清除继续观看"))
                 }
                 Button(L("取消"), role: .cancel) {}
             } message: {
-                Text(L("所有影片的观看进度都会被清除，此操作无法撤销。"))
+                Text(ExternalStore.shared.servers.contains { $0.kind.isMediaServer }
+                     ? L("所有影片的观看进度都会被清除，此操作无法撤销。你的服务器上的影片只从「继续观看」移除。") : L("所有影片的观看进度都会被清除，此操作无法撤销。"))
             }
     }
 }

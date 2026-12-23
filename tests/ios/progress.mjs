@@ -19,13 +19,18 @@ export default ({ read, code, cut, ok, swift }) => {
   const model = `
 struct WatchEntry: Equatable {
     var path: String, name = "", title = "", subtitle: String? = nil, artwork: String? = nil
-    var position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil
+    var position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil, queued: Bool? = nil, hidden: Bool? = nil
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 }
     var remaining: Double { max(0, duration - position) }
 }
 enum DemoData { static let enabled = false }
 struct Video { var path: String; var name: String { path.split(separator: "/").last.map(String.init) ?? path } }
 struct Series { var path: String, season: Int? = nil }
+struct EpisodeFile { var path: String; var ep: Int?; var last: Int? = nil, label: String? = nil, state: ExternalState? = nil, runtime: Int? = nil
+    var name: String { path }
+    var text: String? { nil }
+    var isExternal: Bool { ExternalPath.isExternal(path) } }
+enum ExternalMark { ${(/static func time\(_ iso: String\?\)[^\n]*/.exec(read('Cuven/External/EmbyClient+State.swift')) || [''])[0]} }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); func schedule() {} }
 @MainActor final class CloudSync { enum N { case progress }; static let shared = CloudSync(); var n = 0; func touch(_ x: N) { n += 1 } }
 ${cut(cs, 'enum CloudClock {')}
@@ -122,8 +127,42 @@ ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     r5.update(ep(3, 900, at: 5))
     r5.relink(videos: lib, series: [Series(path: "/ram2/剧.S01.4K")], moves: ["\\(S)/E3.mkv": "/ram2/剧.S01.4K/E3.mkv"])
     same(r5.entry("/ram2/剧.S01.4K/E3.mkv")?.seriesPath, "/ram2/剧.S01.4K", "剧集：这一集接到留下的那一季上")
+
+    // 观看状态和服务器互通（会话 4）：拉回来的、从「继续观看」拿掉的、详情页用哪一边的
+    let X = ExternalPath.season("nas", "9", 1), touched = CloudSync.shared.n
+    func ext(_ i: String, _ n: Int?, _ pos: Double, _ dur: Double = 2700, at: Double, queued: Bool? = nil) -> WatchEntry {
+        WatchEntry(path: "ext:nas/\\(i)", position: pos, duration: dur, updated: t0.addingTimeInterval(at), seriesPath: n == nil ? nil : X, episode: n, queued: queued)
+    }
+    func iso(_ at: Double) -> String { ISO8601DateFormatter().string(from: t0.addingTimeInterval(at)) }
+    let q = PlaybackStore()
+    q.absorb([ext("12", 2, 0, 0, at: 5, queued: true)], dropping: [])
+    same(q.continueWatching.map(\\.path), ["ext:nas/12"], "服务器排好的下一集：只有这一条、位置是 0 也列")
+    q.absorb([ext("50", nil, 900, 6000, at: 9)], dropping: ["ext:nas/12"])
+    same(q.continueWatching.map(\\.path), ["ext:nas/50"], "拉回来的电影列，去掉的不列")
+    q.hide(["ext:nas/50"])
+    same(q.continueWatching.count, 0, "拿掉的不列"); same(q.resumePosition("ext:nas/50"), 900, "位置还在，详情页接着放")
+    q.update(ext("50", nil, 950, 6000, at: 20)); same(q.continueWatching.count, 1, "又放了：回来")
+    same(CloudSync.shared.n, touched, "这几步都不叫云同步")
+    let two = PlaybackStore()
+    two.absorb([ext("11", 1, 900, at: 1), ext("12", 2, 0, 0, at: 5, queued: true)], dropping: []); two.hide(["ext:nas/12"])
+    same(two.continueWatching.count, 0, "一部剧拿掉了：前面那一集不冒出来顶替")
+
+    func far(_ n: Int, _ s: ExternalState? = nil) -> EpisodeFile { EpisodeFile(path: "ext:nas/2\\(n)", ep: n, state: s, runtime: 45) }
+    func next(_ l: [EpisodeFile], _ p: PlaybackStore) -> SeriesNextUp { nextUp(files: l, playback: p, seriesPath: X)! }
+    let none = PlaybackStore(), seen = (1...4).map { far($0, $0 < 3 ? ExternalState(played: true, at: iso(Double($0))) : nil) }
+    same(next(seen, none).label, "播放第 3 集", "在别处看完前两集：接着第 3 集")
+    let half = [far(1, ExternalState(played: true, at: iso(1))), far(2, ExternalState(played: true, position: 600, at: iso(9))), far(3)]
+    same(next(half, none).label, "继续播放第 2 集", "在别处看到一半（重看，也写着已看）：接着放"); ok(next(half, none).resumable, "有「从头播放」")
+    let mine = PlaybackStore()
+    mine.update(ext("23", 3, 700, at: 50)); same(next(half, mine).label, "继续播放第 3 集", "本机后看的：听本机")
+    mine.update(ext("23", 3, 700, at: 5)); same(next(half, mine).label, "继续播放第 2 集", "别处后看的：听服务器")
+    let other = PlaybackStore()
+    other.absorb([ext("72", 2, 800, at: 50)], dropping: []); same(next([far(1), far(2), far(3)], other).label, "继续播放第 2 集", "同一集另一个版本的编号：按集号对")
+    let all = (1...3).map { far($0, ExternalState(played: true, at: iso(7))) }
+    same(next(all, none).label, "重看第 3 集", "一整季一起标成已看")
+    var dated = far(2); dated.label = "2026-12-01"
+    ok(other.mark(dated, of: X) == nil, "没写集号的：那个号是编的，不按它对")
   `, `${model}
-struct EpisodeFile { var path: String; var ep: Int?; var last: Int? = nil, label: String? = nil }
 struct SeriesNextUp { var path: String, label: String, resumable: Bool }
 @MainActor ${nextUp}`]);
 

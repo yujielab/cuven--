@@ -426,6 +426,8 @@ struct RootView: View {
                 NetworkAuto.shared.appBecameActive()
                 // 片库隔了一阵没取：在后台重取一遍（新片看得到，删掉、换了一份的不留在界面上）
                 model.appBecameActive()
+                // 在别处看到哪儿了：和用户自己的服务器对一下
+                ExternalStore.shared.appActive()
                 RequestStore.shared.appBecameActive()
                 CloudSync.shared.appActive()
                 // 看片流量报给账户服务（风控）：没报的先报，之后每 5 分钟一次

@@ -133,6 +133,50 @@ final class PlaybackStore {
         persist(upload: !ExternalPath.isExternal(path))
     }
 
+    /// 从服务器拉回来的（ExternalStore+State）：不是用户刚在这里看的，不叫云同步。片长不知道的（排着的下一集）也收
+    func absorb(_ list: [WatchEntry], dropping: [String]) {
+        var next = entries
+        for p in dropping { next[p] = nil }
+        for e in list where e.duration.isFinite && e.duration >= 0 && e.position.isFinite && e.position >= 0 { next[e.path] = e }
+        guard next != entries else { return }
+        entries = next
+        persist(upload: false)
+    }
+
+    /// 从「继续观看」里拿掉，位置留着：详情页还能接着放，再放又回来
+    func hide(_ paths: [String]) {
+        var next = entries
+        for p in paths { next[p]?.hidden = true }
+        guard next != entries else { return }
+        entries = next
+        persist(upload: false)
+    }
+
+    /// 一集看到哪儿：本机记的、服务器上记的，用新的。都没有是 nil。
+    /// 同一集有几个版本的，按路径找不到就按集号找（没写集号的除外：那个号是编的）
+    func mark(_ f: EpisodeFile, of series: String) -> WatchEntry? {
+        let mine = entries[f.path] ?? (f.isExternal && f.label == nil && f.ep != nil ? entries.values.filter { $0.seriesPath == series && $0.episode == f.ep }.max { $0.updated < $1.updated } : nil)
+        guard let s = f.state, s.played == true || s.position != nil else { return mine }
+        let at = ExternalMark.time(s.at)
+        if let mine, at.map({ mine.updated.timeIntervalSince1970 >= $0 }) ?? (mine.position > 30) { return mine }
+        // 位置大于 0 优先于已看：正在重看
+        let position = s.position ?? 0, length = max(Double(f.runtime ?? 0) * 60, position + 1)
+        return WatchEntry(path: f.path, name: f.name, title: mine?.title ?? "", subtitle: f.text, artwork: mine?.artwork, position: position > 0 ? position : length, duration: length,
+                          updated: at.map { Date(timeIntervalSince1970: $0) } ?? .distantPast, seriesPath: series, episode: f.ep)
+    }
+
+    /// 这一季最近看的是哪一集（第几个文件、看到哪儿）
+    func latest(_ files: [EpisodeFile], of series: String) -> (index: Int, entry: WatchEntry)? {
+        var best = lastEpisode(of: series).flatMap { e in
+            (files.firstIndex { $0.path == e.path } ?? files.firstIndex { $0.isExternal && $0.label == nil && $0.ep != nil && $0.ep == e.episode }).map { (index: $0, entry: e) }
+        }
+        for (i, f) in files.enumerated() where f.state != nil {
+            // 一样新的（一整季一起标成已看）算后面那一集
+            if let e = mark(f, of: series), e.updated >= best?.entry.updated ?? .distantPast { best = (i, e) }
+        }
+        return best
+    }
+
     func clearAll() {
         tomb(Array(entries.keys))
         entries = [:]
@@ -165,7 +209,12 @@ final class PlaybackStore {
     /// 合并好的那一份写回本机（不再触发上传）
     func applyCloud(_ doc: ProgressDoc) {
         var next = entries.filter { ExternalPath.isExternal($0.key) }      // 云端没有的那几条照旧留着
-        for c in doc.entries { next[c.path] = c.entry }
+        for c in doc.entries {
+            var e = c.entry
+            // 在这台设备上从「继续观看」拿掉的：别的设备没有再看过就还是拿掉的
+            if let old = entries[c.path], old.hidden == true, CloudClock.ms(old.updated) >= c.updated { e.hidden = true }
+            next[c.path] = e
+        }
         if removed != doc.removed {
             removed = doc.removed
             saveRemoved()
@@ -191,9 +240,9 @@ final class PlaybackStore {
         return entries.values
             .sorted { $0.updated > $1.updated }
             .filter { e in
-                guard let s = e.seriesPath else { return e.position > 30 && e.fraction < 0.95 }
-                guard seen.insert(s).inserted else { return false }
-                return e.fraction < 0.95 && (e.position > 30 || known[s, default: 0] > 1)
+                guard let s = e.seriesPath else { return e.position > 30 && e.fraction < 0.95 && e.hidden != true }
+                guard seen.insert(s).inserted, e.hidden != true else { return false }
+                return e.fraction < 0.95 && (e.position > 30 || e.queued == true || known[s, default: 0] > 1)
             }
             // 多留一些：片库里没有了的（移除了的服务器上的）由 AppModel.continueWatching 去掉，再取前 20
             .prefix(60)
@@ -666,12 +715,39 @@ final class AppModel {
             let listed = e.seriesPath.map { season(path: $0) != nil } ?? (video(path: e.path) != nil)
             return listed || Precache.shared.item(path: e.path)?.isWhole == true
         }
-        guard libraryFetched, seriesFetched, !ownVideos.isEmpty, !ownSeries.isEmpty else { return Array(list.prefix(20)) }
-        return Array(list.lazy.filter { e in
+        // 同一部片、同一季在几处都有的（两台服务器、片库和服务器）：只留最近看的那张
+        // （不能用 lazy：那样筛选会跑两遍，第二遍全都「见过」了）
+        func once(_ l: [WatchEntry]) -> [WatchEntry] {
+            var seen = Set<String>()
+            return Array(l.filter { seen.insert(continueKey($0)).inserted }.prefix(20))
+        }
+        guard libraryFetched, seriesFetched, !ownVideos.isEmpty, !ownSeries.isEmpty else { return once(list) }
+        return once(list.filter { e in
             if ExternalPath.isExternal(e.path) { return true }
             if let sp = e.seriesPath { return self.series.contains { $0.path == sp } }
             return self.video(path: e.path) != nil || Precache.shared.item(path: e.path).map { $0.isFull && $0.phase == .done } == true
-        }.prefix(20))
+        })
+    }
+
+    /// 是哪一部：电影按 TMDB 编号，剧按哪部剧、第几季。认不出的按路径
+    private func continueKey(_ e: WatchEntry) -> String {
+        guard let sp = e.seriesPath else { return video(path: e.path).flatMap { meta($0)?.id }.map { "m\($0)" } ?? e.path }
+        guard let s = season(path: sp) else { return sp }
+        let n = ExternalPath.tv(sp)?.season ?? s.seasonSlot
+        return "s\(ExternalPath.isExternal(sp) ? n : max(1, n))|\(showKey(s))"
+    }
+
+    /// 从「继续观看」移除：位置留着。同一部在别处的那几条一起拿掉，不然底下那张又露出来
+    func removeFromContinue(_ e: WatchEntry) {
+        let key = continueKey(e), all = playback.continueWatching.filter { continueKey($0) == key } + [e]
+        ExternalStore.shared.hideWatching(all)
+        playback.hide(all.map(\.path))
+    }
+
+    /// 清除「继续观看」。用户自己的服务器上，看到哪儿、看过没有都不动，只从那里的「继续观看」拿掉
+    func clearContinue() {
+        ExternalStore.shared.hideWatching(continueWatching.filter { ExternalPath.isExternal($0.path) }, everything: true)
+        playback.clearAll()
     }
 
     private func restore() {
@@ -775,7 +851,11 @@ final class AppModel {
     func season(path: String) -> Series? {
         if let s = series.first(where: { $0.path == path }) ?? shelf.series.first(where: { $0.path == path }) { return s }
         // 整部剧当一张卡时加进想看的，点开过以后换成了一季一季的
-        return ExternalPath.tv(path).flatMap { $0.season == nil ? season(ofShow: path) : nil }
+        guard let t = ExternalPath.tv(path) else { return nil }
+        if t.season == nil { return season(ofShow: path) }
+        // 还不知道有哪几季的（在别处看的，这里没点开过）：就是整部剧那张
+        let show = ExternalPath.show(t.server, t.show)
+        return shelf.series.contains { $0.path == show } ? season(ofShow: show) : nil
     }
 
     /// 媒体服务器上的一部剧（ext:…/tv/编号）在片库里是哪一张卡：同一部剧别处也有的，就是别处那张

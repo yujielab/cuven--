@@ -98,6 +98,8 @@ enum Offline {
         lists()
         await fragments()
         await reports()
+        states()
+        await talks()
         await errors()
         print("offline: \(passed) passed, \(failed) failed")
     }
@@ -1627,6 +1629,126 @@ enum Offline {
         f.forget()
         await out.report(.started, stream: stream, position: 0, paused: false)
         ok(f.asks.isEmpty, "没登录就不报")
+    }
+
+    // MARK: 观看状态和服务器互通（会话 4）
+
+    private static let day = 86_400.0, t0 = 1_790_000_000.0
+
+    /// 本机的一条。片 = 电影，剧 = 「甲」第 1 季
+    private static func mine(_ i: String, _ pos: Double, _ dur: Double = 6000, at: Double, ep: Int? = nil, queued: Bool? = nil, hidden: Bool? = nil) -> WatchEntry {
+        WatchEntry(path: ExternalPath.file("nas", i), name: "", title: "", position: pos, duration: dur, updated: Date(timeIntervalSince1970: t0 + at), seriesPath: ep == nil ? nil : ExternalPath.season("nas", "9", 1), episode: ep, queued: queued, hidden: hidden)
+    }
+
+    private static func far(_ i: String, _ pos: Double, at: Double?, ep: Int? = nil, played: Bool = false, dur: Double? = 6000) -> ExternalMark {
+        ExternalMark(item: i, movie: ep == nil, position: pos, duration: dur, played: played, at: at.map { t0 + $0 }, show: ep == nil ? nil : "9", season: ep == nil ? nil : 1, episode: ep)
+    }
+
+    private static func merge(_ rows: [ExternalMark], _ have: [WatchEntry] = [], whole: Bool = true, late: [ExternalLate] = [], shown: [String: String] = [:], dates: [String: Double] = [:], gone: [String: Double] = [:],
+                              since: Double = 0, now: Double = 2 * 86_400) -> ExternalMerge {
+        ExternalMerge.rows(rows, whole: whole, have: have, late: Dictionary(uniqueKeysWithValues: late.map { ($0.path, $0) }), shown: shown, dates: dates.mapValues { t0 + $0 }, gone: gone.mapValues { t0 + $0 }, since: t0 + since, now: t0 + now) { r in
+            // 同一集的别的版本，沿用本机那一条的路径
+            let twin = have.first { $0.episode != nil && $0.episode == r.episode }?.path
+            var e = mine(r.item, r.position, r.position > 0 ? r.duration ?? 0 : 0, at: 0, ep: r.episode, queued: r.position > 0 ? nil : true)
+            e.path = twin ?? e.path
+            return e
+        }
+    }
+
+    private static func states() {
+        func at(_ e: WatchEntry?) -> Double? { e.map { ($0.updated.timeIntervalSince1970 - t0).rounded() } }
+        // 谁听谁的
+        var m = merge([far("1", 3000, at: 100)], [mine("1", 1200, at: 50)])
+        ok(m.put.first?.position == 3000 && at(m.put.first) == 100, "在别处接着看了：听服务器", m)
+        m = merge([far("1", 3000, at: 100)], [mine("1", 1200, at: 900)])
+        same(m.put.first?.position, 3000, "本机停下的时间晚，没有待补的：还是听服务器（那是开始的时间）")
+        same(merge([far("1", 3000, at: 100)], [mine("1", 3010, at: 900)]), ExternalMerge(), "差 15 秒以内：不动")
+        same(merge([far("1", 3000, at: 100)], [mine("1", 1200, at: day)]), ExternalMerge(), "差着半天以上：不是同一次，服务器不知道后来那一次")
+        same(merge([far("1", 3000, at: 100)], [mine("1", 4000, at: 2 * day - 10)], now: 2 * day), ExternalMerge(), "刚停下的：「停了」那一条可能还在路上")
+        same(merge([far("1", 3000, at: 100, played: true)]).put.first?.position, 3000, "重看一部看过的：位置大于 0 优先于已看")
+        let late = ExternalLate(item: "1", path: "ext:nas/1", position: 4000, length: 6000, began: t0 + 500, saved: t0 + 900)
+        m = merge([far("1", 3000, at: 100)], [mine("1", 4000, at: 900)], late: [late])
+        ok(m.put.isEmpty && m.stale.isEmpty, "有待补的、本机更新：等着补", m)
+        m = merge([far("1", 3000, at: 800)], [mine("1", 4000, at: 900)], late: [late])
+        ok(m.put.first?.position == 3000 && m.stale == ["1"], "有待补的、服务器更新：不补了", m)
+        same(merge([far("1", 3000, at: 505)], [mine("1", 4000, at: 900)], late: [late]).put.count, 0, "差几秒：是同一次")
+
+        // 下一集
+        m = merge([far("8", 500, at: 300), far("12", 0, at: nil, ep: 2)], dates: ["9": 200])
+        ok(m.put.count == 2 && m.put[1].queued == true && at(m.put[1]) == 200, "下一集没有时间：用看完上一集的时间", m)
+        ok(at(merge([far("8", 500, at: 300), far("12", 0, at: nil, ep: 2)]).put.last).map { $0 <= 300 } == true, "也问不到的：排在它前面那条的后面")
+        same(merge([far("12", 0, at: nil, ep: 2)], [mine("12", 0, 0, at: 5, ep: 2)]), ExternalMerge(), "已经排着的：不动")
+        same(merge([far("12", 900, at: 300, ep: 2), far("13", 0, at: nil, ep: 3)], dates: ["9": 300]).put.map(\.path), ["ext:nas/12"], "重看着第 2 集：第 3 集不顶掉它")
+        same(merge([far("12", 900, at: 300, ep: 2), far("18", 0, at: nil, ep: 8)], dates: ["9": 900]).put.count, 2, "第 2 集是很早以前没看完的：后来看到的下一集照样排上")
+        same(merge([far("12", 0, at: nil, ep: 2)], [mine("12", 900, at: 500, ep: 2)], dates: ["9": 200]), ExternalMerge(), "本机后来已经放过一截的：不清零")
+        same(merge([far("76", 900, at: 100, ep: 2)], [mine("77", 30, at: 5, ep: 2)]).put.map(\.path), ["ext:nas/77"], "两处给的编号不一样：按集号沿用本机的路径")
+
+        // 列表里没有的
+        let one = [mine("1", 1200, at: 50)]
+        same(merge([], one, since: 100).doubt, [:], "从没进过列表、上一轮就有的：不问，也不动")
+        same(merge([], one, since: 10).doubt, ["1": "ext:nas/1"], "上一轮以后才放的：问一次")
+        same(merge([], one, shown: ["4": "ext:nas/1"], since: 100).doubt, ["4": "ext:nas/1"], "上一轮还在列表里的：拿列表里的那个编号去问")
+        same(merge([], one, whole: false, since: 10).doubt, [:], "列表没给全的：没有不说明什么")
+        same(merge([], [mine("11", 2700, 2700, at: 50, ep: 1)], since: 10).doubt, [:], "看完的那一集留着，不问")
+        func answer(_ m: ExternalMark, _ e: WatchEntry, listed: Bool = true, whole: Bool = true) -> ExternalMerge {
+            ExternalMerge.answers([m], doubt: [m.item: e.path], have: [e.path: e], shown: listed ? [m.item: e.path] : [:], whole: whole)
+        }
+        same(answer(far("1", 0, at: 40, played: true), one[0]).drop, ["ext:nas/1"], "电影在别处看完：不再列")
+        same(answer(far("1", 0, at: 40, played: true), one[0], listed: false).drop, ["ext:nas/1"], "看到 92% 关掉的，服务器算看完：跟着它")
+        same(answer(far("1", 0, at: -2 * day, played: true), one[0], listed: false), ExternalMerge(), "很久以前看完的、现在本机在重看：不动")
+        m = answer(far("11", 0, at: 60, ep: 1, played: true), mine("11", 900, 2700, at: 50, ep: 1))
+        ok(m.put.first?.fraction == 1 && at(m.put.first) == 60, "一集在别处看完：记成看到头", m)
+        same(answer(far("1", 0, at: nil), one[0]).drop, ["ext:nas/1"], "在别处标成没看过")
+        same(answer(far("1", 0, at: nil), one[0], listed: false), ExternalMerge(), "没进过列表、服务器什么也没记着：本机的位置不丢")
+        m = answer(far("1", 1500, at: 40), one[0])
+        ok(m.put.first?.hidden == true && m.put.first?.position == 1500, "在别处从「继续观看」拿掉：不列，位置留着", m)
+        same(answer(far("1", 1500, at: 40), one[0], listed: false), ExternalMerge(), "那个库不在首页显示：不当成拿掉了")
+        same(answer(far("1", 1500, at: 40), one[0], whole: false), ExternalMerge(), "只是被挤出了前 30 条")
+
+        // 拿掉的不回来
+        same(merge([far("1", 1200, at: 50)], gone: ["1": 100]).put.count, 0, "清掉的不回来")
+        same(merge([far("1", 1300, at: 150)], gone: ["1": 100]).put.count, 1, "清掉以后又在别处看的：出现")
+        same(merge([far("12", 0, at: nil, ep: 2)], dates: ["9": 200], gone: ["12": 100]).put.count, 0, "拿掉的下一集：没放过就不回来")
+        same(merge([far("1", 1200, at: 150)], [mine("1", 1200, at: 50, hidden: true)]).put.first?.hidden, nil, "拿掉以后又放过、位置没变：回来")
+
+        // 补不补、补到哪儿
+        same(late.settled(far("1", 100, at: 90), nil), late, "服务器的旧：补")
+        same(late.settled(far("1", 100, at: 600), nil), nil, "服务器的新：不补")
+        same(late.settled(far("1", 5000, at: 501), mine("1", 5000, at: 2000))?.position, 5000, "断了一下又报得上去的：不拿旧位置盖掉")
+        same(late.settled(far("1", 5000, at: 501), nil), nil, "同一次、后来报上去了的：不补")
+        same(late.settled(far("1", 100, at: 501), nil)?.position, 4000, "同一次、后面的没报上去：补")
+
+        // 老数据
+        let old: WatchEntry? = decoded(["path": "/a", "name": "a", "title": "a", "position": 1, "duration": 2, "updated": 3])
+        ok(old != nil && old?.queued == nil && old?.hidden == nil, "以前存的进度解得开")
+    }
+
+    private static func talks() async {
+        func row(_ i: String, _ type: String, _ data: JSON, _ more: JSON = [:]) -> JSON { ["Id": i, "Type": type, "Name": "n", "RunTimeTicks": 60_000_000_000, "UserData": data].merging(more) { _, b in b } }
+        let resume = page([row("1", "Movie", ["PlaybackPositionTicks": 12_000_000_000, "LastPlayedDate": "2026-12-22T20:00:00.1234567Z"]), row("7", "Movie", ["PlaybackPositionTicks": 0]), ["Name": "坏的"]])
+        let next = page([row("12", "Episode", ["PlaybackPositionTicks": 0], ["SeriesId": "9", "SeasonId": "91", "ParentIndexNumber": 1, "IndexNumber": 2])])
+        for kind in [ExternalKind.emby, .jellyfin] {
+            let f = Fake { q in q.line.hasSuffix("/Items/Resume") ? resume : q.line.hasSuffix("/Shows/NextUp") ? next : nil }, r = try? await client(kind, f).resuming(in: "lib", limit: 30)
+            ok(r?.list.first?.item == "1" && r?.list.first?.position == 1200 && r?.list.first?.duration == 6000 && r?.whole == true, "\(kind) 解得出，坏的只丢那一条", r as Any)
+            same(r?.list.map(\.item), kind == .emby ? ["1"] : ["1", "12"], "\(kind) 位置是 0 的电影不要；Jellyfin 的下一集另问")
+            let q = f.asks.first
+            ok(q?["ParentId"] == "lib" && q?["Limit"] == "30" && q?["IncludeItemTypes"] == "Movie,Episode" && q?["EnableTotalRecordCount"] == "false" && q?["Fields"] == "UserDataLastPlayedDate", "\(kind) 怎么问的", f.asks.map(\.url))
+            // 假服务器的钟停在 2026-12-22 21:00：换成本机的钟以后，还是「一小时以前」
+            ok(r?.list.first?.at.map { abs(Date().timeIntervalSince1970 - $0 - 3600) < 5 } == true, "\(kind) 两边的钟差校正", r?.list.first?.at as Any)
+        }
+        let list = (1...23).map { ExternalLate(item: "\($0)", path: "ext:nas/\($0)", position: $0 == 23 ? 5900 : 700, length: $0 == 23 ? 6000 : nil, began: t0, saved: t0) }
+        let f = Fake { q in Fake.Reply("", 204) }
+        try? await client(.emby, f).late(list, known: Set(list.dropLast(2).map(\.item)), server: "S", ahead: 60)
+        same(f.asks.map(\.line), ["POST /emby/Sync/OfflineActions", "POST /emby/Sync/OfflineActions", "POST /emby/Users/USER/Items/22/UserData", "POST /emby/Users/USER/PlayedItems/23"], "补报：20 条一个请求；没有片长的单独写位置，看完了的标已看")
+        same(f.asks.last?["DatePlayed"].count, 14, "时间写成 yyyyMMddHHmmss")
+        same(f.asks[2].body["LastPlayedDate"] as? String, "2026-09-21T14:14:20Z", "时间换成服务器的钟")
+        let j = Fake { q in q.line.hasSuffix("/UserData") ? nil : Fake.Reply("", 204) }
+        try? await client(.jellyfin, j).late(Array(list.prefix(1)), known: ["1"], server: "S", ahead: 0)
+        same(j.asks.map(\.line), ["POST /Users/USER/Items/1/UserData", "POST /Sessions/Playing/Stopped"], "老的 Jellyfin：补一条「停了」")
+        let g = Fake { _ in Fake.Reply("", 200) }, c = client(.emby, g)
+        try? await c.hide("1"); try? await c.play("2", false, at: 0); try? await c.favorite("3", true); try? await c.favorite("3", false)
+        same(g.asks.map(\.line), ["POST /emby/Users/USER/Items/1/HideFromResume", "DELETE /emby/Users/USER/PlayedItems/2", "POST /emby/Users/USER/FavoriteItems/3", "DELETE /emby/Users/USER/FavoriteItems/3"], "拿掉、标未看、收藏")
+        same(g.asks[0]["Hide"], "true", "拿掉要写 Hide=true")
     }
 
     // MARK: 出错
