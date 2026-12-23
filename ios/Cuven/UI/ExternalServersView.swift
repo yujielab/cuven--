@@ -437,18 +437,7 @@ struct ExternalServerSheet: View {
                 .modifier(ProfileFieldStyle(focused: focus == .password, error: problem == .signIn || missing))
                 .accessibilityLabel(L("密码"))
                 .accessibilityIdentifier("server-password")
-            if offersQuick {
-                AccountCard {
-                    AccountRow(icon: "icloud.and.arrow.down", title: L("从 Cuven Max Cloud 快速添加"), subtitle: asked == false ? L("还没有人接入过这台服务器") : nil) {
-                        Toggle(L("从 Cuven Max Cloud 快速添加"), isOn: Binding(get: { quick }, set: { switchQuick($0) }))
-                            .labelsHidden()
-                            .tint(.green)
-                            .disabled(asked == false)
-                            .accessibilityIdentifier("server-quick")
-                    }
-                }
-                .transition(.opacity)
-            }
+            if offersQuick { quickRow }
             ProfileStatusLine(status: status)
                 .padding(.horizontal, 4)
             ProfilePrimaryButton(title: L("连接"), enabled: ready && !done, busy: work != nil) { connect() }
@@ -484,6 +473,20 @@ struct ExternalServerSheet: View {
     }
 
     // MARK: 从 Cuven Max Cloud 快速添加
+
+    private var quickRow: some View {
+        let title = L("从 Cuven Max Cloud 快速添加"), none = asked == false
+        return AccountCard {
+            AccountRow(icon: "icloud.and.arrow.down", title: title, subtitle: none ? L("还没有人接入过这台服务器") : nil) {
+                Toggle(title, isOn: Binding(get: { quick }, set: { switchQuick($0) }))
+                    .labelsHidden()
+                    .tint(.green)
+                    .disabled(none)
+                    .accessibilityIdentifier("server-quick")
+            }
+        }
+        .transition(.opacity)
+    }
 
     /// 填着的地址，去掉空白。只有新加 Emby、Jellyfin、又是外网域名的才有
     private var place: String? {
