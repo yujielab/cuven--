@@ -168,10 +168,11 @@ actor Server {
     func list(_ token: String?, _ user: String?) throws -> String { guard token == valid else { throw ExternalError.signIn }; return user ?? "" }
 }
 struct EmbyClient: Sendable {
-    var userId: String?, token: String?
-    func signIn(username: String, password: String) async throws -> (userId: String, token: String) {
+    var userId: String?, token: String?, policy: ExternalPolicy?
+    func signIn(username: String, password: String) async throws -> (userId: String, token: String, policy: ExternalPolicy?) {
         try await Task.sleep(nanoseconds: 80_000_000)
-        return try await Server.shared.signIn(password)
+        let r = try await Server.shared.signIn(password)
+        return (r.userId, r.token, ExternalPolicy(downloads: false))
     }
     func list() async throws -> String {
         try await Task.sleep(nanoseconds: 10_000_000)
@@ -254,6 +255,13 @@ struct EmbyClient: Sendable {
     same(m.meta(passing)?.title, "路过", "翻到的：画得出卡"); same(m.seriesMetas["ext:jelly001/tv/q"]?.id, 6, "剧也是")
     ok(m.video(path: passing.path) == nil && m.movies == before, "不进片库")
     same(m.lead(of: before[0]).path, before[0].path, "这个文件由哪张卡代表")
+    // 字标是后来才问到的：画着的卡跟着换；片库里有的、点开过问全了的不动
+    var dressed = ExternalBook(), full = Meta(id: 5, title: "路过", poster: "p", posterClean: "p", logo: "l")
+    dressed.put(full, .movie, 5); full.id = 6; full.type = "tv"; dressed.put(full, .tv, 6)
+    m.seriesPair.zh["ext:jelly001/tv/r"] = Meta(id: 7, title: "点开过的", logo: "own")
+    m.seriesMetas["ext:jelly001/tv/r"] = m.seriesPair.zh["ext:jelly001/tv/r"]
+    m.host(shelf([(jelly, ExternalCatalog(movies: [film("g", "路过", 2024, tmdb: 5, poster: "p", file("g1", "g.mkv"))], shows: [show("q", "路过的剧", tmdb: 6), show("r", "点开过的", tmdb: 7)]))], dressed))
+    same([m.meta(passing)?.logo, m.meta(passing)?.posterClean, m.seriesMetas["ext:jelly001/tv/q"]?.logo, m.seriesMetas["ext:jelly001/tv/r"]?.logo], ["l", "p", "l", "own"], "字标后到：卡上换成有字标的")
 
     // 全拿掉：和没加过一样
     m.shelf = ExternalShelf(); m.refresh()
@@ -270,6 +278,14 @@ struct EmbyClient: Sendable {
     ok(!book.wantsName(.movie, "家庭录像", nil, now: now + 86_400) && book.wantsName(.movie, "家庭录像", nil, now: now + 15 * 86_400), "认不出的过两周再问")
     book.name(.movie, "沙丘", 2021, is: 438631, now: now)
     same(shelf([(nas, ExternalCatalog(movies: [film("a", "沙丘", 2021, file("a1", "a.mkv"))]))], book).metas["ext:nas00001/a1"]?.id, 438631, "按片名和年份认出来的编号用得上")
+    // 字标另外问：先问来的那份只有片名、海报
+    var plain = Meta(id: 8, title: "素", poster: "p"); plain.logoChecked = nil
+    ok(book.wantsLogo(.movie, 8, english: false, now: now), "没问过的要问")
+    book.put(plain, .movie, 8); ok(!book.wants(.movie, 8, english: false, now: now) && book.wantsLogo(.movie, 8, english: false, now: now), "只有海报的那份：字标还要问")
+    var whole = Meta(id: 8, title: "全", poster: "p", logo: "l", stills: [Still(url: "s", thumb: nil)]); whole.cast = []
+    book.put(whole, .movie, 8); ok(!book.wantsLogo(.movie, 8, english: false, now: now) && book.wantsLogo(.movie, 8, english: true, now: now), "问过的不再问；另一种语言另算")
+    book.put(plain, .movie, 8); same(book.zh["movie:8"]?.logo, "l", "只有海报的那份晚到：不盖掉有字标的"); ok(book.zh["movie:8"]?.stills == nil && book.zh["movie:8"]?.cast == nil, "演员、剧照不留")
+    book.miss(.tv, 9, now: now); ok(!book.wantsLogo(.tv, 9, english: false, now: now + 60), "TMDB 上没有的不追着问")
     book.keep(ids: [], names: []); ok(book.zh.isEmpty && book.named.isEmpty && book.missed.isEmpty, "移除以后不留着")
     same(ExternalBook.query(.movie, "沙丘 [IMAX] a/b", 2021), "沙丘 IMAX a b (2021).mkv", "拿去认的只有片名和年份")
     same(ExternalBook.query(.tv, "剧", nil), "剧 - S01E01.mkv", "剧集写成剧集的样子")

@@ -36,7 +36,7 @@ spec = spec.slice(0, a) + spec.slice(b);
 fs.writeFileSync(path.join(DIR, 'App.swift'), 'import Foundation\nfunc L(_ s: String) -> String { s }\n' + cut('Core/FileName.swift', 'enum FileName') + cut('Core/FileName.swift', 'enum AutoTag') + spec);
 const X = f => path.join(IOS, 'External', f), parts = fs.readdirSync(path.join(IOS, 'External')).filter(f => /^EmbyClient.*\.swift$/.test(f));
 const built = spawnSync(swiftc, ['-swift-version', '5', '-o', path.join(DIR, 'emby'), ...['main', 'offline', 'live'].map(f => path.join(HERE, `emby/${f}.swift`)), path.join(DIR, 'App.swift'),
-  X('ExternalModels.swift'), X('ExternalAddress.swift'), X('ExternalKept.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
+  X('ExternalModels.swift'), X('ExternalAddress.swift'), X('ExternalKept.swift'), X('ExternalNaming.swift'), X('WebDAVClient.swift'), X('WebDAVXML.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
 if (built.status !== 0) { console.log(built.stderr || built.stdout); console.log('emby: 编不过'); process.exit(1); }
 
 // ── 不连服务器的 ──────────────────────────────────────────────────
@@ -108,7 +108,8 @@ async function record(kind, E, root, env) {
     + 'ParentIndexNumber ChildCount SeriesId SeriesName SeasonId LocationType IsPlaceHolder Genres GenreItems People Role PrimaryImageTag ProviderIds ImageTags BackdropImageTags MediaSources ItemId '
     + 'Container Size IsRemote Protocol VideoType MediaStreams DirectStreamUrl TranscodingUrl SupportsDirectPlay SupportsDirectStream Codec Index Width Height Channels VideoRangeType VideoRange '
     + 'ExtendedVideoType ExtendedVideoSubType Profile AudioSpatialFormat Title DisplayTitle Language IsDefault IsForced IsExternal IsTextSubtitleStream PlaySessionId ErrorCode ServerName Version '
-    + 'ProductName AccessToken User Configuration MyMediaExcludes').split(' '));
+    + 'ProductName AccessToken User Configuration MyMediaExcludes Policy EnableMediaPlayback EnableContentDownloading EnableVideoPlaybackTranscoding EnablePlaybackRemuxing '
+    + 'UserData Played PlaybackPositionTicks LastPlayedDate IsFavorite UnplayedItemCount PartCount LocalTrailerCount SpecialFeatureCount ExtraType').split(' '));
   const trim = (v, all) => Array.isArray(v) ? v.slice(0, 40).map(x => trim(x, all)) : v && typeof v === 'object'
     ? Object.fromEntries(Object.entries(v).filter(([k, x]) => (all || KEEP.has(k)) && x !== null && x !== false && !(Array.isArray(x) && !x.length && k !== 'Items')).map(([k, x]) => [k, trim(x, /^(ProviderIds|ImageTags)$/.test(k))])) : v;
   const tape = [], ask = async c => { const r = await E.go({ ...c, as: 'r', tape: true }); if (r.error) throw new Error(`录音 ${c.do}：${r.error}`); tape.push(...r.tape); return r; }, go = async c => (await ask(c)).value;

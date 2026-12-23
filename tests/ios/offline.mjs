@@ -197,6 +197,7 @@ final class URLSessionConfiguration {
     var isDiscretionary = true, sessionSendsLaunchEvents = false, httpMaximumConnectionsPerHost = 0, timeoutIntervalForResource = 0.0
 }
 final class PrecacheSessionDelegate {}
+struct EpisodeFile { var path: String, name: String, ep: Int?, size: Int64? = nil, last: Int? = nil, label: String? = nil }
 @MainActor final class URLSession {
     static let shared = URLSession()
     init() {}
@@ -1094,7 +1095,7 @@ ${step('func offlineSource(')}
     func path(_ name: String) -> String { ExternalPath.file("nas", name) }
     func add(_ name: String, _ size: Int64 = 1 << 30, listed: Int64? = nil, away: Bool = false, subs: [String] = [], series: String? = nil, episode: Int? = nil) -> String {
         World.remotes[path(name)] = .init(size: size, away: away, subs: subs)
-        ok(Precache.shared.download(path: path(name), name: name + ".mp4", title: name, size: listed ?? size, runtime: 120, series: series, episode: episode) == .started, name + "：开始下")
+        ok(Precache.shared.download(path: path(name), name: name + ".mp4", title: name, size: listed ?? size, runtime: 120, series: series, episode: episode.map { EpisodeFile(path: path(name), name: name, ep: $0) }) == .started, name + "：开始下")
         return PrecacheFiles.id(for: path(name))
     }
     func pieces(_ id: String) -> Int { World.asked.filter { $0.id == id && $0.rel.hasSuffix(".bin") }.count }

@@ -259,7 +259,7 @@ enum Offline {
         ] as [Any]] as JSON)
         ok(p?.items.map(\.id) == ["12", "b"] && p?.count == 5 && p?.total == 7, "坏的几条跳过，翻页还按原来的条数", p.map { ($0.items.map(\.id), $0.count, $0.total as Any) } ?? "解不出来")
         let a = p?.items.first
-        ok(a?.year == 2021 && a?.ticks == 72_000_000_000 && a?.rating == 7.5 && a?.ids["tmdb"] == "438631" && a?.ids["imdb"] == "tt1160419" && a?.people.isEmpty == true && a?.genres == ["科幻"] && a?.primary == "pp" && a?.backdrop == "bb",
+        ok(a?.year == 2021 && a?.ticks == 72_000_000_000 && a?.rating == 7.5 && a?.ids["tmdb"] == "438631" && a?.ids["imdb"] == "tt1160419" && a?.people.isEmpty == true && a?.genres == ["科幻"] && a?.primary == "pp" && a?.backdrops.first == "bb",
            "数字写成字符串、null、键的大小写", a as Any)
         ok(a?.sources.count == 1 && a?.sources.first?.size == 15_000_000_000 && a?.sources.first?.streams.first?.width == 3840, "媒体源里坏的几处", a?.sources as Any)
         ok(p?.items.last?.year == nil && p?.items.last?.genres == ["动作"] && EmbyClient.minutes(p?.items.last?.ticks) == nil, "大得离谱的、负的数")
@@ -272,7 +272,8 @@ enum Offline {
 
     // MARK: 录下来的
 
-    /// 录下来的回应（一行一个：请求、状态、内容）。没录过的请求记下来：客户端问的话变了，要重录
+    /// 录下来的回应（一行一个：请求、状态、内容）。没录过的请求记下来：客户端问的话变了，要重录。
+    /// 只是多要、少要了几样资料的，先拿原来那份顶着，后面的照样查
     final class Tape {
         private var answers: [String: Fake.Reply] = [:]
         let missing = Box<[String]>([])
@@ -281,7 +282,13 @@ enum Offline {
             let key = a.line + (q.isEmpty ? "" : "?" + q) + kind
             if let r = answers[key] { return r }
             missing.value.append(key)
-            return nil
+            let main = Self.main(key)
+            return answers.filter { Self.main($0.key) == main }.min { $0.key < $1.key }?.value
+        }
+
+        /// 问的是什么（不管要哪几样资料、一页几条）
+        private static func main(_ key: String) -> [String] {
+            key.split(whereSeparator: { "?& ".contains($0) }).map(String.init).filter { p in !["Fields=", "Enable", "Limit=", "ImageTypeLimit="].contains { p.hasPrefix($0) } }.sorted()
         }
 
         init(_ file: String) {
@@ -297,7 +304,7 @@ enum Offline {
             ok(i.kind == kind && i.serverId == "SERVER" && i.base == (jf ? "http://127.0.0.1:1" : "http://127.0.0.1:1/emby") && !i.name.isEmpty, n("认服务器"), i)
             let who = try await EmbyClient(kind: kind, base: i.base, transport: f, device: device).signIn(username: "viewer", password: "x")
             let c = client(kind, f, base: i.base)
-            ok(who == ("USER", "TOKEN"), n("登录"), who)
+            ok(who.userId == "USER" && who.token == "TOKEN", n("登录"), who)
             let libs = try await c.libraries()
             same(Set(libs.map { "\($0.name) \($0.type ?? "")" }), ["电影 movies", "剧集 tvshows", "混合 mixed"], n("媒体库，没有音乐"))
 
@@ -701,7 +708,7 @@ enum Offline {
         for kind in [ExternalKind.jellyfin, .emby] {
             let r = await ask([season("s2", 2, 8), season("s0", 0, 1), season("s1", 1, 9, ["ImageTags": ["Primary": "t"], "ProductionYear": 2022, "ProviderIds": ["Tvdb": "1"]])], kind)
             same(text(r.list), "0:1 1:9 2:8", "\(kind) 每季几集，按季号排")
-            ok(r.ask?["UserId"] == "USER" && r.ask.map(fields)?.contains("ChildCount") == true && r.ask?["IsMissing"] == "false" && r.ask?["EnableUserData"] == "false", "\(kind) 怎么问的", r.ask?.url as Any)
+            ok(r.ask?["UserId"] == "USER" && r.ask.map(fields)?.contains("ChildCount") == true && r.ask?["IsMissing"] == "false" && r.ask?["EnableUserData"] == "true", "\(kind) 怎么问的", r.ask?.url as Any)
             let one = r.list.first { $0.number == 1 }
             ok(one?.key == "s1" && one?.name == "第 1 季" && one?.year == 2022 && day(one?.added) == "2" && one?.episodes.isEmpty == true && one?.poster?.hasSuffix("/Items/s1/Images/Primary?tag=t&maxWidth=780&quality=90") == true, "\(kind) 一季的资料", one as Any)
         }
@@ -1110,6 +1117,31 @@ enum Offline {
         // 整季都写着别的季号（服务器认错了）：总比空着好
         r = await list([["Id": "1", "IndexNumber": 1, "ParentIndexNumber": 7, "MediaSources": [file("1", 1280)]]])
         same(r.list.count, 1, "季号对不上的")
+
+        // 服务器没写集号的：文件名里写着的照它；按日期播的、只有名字的排在后面，叫什么另外记着
+        func loose(_ id: String, _ path: String, _ width: Int = 1920, _ more: JSON = [:]) -> JSON {
+            more.merging(["Id": id, "Name": ((path as NSString).lastPathComponent as NSString).deletingPathExtension, "ParentIndexNumber": 1, "MediaSources": [file(id, width, path)]]) { a, _ in a }
+        }
+        func text(_ items: JSON...) async -> String {
+            await list(items).list.map { "\($0.number)\($0.last.map { "–\($0)" } ?? "")\($0.label.map { "「\($0)」" } ?? "")\($0.name.map { " " + $0 } ?? "") \($0.file.key)" }.joined(separator: " | ")
+        }
+        same(await text(loose("b", "/tv/甲/第10集.mkv"), loose("a", "/tv/甲/第1集.mkv"), loose("c", "/tv/甲/甲 E11.1080p.mkv"), loose("d", "/tv/甲/甲.EP12-EP13.mkv")), "1 a | 10 b | 11 c | 12–13 d", "中文的集号、EP：照文件名")
+        same(await text(loose("b", "/tv/甲/05.mkv"), loose("a", "/tv/甲/04.mkv"), loose("c", "/tv/甲/甲.S02E01.mkv")), "4 a | 5 b | 1001「S02E01」 c", "只有数字的当集号；写着别的季的不当")
+        same(await text(loose("b", "/tv/甲/甲.2024.05.13.1080p.mkv"), loose("a", "/tv/甲/甲.2024.05.06.1080p.mkv"), loose("c", "/tv/甲/采访.mkv", 1920, ["PremiereDate": "2024-05-10T00:00:00.0000000Z", "Name": "采访主创"])), "1001「2024-05-06」 a | 1002「2024-05-10」 采访主创 c | 1003「2024-05-13」 b", "按日期播的：按日期排")
+        same(await text(loose("2", "/tv/甲/甲 花絮之二.1080p.mkv"), loose("1", "/tv/甲/甲 花絮之一.1080p.mkv"), ["Id": "9", "Name": "大结局", "IndexNumber": 9, "ParentIndexNumber": 1, "MediaSources": [file("9", 1280)]]), "9 大结局 9 | 1001「花絮之二」 2 | 1002「花絮之一」 1", "只有名字的：照服务器给的先后，排在有集号的后面；片名、规格不写")
+        same(await text(loose("b", "/tv/甲/甲 第3期 下.mkv"), loose("a", "/tv/甲/甲 第3期 上.mkv"), loose("c", "/tv/甲/甲 第4期.mkv")), "4 c | 1001「第3期 下」 b | 1002「第3期 上」 a", "一期分上下的是两集，不是两个版本")
+        same(await text(loose("b", "/tv/甲/第1集.2160p.mkv", 3840), loose("a", "/tv/甲/第1集.1080p.mkv"), loose("c", "/tv/甲/第2集.mkv")), "1 b | 2 c", "同一集的两个版本：取清楚的那份")
+        same(await text(["Id": "1", "Name": "双集", "IndexNumber": 1, "IndexNumberEnd": 2, "ParentIndexNumber": 1, "MediaSources": [file("1", 1280)]], ["Id": "3", "Name": "三", "IndexNumber": 3, "IndexNumberEnd": 900, "ParentIndexNumber": 1, "MediaSources": [file("3", 1280)]]), "1–2 双集 1 | 3 三 3", "一个文件两集")
+
+        // 看到哪儿了（UserData）：同一集有几份的取最近看的那份
+        func seen(_ o: JSON) -> JSON { ["UserData": o] }
+        r = await list([
+            ["Id": "1", "IndexNumber": 1, "ParentIndexNumber": 1, "MediaSources": [file("1", 3840)]].merging(seen(["Played": false, "PlaybackPositionTicks": 0])) { a, _ in a },
+            ["Id": "1b", "IndexNumber": 1, "ParentIndexNumber": 1, "MediaSources": [file("1b", 1280)]].merging(seen(["Played": false, "PlaybackPositionTicks": 6_000_000_000, "LastPlayedDate": "2026-12-01T10:00:00.0000000Z", "IsFavorite": true])) { a, _ in a },
+            ["Id": "2", "IndexNumber": 2, "ParentIndexNumber": 1, "MediaSources": [file("2", 1280)]].merging(seen(["Played": true])) { a, _ in a },
+        ])
+        same(r.list.map { "\($0.file.key) \($0.state?.position ?? -1) \($0.state?.played ?? false)" }, ["1 600.0 false", "2 -1.0 true"], "看到哪儿了")
+        ok(r.ask?["EnableUserData"] == "true", "问了看到哪儿")
     }
 
     // MARK: 文件名

@@ -83,17 +83,33 @@ struct EmbyInfo: Decodable {
 }
 
 struct EmbySignIn: Decodable {
-    var token: String?, user: String?
+    var token: String?, user: String?, policy: ExternalPolicy?
 
     private struct User: Decodable {
-        var id: String?
-        init(from d: Decoder) throws { id = try EmbyFields(d).text("Id") }
+        var id: String?, policy: EmbyPolicy?
+        init(from d: Decoder) throws {
+            let f = try EmbyFields(d)
+            id = f.text("Id")
+            policy = f.one("Policy")
+        }
     }
 
     init(from d: Decoder) throws {
-        let f = try EmbyFields(d)
+        let f = try EmbyFields(d), u: User? = f.one("User")
         token = f.text("AccessToken")
-        user = (f.one("User") as User?)?.id
+        user = u?.id
+        policy = u?.policy?.value
+    }
+}
+
+/// 管理员给的权限。老版本没有的那几项当没说
+struct EmbyPolicy: Decodable {
+    var value: ExternalPolicy
+
+    init(from d: Decoder) throws {
+        let f = try EmbyFields(d)
+        func said(_ k: String) -> Bool? { f.has(k) ? f.flag(k) : nil }
+        value = ExternalPolicy(plays: said("EnableMediaPlayback"), downloads: said("EnableContentDownloading"), converts: said("EnableVideoPlaybackTranscoding"))
     }
 }
 
@@ -122,13 +138,37 @@ struct EmbyPage: Decodable {
 struct EmbyUser: Decodable {
     /// 在服务器上把几个库从自己的主页里藏起来了
     var hides: Bool
+    /// 有几个库不想在「最新加入」里看到
+    var skipsLatest: Bool
+    var policy: ExternalPolicy?
 
     private struct Settings: Decodable {
-        var hidden: [String]
-        init(from d: Decoder) throws { hidden = try EmbyFields(d).list("MyMediaExcludes") }
+        var hidden: [String], skipped: [String]
+        init(from d: Decoder) throws {
+            let f = try EmbyFields(d)
+            hidden = f.list("MyMediaExcludes")
+            skipped = f.list("LatestItemsExcludes")
+        }
     }
 
-    init(from d: Decoder) throws { hides = (try EmbyFields(d).one("Configuration") as Settings?)?.hidden.isEmpty == false }
+    init(from d: Decoder) throws {
+        let f = try EmbyFields(d), s: Settings? = f.one("Configuration"), p: EmbyPolicy? = f.one("Policy")
+        hides = s?.hidden.isEmpty == false
+        skipsLatest = s?.skipped.isEmpty == false
+        policy = p?.value
+    }
+}
+
+/// 这个用户在这一部上的记录（UserData）
+struct EmbyMemory: Decodable {
+    var value: ExternalState
+
+    init(from d: Decoder) throws {
+        let f = try EmbyFields(d)
+        // 位置写 0 的就是没有；时间带着 7 位小数，换成 App 认得的
+        value = ExternalState(played: f.has("Played") ? f.flag("Played") : nil, position: f.long("PlaybackPositionTicks").flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil },
+                              at: EmbyClient.date(f.text("LastPlayedDate")), favorite: f.has("IsFavorite") ? f.flag("IsFavorite") : nil, unplayed: f.int("UnplayedItemCount"))
+    }
 }
 
 /// 库、电影、剧、季、集都是它
@@ -144,8 +184,18 @@ struct EmbyItem: Decodable {
     /// 没有文件的：还没播的、缺的集，光盘的空壳
     var isVirtual: Bool
     var genres: [String], people: [EmbyPerson], ids: [String: String]
-    var primary: String?, logo: String?, backdrop: String?
+    var primary: String?, logo: String?, backdrops: [String]
     var sources: [EmbySource]
+    /// 一个文件里有几集的：到第几集为止
+    var numberEnd: Int?
+    /// 分成几个文件的一共几段；有几条预告片、花絮
+    var parts: Int?, trailers: Int?, extras: Int?
+    /// 预告片、花絮是哪一种（Trailer、BehindTheScenes…）
+    var extra: String?
+    /// 左右、上下拼在一起的立体片（HalfSideBySide…）
+    var depth: String?
+    /// 问的时候要了才有（EnableUserData）
+    var state: ExternalState?
 
     private struct Named: Decodable {
         var name: String?
@@ -159,7 +209,7 @@ struct EmbyItem: Decodable {
         type = f.text("Type"); name = f.text("Name"); original = f.text("OriginalTitle"); collection = f.text("CollectionType")
         path = f.text("Path"); overview = f.text("Overview"); created = f.text("DateCreated"); premiere = f.text("PremiereDate")
         updated = f.text("DateLastMediaAdded"); width = f.int("Width"); height = f.int("Height")
-        own = type == "Movie" || type == "Video" ? try? EmbySource(from: d) : nil
+        own = ["Movie", "Video", "MusicVideo", "Trailer"].contains(type ?? "") ? try? EmbySource(from: d) : nil
         year = f.int("ProductionYear"); rating = f.number("CommunityRating"); ticks = f.long("RunTimeTicks")
         number = f.int("IndexNumber"); parentNumber = f.int("ParentIndexNumber"); children = f.int("ChildCount")
         series = f.text("SeriesId"); seriesName = f.text("SeriesName"); season = f.text("SeasonId")
@@ -170,8 +220,12 @@ struct EmbyItem: Decodable {
         ids = f.table("ProviderIds")
         let tags = f.table("ImageTags")
         primary = tags["primary"]; logo = tags["logo"]
-        backdrop = (f.list("BackdropImageTags", most: 1) as [String]).first
+        backdrops = f.list("BackdropImageTags", most: 10)
         sources = f.list("MediaSources", most: 40)
+        numberEnd = f.int("IndexNumberEnd"); parts = f.int("PartCount")
+        trailers = f.int("LocalTrailerCount"); extras = f.int("SpecialFeatureCount")
+        extra = f.text("ExtraType"); depth = f.text("Video3DFormat")
+        state = (f.one("UserData") as EmbyMemory?)?.value
     }
 }
 

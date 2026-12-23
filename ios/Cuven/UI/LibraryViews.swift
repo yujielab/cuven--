@@ -61,7 +61,7 @@ struct EntryGrid: View {
             let art = model.posterArt(v, width: w)
             ZoomLink(route: .movie(v), slot: slot) {
                 LibraryGridCard(art: art.url, title: model.title(v), subtitle: model.year(v).map { String($0) },
-                                width: w, progress: model.playback.entry(v.path)?.fraction, logo: art.logo)
+                                width: w, progress: model.playback.entry(v.path)?.fraction, logo: art.logo, bare: art.bare)
             }
             .accessibilityIdentifier(movieID)
             .movieMenu(v)
@@ -69,11 +69,11 @@ struct EntryGrid: View {
             let art = model.seriesPosterArt(s, width: w)
             ZoomLink(route: .series(s), slot: slot) {
                 LibraryGridCard(art: art.url, title: s.displayTitle(model.seriesMetas[s.path]), subtitle: s.seasonText,
-                                width: w, logo: art.logo)
+                                width: w, logo: art.logo, bare: art.bare)
             }
             .accessibilityIdentifier(seriesID)
             .seriesMenu(s)
-            .task { await model.ensureSeriesMeta(s) }
+            .task { await model.ensureCardMeta(s) }
         }
     }
 }
@@ -99,6 +99,8 @@ struct LibraryGridCard: View {
     let width: CGFloat
     var progress: Double? = nil
     var logo: URL? = nil
+    /// 画面上没有片名、也没有字标（AppModel.posterArt 的 bare）：写出来
+    var bare = false
 
     var body: some View {
         let h = (width * 1.5).rounded()
@@ -108,7 +110,7 @@ struct LibraryGridCard: View {
             .overlay { RemoteImage(url: art, maxPixel: width * 3, placeholder: .clear) }
             .frame(width: width, height: h)
             .overlay {
-                if let logo { DSPosterLogo(logo: logo, size: CGSize(width: width, height: h), title: title) }
+                if logo != nil || bare || art == nil { DSPosterLogo(logo: logo, size: CGSize(width: width, height: h), title: title) }
             }
             .overlay(alignment: .bottom) {
                 if let p = progress, p > 0.01 {
@@ -526,7 +528,7 @@ private struct SearchContent: View {
                         let art = model.posterArt(v, width: metrics.posterWidth)
                         ZoomLink(route: .movie(v), slot: "search-movie") {
                             DSPosterLockup(art: art.url, title: model.title(v), subtitle: model.year(v).map { String($0) },
-                                           metrics: metrics, logo: art.logo)
+                                           metrics: metrics, logo: art.logo, bare: art.bare)
                         }
                         .accessibilityIdentifier("search-movie")
                         .movieMenu(v)
@@ -545,11 +547,11 @@ private struct SearchContent: View {
                         let art = model.seriesWideArt(s)
                         ZoomLink(route: .series(s), slot: "search-series") {
                             DSWideLockup(art: art.url, title: s.displayTitle(model.seriesMetas[s.path]), subtitle: s.seasonText,
-                                         metrics: metrics, logo: art.logo)
+                                         metrics: metrics, logo: art.logo, bare: art.bare)
                         }
                         .accessibilityIdentifier("search-series")
                         .seriesMenu(s)
-                        .task { await model.ensureSeriesMeta(s) }
+                        .task { await model.ensureCardMeta(s) }
                     }
                 }
             }

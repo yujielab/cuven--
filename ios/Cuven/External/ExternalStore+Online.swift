@@ -15,9 +15,10 @@ extension ExternalStore {
     }
 
     /// 一集：在哪一季里、第几集。刚点开过的那几季里找；从「继续观看」直接放的，记着是哪一季
-    private func episode(_ path: String, _ id: String, _ key: String) -> (series: String, number: Int)? {
+    private func episode(_ path: String, _ id: String, _ key: String) -> (series: String, number: Int?)? {
         if let hit = opened(episode: key, on: id) { return hit }
-        if let e = model?.playback.entries[path], let s = e.seriesPath, let n = e.episode { return (s, n) }
+        // 副标题不是「第 n 集」的，是没写集号的那种
+        if let e = model?.playback.entries[path], let s = e.seriesPath, let n = e.episode { return (s, e.subtitle?.hasPrefix("第 \(n)") == false ? nil : n) }
         for t in catalogs[id]?.shows ?? [] {
             for s in t.seasons { if let e = s.episodes.first(where: { $0.file.key == key }) { return (ExternalPath.season(id, t.key, s.number), e.number) } }
         }

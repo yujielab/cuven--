@@ -275,7 +275,7 @@ struct HomeView: View {
             let art = model.posterArt(v, width: w)
             ZoomLink(route: .movie(v), slot: slot) {
                 DSPosterLockup(art: art.url, title: model.title(v), subtitle: model.year(v).map { String($0) },
-                               metrics: m, width: w, logo: art.logo)
+                               metrics: m, width: w, logo: art.logo, bare: art.bare)
                     // 这一部在下载 / 下好了：海报右上角一颗下载角标（用户要求）
                     .downloadBadge(v.path)
             }
@@ -285,11 +285,11 @@ struct HomeView: View {
             let art = model.seriesPosterArt(s, width: w)
             ZoomLink(route: .series(s), slot: slot) {
                 DSPosterLockup(art: art.url, title: s.displayTitle(model.seriesMetas[s.path]), subtitle: s.seasonText,
-                               metrics: m, width: w, logo: art.logo)
+                               metrics: m, width: w, logo: art.logo, bare: art.bare)
             }
             .accessibilityIdentifier("series-card")
             .seriesMenu(s)
-            .task { await model.ensureSeriesMeta(s) }
+            .task { await model.ensureCardMeta(s) }
         }
     }
 }
@@ -453,7 +453,7 @@ private struct HomeContinueRow: View {
                         let art = continueArt(e)
                         Button { resume(e) } label: {
                             DSWideLockup(art: art.url, title: model.displayTitle(e), subtitle: remainingLabel(e),
-                                         progress: e.fraction, metrics: m, logo: art.logo)
+                                         progress: e.fraction, metrics: m, logo: art.logo, bare: art.bare)
                                 .downloadBadge(e.seriesPath == nil ? e.path : nil, inset: 10)
                         }
                         .buttonStyle(PressableStyle())
@@ -467,7 +467,7 @@ private struct HomeContinueRow: View {
     }
 
     /// 继续观看的画面、剩余时间、接着放：和半折面板下面那块同一套（PlayerPanelData、PlayerCoordinator.resume）
-    private func continueArt(_ e: WatchEntry) -> (url: URL?, logo: URL?) {
+    private func continueArt(_ e: WatchEntry) -> (url: URL?, logo: URL?, bare: Bool) {
         PlayerPanelData.continueArt(e, model: model)
     }
 

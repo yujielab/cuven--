@@ -242,7 +242,7 @@ struct ActorPage: View {
                 ForEach(list) { w in
                     let item = ActorText.item(w, model: model, width: m.posterWidth)
                     ZoomLink(route: item.route, slot: "actor-\(title)") {
-                        ActorWorkCard(poster: item.poster, logo: item.logo, title: item.title, role: w.character, width: m.posterWidth)
+                        ActorWorkCard(poster: item.poster, logo: item.logo, bare: item.bare, title: item.title, role: w.character, width: m.posterWidth)
                     }
                     .hoverEffect(.lift)
                     .accessibilityIdentifier("actor-work")
@@ -369,6 +369,7 @@ struct ActorNameCapsule: View {
 struct ActorWorkCard: View {
     let poster: URL?
     var logo: URL? = nil
+    var bare = false
     let title: String
     let role: String?
     let width: CGFloat
@@ -380,7 +381,7 @@ struct ActorWorkCard: View {
             RemoteImage(url: poster, maxPixel: width * 3, placeholder: DSFill.placeholder)
                 .frame(width: width, height: h)
                 .overlay {
-                    if let logo { DSPosterLogo(logo: logo, size: CGSize(width: width, height: h), title: title) }
+                    if logo != nil || bare { DSPosterLogo(logo: logo, size: CGSize(width: width, height: h), title: title) }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: DSRadius.card(width), style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: DSRadius.card(width), style: .continuous).strokeBorder(DSFill.hairline, lineWidth: 1))
@@ -593,20 +594,20 @@ enum ActorText {
     /// 字标、小图（最新那张卡上 76 点的小海报：印着片名的那张，字标压上去太小）、片名、一行字、想看用的键和类型。
     /// 用户截图：「库中的电影」里的卡用的是无字的画，却没压字标——认不出是哪一部
     @MainActor static func item(_ w: ActorWork, model: AppModel, width: CGFloat = 0)
-        -> (route: Route, poster: URL?, logo: URL?, thumb: URL?, title: String, line: String, key: String, kind: WatchItem.Kind) {
+        -> (route: Route, poster: URL?, logo: URL?, bare: Bool, thumb: URL?, title: String, line: String, key: String, kind: WatchItem.Kind) {
         switch w.entry {
         case .movie(let v):
             let mm = model.meta(v)
             let kind = DetailText.line([L("电影", "kind"), mm?.genres?.first])
             let line = w.character.flatMap { $0.isEmpty ? nil : L("饰 \($0)") } ?? kind
             let art = model.posterArt(v, width: width)
-            return (.movie(v), art.url, art.logo, model.thumbArt(v), model.title(v), line, v.path, .movie)
+            return (.movie(v), art.url, art.logo, art.bare, model.thumbArt(v), model.title(v), line, v.path, .movie)
         case .series(let s):
             let sm = model.seriesMetas[s.path]
             let kind = DetailText.line([L("剧集", "kind"), sm?.genres?.first])
             let line = w.character.flatMap { $0.isEmpty ? nil : L("饰 \($0)") } ?? kind
             let art = model.seriesPosterArt(s, width: width)
-            return (.series(s), art.url, art.logo, TMDBImage.url(sm?.poster ?? sm?.posterClean, "w342"),
+            return (.series(s), art.url, art.logo, art.bare, TMDBImage.url(sm?.poster ?? sm?.posterClean, "w342"),
                     s.displayTitle(sm), line, s.path, .series)
         }
     }

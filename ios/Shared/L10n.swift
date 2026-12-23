@@ -182,12 +182,25 @@ enum L10n {
     /// 整句查不到时再试两样：用「 · 」连起来的几段一段一段查（「第 5 集 · 别回头」→ "Episode 5 · 别回头"）；
     /// 带数字的把数字换成 %@ 再查（「第 5 集」→ 键「第 %@ 集」→ "Episode 5"）。
     /// 所以存下来的、发给别人的那些（观看记录的副标题、一起看的片名下面那一行）照旧写中文，显示的地方过一下这里。
+    /// 按日期播的剧存的是「2024-05-06 · 名字」：两种语言都在这儿换成给人看的写法。
     /// String 和 String? 都收（nil 还是 nil），给什么类型还什么类型
     static func t<T: L10nText>(_ s: T) -> T {
         touch()
         let st = state
-        guard st.english else { return s }
-        return s.l10nMap { translate($0, st.table) }
+        return s.l10nMap { x in
+            if let (date, rest) = dated(x) { return date + (st.english ? translate(rest, st.table) : rest) }
+            return st.english ? translate(x, st.table) : x
+        }
+    }
+
+    /// 开头是「2024-05-06」的：日期和后面那一截
+    private static func dated(_ s: String) -> (date: String, rest: String)? {
+        let head = Array(s.utf8.prefix(10))
+        guard head.count == 10, head[4] == 0x2D, head[7] == 0x2D else { return nil }
+        let n = [0..<4, 5..<7, 8..<10].map { r in head[r].reduce(0) { a, c in a < 0 || c < 48 || c > 57 ? -1 : a * 10 + Int(c) - 48 } }
+        guard n[0] > 0, (1...12).contains(n[1]), (1...31).contains(n[2]) else { return nil }
+        let rest = String(s.dropFirst(10))
+        return rest.isEmpty || rest.hasPrefix(" · ") ? (yearMonthDay(n[0], n[1], n[2]), rest) : nil
     }
 
     private static func translate(_ s: String, _ table: [String: String]) -> String {

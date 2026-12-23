@@ -242,6 +242,12 @@ struct ExternalBook: Codable, Equatable, Sendable {
         return (english ? en[key] : zh[key]) == nil && now - (missed[key] ?? 0) > Self.again
     }
 
+    /// 字标还没问过的。先问来的那份只有片名和海报（快），TMDB 的主海报又常常是没有字的那张：没有字标就认不出是哪一部
+    func wantsLogo(_ k: Kind, _ id: Int, english: Bool, now: Double) -> Bool {
+        let key = Self.key(k, id)
+        return (english ? en[key] : zh[key])?.logoChecked != true && now - (missed[key] ?? 0) > Self.again
+    }
+
     mutating func miss(_ k: Kind, _ id: Int, now: Double) { missed[Self.key(k, id)] = now }
 
     /// 还没问过名字的（问过、认不出的过两周再问）
@@ -251,8 +257,13 @@ struct ExternalBook: Codable, Equatable, Sendable {
         return n == 0 && now - (missed[key] ?? 0) > Self.again
     }
 
+    /// 演员、剧照不留：详情页自己会问全的，几百部存在一起太大。只有海报的那份来得晚了，不盖掉有字标的
     mutating func put(_ m: Meta, _ k: Kind, _ id: Int) {
-        if m.isEnglish { en[Self.key(k, id)] = m } else { zh[Self.key(k, id)] = m }
+        let key = Self.key(k, id)
+        if m.logoChecked != true, (m.isEnglish ? en[key] : zh[key])?.logoChecked == true { return }
+        var m = m
+        m.cast = nil; m.stills = nil
+        if m.isEnglish { en[key] = m } else { zh[key] = m }
     }
 
     mutating func name(_ k: Kind, _ title: String, _ year: Int?, is id: Int?, now: Double) {

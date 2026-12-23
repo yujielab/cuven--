@@ -258,6 +258,9 @@ final class Precache {
         /// 外接剧集的一集：是哪一季的（路径）、第几集。连不上服务器时分集列表靠它
         var series: String?
         var episode: Int?
+        /// 同 EpisodeFile：一个文件里有几集的到第几集为止；没写集号的叫什么
+        var last: Int?
+        var label: String?
 
         /// 用户自己的服务器上的
         var isExternal: Bool { ExternalPath.isExternal(path) }
@@ -458,7 +461,7 @@ final class Precache {
 
     /// 详情页的「下载」：整部都下（预先缓存 100%）。已经在预先缓存的那一部，升级成整部（前面没下的也补上）。
     /// series、episode：外接剧集的一集
-    func download(path: String, name: String, title: String, size: Int64?, runtime: Int?, series: String? = nil, episode: Int? = nil) -> StartResult {
+    func download(path: String, name: String, title: String, size: Int64?, runtime: Int?, series: String? = nil, episode: EpisodeFile? = nil) -> StartResult {
         guard !DemoData.enabled, downloadable(path) else { return .unavailable }
         boot()
         PrecacheNotice.requestPermission()
@@ -476,7 +479,7 @@ final class Precache {
             again(id)
         } else {
             items[id] = Item(id: id, path: path, name: name, size: fileSize, target: max(1, fileSize), start: 0, cursor: 0,
-                             phase: .preparing, created: now, used: now, idh: nil, title: title, notified: nil, full: true, series: series, episode: episode)
+                             phase: .preparing, created: now, used: now, idh: nil, title: title, notified: nil, full: true, series: series, episode: episode?.ep, last: episode?.last, label: episode?.label)
             try? FileManager.default.createDirectory(at: PrecacheFiles.dir(id), withIntermediateDirectories: true)
         }
         save()

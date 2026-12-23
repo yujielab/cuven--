@@ -206,8 +206,10 @@ extension ExternalStore {
             }
         }
         for m in more.movies { guests[ExternalPath.file(id, m.key)] = .movie(m) }
+        for t in more.shows { guests[ExternalPath.show(id, t.key)] = .show(t) }
         let shelf = ExternalShelf.build([(server: s, catalog: more)], book: book, english: ContentLanguage.current != nil)
         model.host(shelf)
+        dress(more)
         let films = Dictionary(shelf.videos.map { ($0.path, $0) }) { a, _ in a }, shows = Dictionary(shelf.series.map { ($0.path, $0) }) { a, _ in a }
         var seen = Set<String>()
         return slots.compactMap { p -> (title: ExternalTitle, entry: HomeEntry)? in
@@ -235,6 +237,61 @@ extension ExternalStore {
             }
         }
         _ = try? await Self.first(job, within: 1.2)
+    }
+
+    // MARK: 卡上的字标
+
+    /// 用户真机 2026-12-23「没有logo 需要进详情页加载才有」：海报先出来，字标跟着在后台问，问到一批就加到卡上。
+    /// 问过的记在册子里，下次直接有
+    private func dress(_ c: ExternalCatalog) {
+        let english = ContentLanguage.current != nil, now = Date()
+        for (k, given) in c.movies.map({ (ExternalBook.Kind.movie, $0.tmdb) }) + c.shows.map({ (.tv, $0.tmdb) }) {
+            guard let id = ExternalShelf.known(given), book.wantsLogo(k, id, english: english, now: now.timeIntervalSince1970) else { continue }
+            let key = ExternalBook.key(k, id)
+            // 刚没问成的过一分钟再问
+            if let at = logoAsked[key], now.timeIntervalSince(at) < 60 { continue }
+            logoAsked[key] = now
+            logoQueue.append((k, id))
+        }
+        logos()
+    }
+
+    /// 一次十部，最多三批一起；后排进来的先问：那是人现在看着的一排
+    private func logos() {
+        while logoJobs < 3, !logoQueue.isEmpty {
+            let chunk = Array(logoQueue.suffix(10)), lang = ContentLanguage.current, uid = user
+            logoQueue.removeLast(chunk.count)
+            logoJobs += 1
+            Task {
+                let got = try? await APIClient.shared.metaByID(chunk.map { (type: $0.kind.rawValue, id: $0.id) }, logo: true, lang: lang)
+                logoJobs -= 1
+                if let got, got.byId, uid == user {
+                    var fresh = Set<String>()
+                    for k in chunk {
+                        let key = ExternalBook.key(k.kind, k.id)
+                        guard let answer = got.items[key] else { continue }
+                        if let m = answer { book.put(m, k.kind, k.id); fresh.insert(key) } else { book.miss(k.kind, k.id, now: Date().timeIntervalSince1970) }
+                    }
+                    renew(fresh)
+                }
+                logos()
+            }
+        }
+    }
+
+    /// 这几部的资料换新的：翻到过的重算一遍卡上要的
+    private func renew(_ keys: Set<String>) {
+        guard !keys.isEmpty, let model else { return }
+        var some: [String: ExternalCatalog] = [:]
+        for (path, t) in guests {
+            guard let id = ExternalShelf.known(t.tmdb), keys.contains(ExternalBook.key(t.isMovie ? .movie : .tv, id)), let s = ExternalPath.server(of: path) else { continue }
+            switch t {
+            case .movie(let m): some[s, default: ExternalCatalog()].movies.append(m)
+            case .show(let x): some[s, default: ExternalCatalog()].shows.append(x)
+            }
+        }
+        let list = some.compactMap { id, c in server(id).map { (server: $0, catalog: c) } }
+        if !list.isEmpty { model.host(ExternalShelf.build(list, book: book, english: ContentLanguage.current != nil)) }
     }
 }
 

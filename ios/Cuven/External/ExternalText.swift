@@ -18,6 +18,13 @@ extension ExternalError {
         case .server(429): return L("尝试次数过多。请过几分钟再试。")
         case .server, .badResponse: return L("服务器暂时不可用。请稍后再试。")
         case .unsupported: return L("此设备不支持这部影片的格式。")
+        case .denied: return L("服务器拒绝了此账户登录。账户可能已停用、被暂时锁定，或不允许在此设备上使用。")
+        case .blocked: return L("服务器拒绝了连接。它可能只允许指定的 App，请联系服务器的管理员。")
+        case .challenged: return L("此服务器开启了人机验证，暂时无法连接。")
+        case .refused: return L("服务器不允许此账户播放。请联系服务器的管理员。")
+        case .noDownload: return L("此服务器不允许下载。")
+        case .limited: return L("服务器现在不允许此账户播放。可能已达到同时播放的上限，或不在允许的时间内。")
+        case .noStream: return L("服务器上没有可播放的版本。请稍后再试。")
         case .cancelled: return ""
         }
     }
@@ -25,7 +32,7 @@ extension ExternalError {
     /// 放片时说的：连着的那台服务器的口令变了，要去设置里改
     var playbackMessage: String {
         switch self {
-        case .signIn, .untrusted: return L("无法登录服务器。请在「我的服务器」中重新登录。")
+        case .signIn, .untrusted, .denied: return L("无法登录服务器。请在「我的服务器」中重新登录。")
         case .unreachable: return L("无法连接服务器。请检查网络连接后重试。")
         case .notFound: return L("此影片已从服务器移除。")
         default: return message
@@ -35,10 +42,10 @@ extension ExternalError {
     /// 服务器名单里那一行说的（只有几个字）
     var brief: String { needsSignIn ? L("需要重新登录") : self == .unreachable ? L("无法连接") : L("无法更新") }
 
-    /// 口令、证书的事：要人重新登录一次
+    /// 口令、证书的事：要人重新登录一次。登录以后别的请求回的 403 不算：多半是防火墙拦了一下，过一会儿就好
     var needsSignIn: Bool {
         switch self {
-        case .signIn, .forbidden, .untrusted: return true
+        case .signIn, .denied, .untrusted: return true
         default: return false
         }
     }
@@ -46,7 +53,7 @@ extension ExternalError {
     /// 再试也没用、要人动手的（放片时直接说，不自动重连）
     var isFinal: Bool {
         switch self {
-        case .badAddress, .localNetworkDenied, .untrusted, .signIn, .forbidden, .notServer, .notFound, .unsupported: return true
+        case .badAddress, .localNetworkDenied, .untrusted, .signIn, .denied, .forbidden, .blocked, .challenged, .notServer, .notFound, .unsupported, .refused, .noDownload, .limited, .noStream: return true
         case .unreachable, .server, .badResponse, .cancelled: return false
         }
     }

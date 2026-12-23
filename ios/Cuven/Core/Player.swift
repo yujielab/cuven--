@@ -588,7 +588,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 guard let idx = sorted.firstIndex(where: { $0.path == e.path }) else { return }
                 let queue = sorted[(idx + 1)...].map { f in
                     PlayRequest(path: f.path, name: f.name, title: title,
-                                subtitle: f.ep.map { "第 \($0) 集" }, artwork: e.artwork,
+                                subtitle: f.text, artwork: e.artwork,
                                 seriesPath: sp, episode: f.ep)
                 }
                 self?.attachQueue(Array(queue), to: e.path)

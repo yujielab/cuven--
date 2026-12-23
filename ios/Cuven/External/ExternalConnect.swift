@@ -96,6 +96,7 @@ enum ExternalConnect {
                     try await EmbyClient(kind: f.kind, base: f.base, transport: http, device: device).signIn(username: user, password: password)
                 }
                 s.userId = r.userId
+                s.policy = r.policy
                 secret.token = r.token
             } else {
                 try await limited(30) { try await WebDAVClient(base: f.base, transport: http).check() }
@@ -166,15 +167,15 @@ enum ExternalConnect {
     private static func rank(_ e: ExternalError) -> Int {
         switch e {
         case .untrusted: return 0
-        case .signIn: return 1
-        case .forbidden: return 2
+        case .signIn, .denied: return 1
+        case .forbidden, .blocked, .challenged: return 2
         case .localNetworkDenied: return 3
         case .server: return 4
         case .notServer: return 5
         case .notFound: return 6
         case .badResponse: return 7
         case .unreachable: return 8
-        case .badAddress, .unsupported, .cancelled: return 9
+        case .badAddress, .unsupported, .refused, .noDownload, .limited, .noStream, .cancelled: return 9
         }
     }
 }

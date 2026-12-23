@@ -385,10 +385,19 @@ struct EpisodeFile: Codable, Hashable, Identifiable, Sendable {
     var path: String
     var name: String
     var size: Int64?
+    /// 外接的才有。一个文件里有几集的：到第几集为止
+    var last: Int?
+    /// 没写集号的：播出日期（「2024-05-06」），或者它自己的名字。这时 ep 只表示先后，不给人看
+    var label: String?
     var id: String { path }
 
+    /// 「第 5 集」「第 2–3 集」，没写集号的是日期、名字。它是数据（存进观看记录、发给一起看的人），写中文，显示的地方过 L10n.t
+    var text: String? { label ?? ep.map { n in last.map { "第 \(n)–\($0) 集" } ?? "第 \(n) 集" } }
+
     enum CodingKeys: String, CodingKey { case ep, path, name, size }
-    init(ep: Int?, path: String, name: String, size: Int64? = nil) { self.ep = ep; self.path = path; self.name = name; self.size = size }
+    init(ep: Int?, path: String, name: String, size: Int64? = nil, last: Int? = nil, label: String? = nil) {
+        self.ep = ep; self.path = path; self.name = name; self.size = size; self.last = last; self.label = label
+    }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ep = c.int(.ep)

@@ -749,7 +749,7 @@ final class WatchParty {
         guard let i = sorted.firstIndex(where: { $0.path == req.path }) else { return req }
         var r = req
         r.queue = sorted[(i + 1)...].map { f in
-            PlayRequest(path: f.path, name: f.name, title: req.title, subtitle: f.ep.map { "第 \($0) 集" }, artwork: req.artwork,
+            PlayRequest(path: f.path, name: f.name, title: req.title, subtitle: f.text, artwork: req.artwork,
                         seriesPath: sp, episode: f.ep)
         }
         return r

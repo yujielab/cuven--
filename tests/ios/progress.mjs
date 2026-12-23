@@ -39,7 +39,7 @@ ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     .replace(/if let data = UserDefaults[\s\S]*?\n        \}\n        if let d = UserDefaults[\s\S]*?\n        \}/, '')
     .replace(cut(st, 'private func saveRemoved() {'), 'private func saveRemoved() {}')}
 `;
-  const nextUp = cut(web, 'fileprivate static func nextUp(').replace('fileprivate ', '');
+  const nextUp = cut(web, 'fileprivate static func nextUp(').replace('fileprivate ', '') + '\n' + ['playLabel', 'resumeLabel', 'replayLabel'].map(f => cut(web, `private static func ${f}(`)).join('\n');
   swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift'], `
     let S = "/ram/剧.S01", t0 = Date(timeIntervalSince1970: 1_780_000_000)
     func ep(_ n: Int, _ pos: Double, _ dur: Double = 2700, at: Double) -> WatchEntry {
@@ -123,7 +123,7 @@ ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     r5.relink(videos: lib, series: [Series(path: "/ram2/剧.S01.4K")], moves: ["\\(S)/E3.mkv": "/ram2/剧.S01.4K/E3.mkv"])
     same(r5.entry("/ram2/剧.S01.4K/E3.mkv")?.seriesPath, "/ram2/剧.S01.4K", "剧集：这一集接到留下的那一季上")
   `, `${model}
-struct EpisodeFile { var path: String; var ep: Int? }
+struct EpisodeFile { var path: String; var ep: Int?; var last: Int? = nil, label: String? = nil }
 struct SeriesNextUp { var path: String, label: String, resumable: Bool }
 @MainActor ${nextUp}`]);
 
@@ -162,7 +162,8 @@ struct SeriesNextUp { var path: String, label: String, resumable: Bool }
   `, `
 struct Video { var path: String; var name: String { path.split(separator: "/").last.map(String.init) ?? path } }
 struct Series { var path: String }
-struct EpisodeFile { var path: String, name: String, ep: Int? }
+struct EpisodeFile { var path: String, name: String, ep: Int?, last: Int? = nil, label: String? = nil
+${cut(read('Cuven/Core/Models.swift'), 'var text: String? { label')}}
 struct PlayRequest { var path: String, name: String, title: String, subtitle: String? = nil, artwork: String? = nil, seriesPath: String? = nil, episode: Int? = nil, queue: [PlayRequest] = [] }
 struct WatchItem { enum Kind { case movie, series }; var key: String, kind: Kind }
 @MainActor final class APIClient { static let shared = APIClient(); var files: [String: [EpisodeFile]] = [:]; func episodes(seriesPath: String) async throws -> [EpisodeFile] { files[seriesPath] ?? [] } }

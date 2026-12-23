@@ -97,7 +97,7 @@ enum DetailDownloadStarter {
     /// 外接剧集的一集。series：是哪一季的（路径）
     @MainActor
     static func start(_ f: EpisodeFile, of series: String, title: String, runtime: Int?) -> PrecacheAlert? {
-        alert(Precache.shared.download(path: f.path, name: f.name, title: title, size: f.size, runtime: runtime, series: series, episode: f.ep), episode: true)
+        alert(Precache.shared.download(path: f.path, name: f.name, title: title, size: f.size, runtime: runtime, series: series, episode: f), episode: true)
     }
 
     @MainActor

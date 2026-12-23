@@ -625,7 +625,7 @@ struct SeriesDetailView: View {
 
     /// 「第 1 集」（没有集号就用从文件名里读出来的名字：不给用户看原始文件名里的发布组、编码这些标记，2026-12-19 发行前文案整理）
     static func badge(_ f: EpisodeFile) -> String {
-        f.ep.map { L("第 \($0) 集") } ?? FileName.title(f.name)
+        f.text.map { L10n.t($0) } ?? FileName.title(f.name)
     }
 
     /// 集名（空的算没有）
@@ -665,14 +665,34 @@ struct SeriesDetailView: View {
             let f = files[i]
             // 排上了还没放过的、只看了几秒的：写「播放」
             if last.fraction < 0.9 {
-                pick = (f, playback.resumePosition(f.path) != nil ? L("继续播放第 \(f.ep ?? i + 1) 集") : L("播放第 \(f.ep ?? i + 1) 集"))
+                pick = (f, playback.resumePosition(f.path) != nil ? resumeLabel(f, i + 1) : playLabel(f, i + 1))
             }
-            else if i + 1 < files.count { let n = files[i + 1]; pick = (n, L("播放第 \(n.ep ?? i + 2) 集")) }
-            else { pick = (f, L("重看第 \(f.ep ?? i + 1) 集")) }
+            else if i + 1 < files.count { let n = files[i + 1]; pick = (n, playLabel(n, i + 2)) }
+            else { pick = (f, replayLabel(f, i + 1)) }
         } else {
-            pick = (first, L("播放第 \(first.ep ?? 1) 集"))
+            pick = (first, playLabel(first, 1))
         }
         return SeriesNextUp(path: pick.0.path, label: pick.1, resumable: playback.resumePosition(pick.0.path) != nil)
+    }
+
+    // 「播放第 5 集」「播放第 2–3 集」；没写集号的（按日期播的）只写「播放」。n：目录里没写第几集的，排在第几就是第几
+
+    private static func playLabel(_ f: EpisodeFile, _ n: Int) -> String {
+        if f.label != nil { return L("播放") }
+        let n = f.ep ?? n
+        return f.last.map { L("播放第 \(n)–\($0) 集") } ?? L("播放第 \(n) 集")
+    }
+
+    private static func resumeLabel(_ f: EpisodeFile, _ n: Int) -> String {
+        if f.label != nil { return L("继续播放") }
+        let n = f.ep ?? n
+        return f.last.map { L("继续播放第 \(n)–\($0) 集") } ?? L("继续播放第 \(n) 集")
+    }
+
+    private static func replayLabel(_ f: EpisodeFile, _ n: Int) -> String {
+        if f.label != nil { return L("重看", "short") }
+        let n = f.ep ?? n
+        return f.last.map { L("重看第 \(n)–\($0) 集") } ?? L("重看第 \(n) 集")
     }
 
     /// 这一帧用的下一集：那一小块写进来的结果对得上现在这一季的分集就用它；还没写进来（第一帧）、
@@ -850,7 +870,7 @@ struct SeriesDetailView: View {
         let meta = model.seriesMetas[current.path]
         let name = f.ep.flatMap { info[$0]?.name }
         // 副标题是数据（存进观看记录、发给一起看的人）：照旧写中文，显示的地方过 L10n.t
-        let sub = [f.ep.map { "第 \($0) 集" }, name].compactMap { $0 }.joined(separator: " · ")
+        let sub = [f.text, name].compactMap { $0 }.joined(separator: " · ")
         return PlayRequest(path: f.path, name: f.name, title: current.displayTitle(meta), subtitle: sub,
                            artwork: f.ep.flatMap { info[$0]?.still } ?? meta?.backdrop,
                            seriesPath: current.path, episode: f.ep)

@@ -190,7 +190,7 @@ struct CollectionEntryCard: View {
             }
             .accessibilityIdentifier("collection-series")
             .seriesMenu(s)
-            .task { await model.ensureSeriesMeta(s) }
+            .task { await model.ensureCardMeta(s) }
         }
     }
 }

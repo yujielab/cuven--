@@ -43,6 +43,10 @@ final class ExternalStore {
     @ObservationIgnored var guests: [String: ExternalTitle] = [:]
     @ObservationIgnored var looked: [ExternalWanted: Date] = [:]
     @ObservationIgnored var looking: [ExternalWanted: Task<Void, Never>] = [:]
+    /// 翻库、搜索时看到的那些，字标排队问（ExternalBrowse.dress）：还没问的；排着、问着、刚没问成的；几批在问
+    @ObservationIgnored var logoQueue: [(kind: ExternalBook.Kind, id: Int)] = []
+    @ObservationIgnored var logoAsked: [String: Date] = [:]
+    @ObservationIgnored var logoJobs = 0
     /// 每台媒体服务器最新加入的（主页那一排、服务器的页面）
     private(set) var newcomers: [String: [HomeEntry]] = [:]
     @ObservationIgnored private var links: [String: ExternalHTTP] = [:]
@@ -125,7 +129,7 @@ final class ExternalStore {
         asking?.cancel()
         jobs = [:]; logins = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
         servers = []; status = [:]; catalogs = [:]; synced = [:]; seasons = [:]; files = [:]
-        rooms = [:]; guests = [:]; looked = [:]; looking = [:]; newcomers = [:]
+        rooms = [:]; guests = [:]; looked = [:]; looking = [:]; newcomers = [:]; logoQueue = []; logoAsked = [:]
         book = ExternalBook()
         ready = false
         ExternalImageTrust.set([])
@@ -254,7 +258,9 @@ final class ExternalStore {
     private func secret(_ id: String) -> ExternalSecret { user.flatMap { ExternalVault.load($0, id) } ?? ExternalSecret() }
 
     private func client(_ s: ExternalServer) -> EmbyClient {
-        EmbyClient(kind: s.kind, base: s.base, transport: http(s), device: Self.device, userId: s.userId, token: secret(s.id).token)
+        var c = EmbyClient(kind: s.kind, base: s.base, transport: http(s), device: Self.device, userId: s.userId, token: secret(s.id).token)
+        c.policy = s.policy
+        return c
     }
 
     /// 媒体服务器：令牌被作废了（服务器那边登出、改过设置）拿存着的密码重新登录一次再来
@@ -280,13 +286,15 @@ final class ExternalStore {
             // 这会儿里改过、删掉了，或者换了人
             guard !Task.isCancelled, self.user == user, let i = servers.firstIndex(where: { $0.id == s.id }) else { throw ExternalError.cancelled }
             ExternalVault.save(ExternalSecret(password: password, token: r.token), user, s.id)
-            if servers[i].userId != r.userId {
+            if servers[i].userId != r.userId || servers[i].policy != r.policy {
                 servers[i].userId = r.userId
+                servers[i].policy = r.policy
                 save()
             }
             var fresh = c
             fresh.userId = r.userId
             fresh.token = r.token
+            fresh.policy = r.policy
             return fresh
         }
         logins[s.id] = job
@@ -493,16 +501,19 @@ final class ExternalStore {
             await settle()
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
-        let ids = wanted().ids.filter { book.wants($0.kind, $0.id, english: lang != nil, now: now) }
-        for chunk in Self.chunks(ids, 80) {
-            guard let got = try? await APIClient.shared.metaByID(chunk.map { (type: $0.kind.rawValue, id: $0.id) }, logo: false, lang: lang), got.byId else { break }
-            guard !Task.isCancelled, uid == user else { return }
-            for k in chunk {
-                guard let answer = got.items[ExternalBook.key(k.kind, k.id)] else { continue }
-                if let m = answer { book.put(m, k.kind, k.id); dirty = true } else { book.miss(k.kind, k.id, now: now) }
+        // 片名、海报先来（一次 80 部，快），字标跟着补（每部要多问几样，一次 40 部）
+        for logo in [false, true] {
+            let ids = wanted().ids.filter { logo ? book.wantsLogo($0.kind, $0.id, english: lang != nil, now: now) : book.wants($0.kind, $0.id, english: lang != nil, now: now) }
+            for chunk in Self.chunks(ids, logo ? 40 : 80) {
+                guard let got = try? await APIClient.shared.metaByID(chunk.map { (type: $0.kind.rawValue, id: $0.id) }, logo: logo, lang: lang), got.byId else { break }
+                guard !Task.isCancelled, uid == user else { return }
+                for k in chunk {
+                    guard let answer = got.items[ExternalBook.key(k.kind, k.id)] else { continue }
+                    if let m = answer { book.put(m, k.kind, k.id); dirty = true } else { book.miss(k.kind, k.id, now: now) }
+                }
+                await settle()
+                try? await Task.sleep(nanoseconds: 300_000_000)
             }
-            await settle()
-            try? await Task.sleep(nanoseconds: 300_000_000)
         }
         guard !Task.isCancelled, uid == user else { return }
         prune()
@@ -546,9 +557,10 @@ final class ExternalStore {
     }
 
     /// 点开过的那几季里有没有这一集：在哪一季、第几集
-    func opened(episode key: String, on id: String) -> (series: String, number: Int)? {
+    func opened(episode key: String, on id: String) -> (series: String, number: Int?)? {
         for (series, s) in seasons where ExternalPath.server(of: series) == id {
-            if let e = s.list.first(where: { $0.file.key == key }) { return (series, e.number) }
+            // 没写集号的，编的那个号不能拿去问别处
+            if let e = s.list.first(where: { $0.file.key == key }) { return (series, e.label == nil ? e.number : nil) }
         }
         return nil
     }
@@ -568,14 +580,18 @@ final class ExternalStore {
         guard let server = ExternalPath.server(of: seriesPath) else { return [] }
         // 一个文件里有两集的只列一次：列表按路径认
         var seen = Set<String>()
-        return list.map { EpisodeFile(ep: $0.number, path: ExternalPath.file(server, $0.file.key), name: $0.file.name, size: $0.file.size) }
+        return list.map { EpisodeFile(ep: $0.number, path: ExternalPath.file(server, $0.file.key), name: $0.file.name, size: $0.file.size, last: $0.last, label: $0.label) }
             .filter { seen.insert($0.path).inserted }
     }
 
     /// 服务器自己给的分集标题、简介、剧照。TMDB 上问得到的先用 TMDB 的（跟着界面语言），这里补它没有的
     func episodeInfo(_ seriesPath: String) async -> [Int: SeasonEpisode] {
         guard let list = try? await episodes(seriesPath) else { return [:] }
-        return Dictionary(list.map { ($0.number, SeasonEpisode(ep: $0.number, name: $0.name, overview: $0.overview, still: $0.still, runtime: $0.runtime)) }) { a, _ in a }
+        return Dictionary(list.map { e in
+            var one = SeasonEpisode(ep: e.number, name: e.name, overview: e.overview, still: e.still, runtime: e.runtime)
+            one.airDate = e.label
+            return (e.number, one)
+        }) { a, _ in a }
     }
 
     // MARK: 放哪个文件
@@ -699,7 +715,7 @@ extension Precache {
     /// 这一季里下载好了的
     func episodes(of series: String) -> [EpisodeFile] {
         items.values.filter { $0.series == series && $0.isWhole }.sorted { ($0.episode ?? 0) < ($1.episode ?? 0) }
-            .map { EpisodeFile(ep: $0.episode, path: $0.path, name: $0.name, size: $0.size) }
+            .map { EpisodeFile(ep: $0.episode, path: $0.path, name: $0.name, size: $0.size, last: $0.last, label: $0.label) }
     }
 }
 
@@ -713,15 +729,20 @@ extension AppModel {
         let n = mine ? s?.season ?? 1 : max(1, s?.season ?? 1)
         guard let id = tmdb ?? s?.tmdbId ?? seriesMetas[seriesPath]?.id, id > 0,
               let list = try? await APIClient.shared.season(tmdbId: id, season: n, lang: ContentLanguage.current) else { return out }
-        for var e in list {
-            guard let k = e.ep else { continue }
-            if let own = out[k] {
-                if (e.name ?? "").isEmpty { e.name = own.name }
-                if (e.overview ?? "").isEmpty { e.overview = own.overview }
-                if (e.still ?? "").isEmpty { e.still = own.still }
-                if (e.runtime ?? 0) == 0 { e.runtime = own.runtime }
+        // 没写集号、按日期播的那几集：拿日期去对是哪一集
+        let dated = Dictionary(out.values.compactMap { e in e.airDate.flatMap { d in e.ep.map { (d, $0) } } }) { a, _ in a }
+        for e in list {
+            for k in Set([e.ep, e.airDate.flatMap { dated[String($0.prefix(10))] }].compactMap { $0 }) {
+                var e = e
+                if let own = out[k] {
+                    if (e.name ?? "").isEmpty { e.name = own.name }
+                    if (e.overview ?? "").isEmpty { e.overview = own.overview }
+                    if (e.still ?? "").isEmpty { e.still = own.still }
+                    if (e.runtime ?? 0) == 0 { e.runtime = own.runtime }
+                }
+                e.ep = k
+                out[k] = e
             }
-            out[k] = e
         }
         return out
     }

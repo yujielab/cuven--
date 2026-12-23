@@ -196,9 +196,11 @@ extension EmbyClient {
 
     enum PlaybackEvent: Sendable { case started, progress, stopped }
 
-    /// 在放、放到哪儿、停了：别的客户端能接着看。放转码的那一份时，传进来的 stream 里 url 是 nil。报不上去就算了，从不抛错
-    func report(_ event: PlaybackEvent, stream: ExternalStream, position: Double, paused: Bool) async {
-        guard let item = stream.item, (try? account()) != nil else { return }
+    /// 在放、放到哪儿、停了：别的客户端能接着看。放转码的那一份时，传进来的 stream 里 url 是 nil。
+    /// length：播放器量出来的片长。报上去了是 nil，没报上去的是原因
+    @discardableResult
+    func report(_ event: PlaybackEvent, stream: ExternalStream, position: Double, paused: Bool, length: Double? = nil) async -> ExternalError? {
+        guard let item = stream.item, (try? account()) != nil else { return .signIn }
         let used = Self.session(stream.transcode), session = stream.url == nil ? used ?? stream.playSession : stream.playSession
         let at = position.isFinite ? min(max(position, 0), 10_000_000) : 0
         var body: [String: Any] = ["ItemId": item, "IsPaused": paused, "CanSeek": true, "PositionTicks": Int64(at * 10_000_000)]
@@ -220,9 +222,11 @@ extension EmbyClient {
         }
         // 关播放器时，调用方的任务常常已经取消了：这几条照样要发出去
         let last = body, to = path
-        await Task {
-            _ = try? await self.call("POST", to, body: last, timeout: 15)
+        return await Task { () -> ExternalError? in
+            var wrong: ExternalError?
+            do { try await self.call("POST", to, body: last, timeout: 15) } catch { wrong = error as? ExternalError ?? .unreachable }
             if event == .stopped, let used { _ = try? await self.call("DELETE", "/Videos/ActiveEncodings", [("deviceId", self.device.id), ("playSessionId", used)], timeout: 15) }
+            return wrong
         }.value
     }
 

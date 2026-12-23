@@ -158,18 +158,17 @@ private struct ServerShelf: View {
         case .movie(let v):
             let art = model.posterArt(v, width: w)
             ZoomLink(route: .movie(v), slot: slot) {
-                DSPosterLockup(art: art.url, title: model.title(v), subtitle: model.year(v).map { String($0) }, metrics: metrics, width: w, logo: art.logo)
+                DSPosterLockup(art: art.url, title: model.title(v), subtitle: model.year(v).map { String($0) }, metrics: metrics, width: w, logo: art.logo, bare: art.bare)
             }
             .accessibilityIdentifier("server-movie")
             .movieMenu(v)
         case .series(let s):
             let art = model.seriesPosterArt(s, width: w)
             ZoomLink(route: .series(s), slot: slot) {
-                DSPosterLockup(art: art.url, title: s.displayTitle(model.seriesMetas[s.path]), subtitle: s.seasonText, metrics: metrics, width: w, logo: art.logo)
+                DSPosterLockup(art: art.url, title: s.displayTitle(model.seriesMetas[s.path]), subtitle: s.seasonText, metrics: metrics, width: w, logo: art.logo, bare: art.bare)
             }
             .accessibilityIdentifier("server-series")
             .seriesMenu(s)
-            .task { await model.ensureSeriesMeta(s) }
         }
     }
 }

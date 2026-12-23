@@ -643,9 +643,9 @@ final class AppModel {
         guard let ep = req.episode, series.contains(where: { $0.path == season }),
               let files = try? await APIClient.shared.episodes(seriesPath: season) else { return nil }
         let list = files.sorted { ($0.ep ?? 0) < ($1.ep ?? 0) }
-        guard let i = list.firstIndex(where: { $0.ep == ep && $0.path != req.path }) else { return nil }
+        guard let i = list.firstIndex(where: { $0.ep == ep && $0.label == nil && $0.path != req.path }) else { return nil }
         func at(_ f: EpisodeFile) -> PlayRequest {
-            PlayRequest(path: f.path, name: f.name, title: req.title, subtitle: f.ep.map { "第 \($0) 集" }, artwork: req.artwork,
+            PlayRequest(path: f.path, name: f.name, title: req.title, subtitle: f.text, artwork: req.artwork,
                         seriesPath: season, episode: f.ep)
         }
         r = at(list[i])
@@ -759,9 +759,10 @@ final class AppModel {
         if films != guestMetas { guestMetas = films }
         guard !s.seriesMetas.isEmpty else { return }
         for (p, m) in s.seriesMetas { guestSeriesMetas[p] = m }
-        var all = seriesMetas
-        for (p, m) in s.seriesMetas where all[p] == nil { all[p] = m }
-        if all.count != seriesMetas.count { seriesMetas = all }
+        var all = seriesMetas, changed = false
+        // 片库里的、点开过问全了的不换；别的换成新的（字标后到）
+        for (p, m) in s.seriesMetas where shelf.seriesMetas[p] == nil && seriesPair.zh[p] == nil && seriesPair.en[p] == nil && all[p] != m { all[p] = m; changed = true }
+        if changed { seriesMetas = all }
     }
 
     // MARK: 同一部片、同一部剧在几处都有
@@ -1372,6 +1373,9 @@ final class AppModel {
         return HeroPick(video: v, hero: h, wide: AppleImage.sized(w, width: 1920) ?? w,
                         tall: tall.map { AppleImage.sized($0, width: 1290) ?? $0 }, logo: l)
     }
+
+    /// 剧集的卡片滑到了：片库自己的问一次字标。外接的由 ExternalStore 一批批问，不一部部问
+    func ensureCardMeta(_ s: Series) async { if !s.isExternal { await ensureSeriesMeta(s) } }
 
     /// 剧集的 TMDB（按剧集表认好的编号取，带字标 / 纯净海报 / 剧照）
     func ensureSeriesMeta(_ s: Series, force: Bool = false) async {
@@ -2035,17 +2039,24 @@ final class AppModel {
     /// 海报卡（2:3）：纯净画面 + 字标优先（卡下不写片名，画面自己说明是哪一部：T20）——
     /// Apple 无字的竖版主视觉 + 字标 → TMDB 纯净海报 + 字标 → Apple 印着片名的海报 → TMDB 海报（印着片名）。
     /// 字标先用 Apple 的、没有再用 TMDB 的；两样都没有就用印着片名的那张，免得卡上一个字都没有、认不出是哪一部。
+    /// bare：没有字标，画面上也没有片名（或者根本没有画面）：卡上写出片名。
     /// width 是卡宽（点）：Apple 的图按 点 × 3 要像素（F62），TMDB 的取 w342 / w500
-    func posterArt(_ v: Video, width: CGFloat = 0) -> (url: URL?, logo: URL?) {
+    func posterArt(_ v: Video, width: CGFloat = 0) -> (url: URL?, logo: URL?, bare: Bool) {
         let m = meta(v)
         let a = appleArt(v)
         let px = width > 0 ? Int(min(1200, max(342, width * 3)).rounded()) : 0
         let size = width * 3 > 342 ? "w500" : "w342"
         let logo = (Self.nonEmpty(a?.logo) ?? Self.nonEmpty(m?.logo)).flatMap { TMDBImage.url($0, "w500") }
-        if let t = Self.nonEmpty(a?.tall), let logo { return (URL(string: AppleImage.sized(t, width: px) ?? t), logo) }
-        if let c = Self.nonEmpty(m?.posterClean), let logo { return (TMDBImage.url(c, size), logo) }
-        if let p = Self.nonEmpty(a?.poster) { return (URL(string: AppleImage.sized(p, width: px) ?? p), nil) }
-        return (TMDBImage.url(m?.poster ?? m?.posterClean, size), nil)
+        if let t = Self.nonEmpty(a?.tall), let logo { return (URL(string: AppleImage.sized(t, width: px) ?? t), logo, false) }
+        if let c = Self.nonEmpty(m?.posterClean), let logo { return (TMDBImage.url(c, size), logo, false) }
+        if let p = Self.nonEmpty(a?.poster) { return (URL(string: AppleImage.sized(p, width: px) ?? p), nil, false) }
+        return (TMDBImage.url(m?.poster ?? m?.posterClean, size), nil, Self.isBare(m))
+    }
+
+    /// 没有海报，或者主海报就是没有字的那张（TMDB 上没有当地语言的海报时，给的常常是它）
+    private static func isBare(_ m: Meta?) -> Bool {
+        guard let p = nonEmpty(m?.poster) else { return true }
+        return nonEmpty(m?.posterClean).map { ($0 as NSString).lastPathComponent == (p as NSString).lastPathComponent } ?? false
     }
 
     /// 精选卡的画面：无字的竖版画面 + 字标，两样都有才算（和头图同一个门槛：没有字标、只有印着片名的海报的不上）。
@@ -2282,29 +2293,30 @@ final class AppModel {
     }
 
     /// 剧集的海报卡：TMDB 纯净海报 + 字标 → 印着剧名的海报
-    func seriesPosterArt(_ s: Series, width: CGFloat = 0) -> (url: URL?, logo: URL?) {
+    func seriesPosterArt(_ s: Series, width: CGFloat = 0) -> (url: URL?, logo: URL?, bare: Bool) {
         let m = seriesMetas[s.path]
         let size = width * 3 > 342 ? "w500" : "w342"
-        if let c = Self.nonEmpty(m?.posterClean), let l = Self.nonEmpty(m?.logo) { return (TMDBImage.url(c, size), TMDBImage.url(l, "w500")) }
-        return (TMDBImage.url(m?.poster ?? m?.posterClean, size), nil)
+        if let c = Self.nonEmpty(m?.posterClean), let l = Self.nonEmpty(m?.logo) { return (TMDBImage.url(c, size), TMDBImage.url(l, "w500"), false) }
+        return (TMDBImage.url(m?.poster ?? m?.posterClean, size), nil, Self.isBare(m))
     }
 
-    /// 16:9 卡：Apple 无字背景 + 字标 → TMDB 剧照 + 字标 → Apple 带片名排版的 16:9 → TMDB 剧照
-    func wideLockupArt(_ v: Video) -> (url: URL?, logo: URL?) {
+    /// 16:9 卡：Apple 无字背景 + 字标 → TMDB 剧照 + 字标 → Apple 带片名排版的 16:9 → TMDB 剧照（bare：同 posterArt）
+    func wideLockupArt(_ v: Video) -> (url: URL?, logo: URL?, bare: Bool) {
         let m = meta(v)
         let a = appleArt(v)
         let logo = (Self.nonEmpty(a?.logo) ?? Self.nonEmpty(m?.logo)).flatMap { TMDBImage.url($0, "w500") }
-        if let b = Self.nonEmpty(a?.background), let logo { return (URL(string: b), logo) }
-        if let b = Self.nonEmpty(m?.backdrop), let logo { return (TMDBImage.url(b, "w780"), logo) }
-        if let w = Self.nonEmpty(a?.wide) { return (URL(string: w), nil) }
-        return (TMDBImage.url(m?.backdrop ?? m?.posterClean ?? m?.poster, "w780"), nil)
+        if let b = Self.nonEmpty(a?.background), let logo { return (URL(string: b), logo, false) }
+        if let b = Self.nonEmpty(m?.backdrop), let logo { return (TMDBImage.url(b, "w780"), logo, false) }
+        if let w = Self.nonEmpty(a?.wide) { return (URL(string: w), nil, false) }
+        return (TMDBImage.url(m?.backdrop ?? m?.posterClean ?? m?.poster, "w780"), nil, Self.nonEmpty(m?.backdrop ?? m?.posterClean) != nil || Self.isBare(m))
     }
 
     /// 剧集的 16:9 卡：TMDB 剧照 + 字标
-    func seriesWideArt(_ s: Series) -> (url: URL?, logo: URL?) {
+    func seriesWideArt(_ s: Series) -> (url: URL?, logo: URL?, bare: Bool) {
         let m = seriesMetas[s.path]
         let logo = Self.nonEmpty(m?.logo).flatMap { TMDBImage.url($0, "w500") }
-        return (TMDBImage.url(m?.backdrop ?? m?.posterClean ?? m?.poster, "w780"), logo)
+        return (TMDBImage.url(m?.backdrop ?? m?.posterClean ?? m?.poster, "w780"), logo,
+                logo == nil && (Self.nonEmpty(m?.backdrop ?? m?.posterClean) != nil || Self.isBare(m)))
     }
 
     /// 小海报（列表行、合集卡和年份卡的底条、编辑推荐的面板）：Apple 海报 → TMDB 海报 → TMDB 纯净海报 → Apple 竖版主视觉。

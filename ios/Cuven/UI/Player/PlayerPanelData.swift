@@ -17,7 +17,9 @@ enum PlayerPanelData {
             let meta = model.seriesMetas[sp]
             info.heading = req.subtitle.flatMap { $0.isEmpty ? nil : L10n.t($0) } ?? req.episode.map { L("第 \($0) 集") } ?? req.title
             info.overview = meta?.overview
-            info.facts = [meta?.genres?.first, s?.seasonText, req.episode.map { L("第 \($0) 集") }].compactMap { $0 }
+            // 副标题的头一截就是「第 5 集」；没写集号的是日期、名字
+            let part = req.episode.map { n in L10n.t(req.subtitle.flatMap { $0.components(separatedBy: " · ").first { !$0.isEmpty } } ?? "第 \(n) 集") }
+            info.facts = [meta?.genres?.first, s?.seasonText, part].compactMap { $0 }
             info.cast = cast(meta)
             info.canGoToShow = s != nil
         } else {
@@ -72,10 +74,10 @@ enum PlayerPanelData {
 
     /// 继续观看的画面：电影按片库里的那一部取（Apple TV 无字背景 + 字标优先：AppModel.wideLockupArt）；
     /// 剧集用这部剧的剧照 + 字标（集的剧照上认不出是哪一部）；都找不到就用存进度时记下的那张
-    static func continueArt(_ e: WatchEntry, model: AppModel) -> (url: URL?, logo: URL?) {
+    static func continueArt(_ e: WatchEntry, model: AppModel) -> (url: URL?, logo: URL?, bare: Bool) {
         if let sp = e.seriesPath, let s = model.season(path: sp) { return model.seriesWideArt(s) }
         if e.seriesPath == nil, let v = model.video(path: e.path) { return model.wideLockupArt(v) }
-        return (TMDBImage.url(e.artwork, "w780"), nil)
+        return (TMDBImage.url(e.artwork, "w780"), nil, false)
     }
 
     /// 「第 3 集 · 剩余 22 分钟」/「剩余 1 小时 20 分钟」（和分集卡上同一个说法）；下一集刚排上、还没放过的只写「第 4 集」

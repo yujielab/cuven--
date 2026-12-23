@@ -30,8 +30,29 @@ struct ExternalRoot: Codable, Hashable, Identifiable, Sendable {
     /// Emby / Jellyfin：媒体库编号；WebDAV：文件夹在服务器上的路径（没编码过的，以 / 开头，结尾没有 /）
     var id: String
     var name: String
-    /// Emby / Jellyfin 的 CollectionType：movies / tvshows / mixed…；WebDAV 没有
+    /// Emby / Jellyfin 的 CollectionType：movies / tvshows / mixed / homevideos / musicvideos / boxsets；一个合集是 set；WebDAV 没有
     var type: String?
+
+    /// 里面有没有电影、剧：找片子、最新加入只看这两种库
+    func holds(movies: Bool) -> Bool {
+        switch type {
+        case "movies": return movies
+        case "tvshows": return !movies
+        case "homevideos", "musicvideos", "boxsets", "set": return false
+        default: return true
+        }
+    }
+
+    /// 自己拍的、音乐视频：没有海报，用 16:9 的画面
+    var isClips: Bool { type == "homevideos" || type == "musicvideos" }
+}
+
+/// 管理员给这个账户的权限（服务器上的 Policy）。没说的当许可
+struct ExternalPolicy: Codable, Hashable, Sendable {
+    /// 能不能放、能不能下载、能不能请服务器转码
+    var plays: Bool?
+    var downloads: Bool?
+    var converts: Bool?
 }
 
 struct ExternalServer: Codable, Hashable, Identifiable, Sendable {
@@ -52,6 +73,8 @@ struct ExternalServer: Codable, Hashable, Identifiable, Sendable {
     /// 用户点过「信任」的自签证书（SHA-256 指纹，小写十六进制）
     var trusted: String?
     var added: Date
+    /// Emby / Jellyfin：这个账户能做什么
+    var policy: ExternalPolicy?
 
     init(id: String, kind: ExternalKind, name: String, base: String, username: String, userId: String? = nil, serverId: String? = nil,
          version: String? = nil, roots: [ExternalRoot] = [], trusted: String? = nil, added: Date = Date()) {
@@ -69,6 +92,8 @@ struct ExternalSecret: Codable, Equatable, Sendable {
     var password: String?
     /// Emby / Jellyfin 登录换来的令牌
     var token: String?
+    /// 存着的密码服务器不认了（在别处改过）：不再拿它去登录，等人重新输。反复试，Emby 会把账户锁住
+    var stale: Bool?
 }
 
 /// 外接影片的路径：「ext:<服务器编号>/<影片在服务器里的编号>」。不以 / 开头，片库自己的路径都以 / 开头，一眼分得开；
@@ -163,12 +188,37 @@ struct ExternalImages: Codable, Hashable, Sendable {
     var poster: String?
     var backdrop: String?
     var logo: String?
+    /// 几张剧照（取全的那份才有）
+    var stills: [String]?
 }
 
 struct ExternalPerson: Codable, Hashable, Sendable {
     var name: String
     var role: String?
     var image: String?
+    /// 在那台服务器上的编号
+    var id: String?
+}
+
+/// 服务器上记着的：看过没有、看到哪儿、收藏没有（Emby / Jellyfin 的 UserData）
+struct ExternalState: Codable, Hashable, Sendable {
+    var played: Bool?
+    /// 看到第几秒
+    var position: Double?
+    /// 上次开始放是什么时候（ISO 8601）
+    var at: String?
+    var favorite: Bool?
+    /// 剧、季：还有几集没看
+    var unplayed: Int?
+
+    /// 同一集、同一季在服务器上有几条的：后放的那条算数，都没放过的有一条看过就算看过
+    static func newest(_ list: [ExternalState?]) -> ExternalState? {
+        let l = list.compactMap { $0 }
+        guard var s = l.max(by: { ($0.at ?? "", $0.position ?? 0) < ($1.at ?? "", $1.position ?? 0) }) else { return nil }
+        if s.at == nil, l.contains(where: { $0.played == true }) { s.played = true }
+        if l.contains(where: { $0.favorite == true }) { s.favorite = true }
+        return s
+    }
 }
 
 struct ExternalMovie: Codable, Hashable, Sendable {
@@ -193,15 +243,29 @@ struct ExternalMovie: Codable, Hashable, Sendable {
     var brief: Bool?
     /// 媒体服务器上的：上次点开是什么时候（ExternalKept）
     var opened: Double?
+    /// 自己拍的、音乐视频：不是电影，不进影片库，也不拿名字去认是哪一部
+    var clip: Bool?
+    /// 分成几个文件的（cd1、cd2）一共几段；没分的没有
+    var parts: Int?
+    /// 服务器上有几条预告片、花絮
+    var trailers: Int?
+    var extras: Int?
+    var state: ExternalState?
 }
 
 struct ExternalEpisode: Codable, Hashable, Sendable {
+    /// 第几集。没写集号的（有 label）排在有集号的后面，只表示先后
     var number: Int
     var name: String?
     var overview: String?
     var still: String?
     var runtime: Int?
     var file: ExternalFile
+    /// 一个文件里有几集的：到第几集为止
+    var last: Int?
+    /// 没写集号的叫什么：播出日期（「2024-05-06」），或者它自己的名字
+    var label: String?
+    var state: ExternalState?
 }
 
 struct ExternalSeason: Codable, Hashable, Sendable {
@@ -216,6 +280,7 @@ struct ExternalSeason: Codable, Hashable, Sendable {
     var count: Int
     var episodes: [ExternalEpisode]
     var poster: String?
+    var state: ExternalState?
 }
 
 struct ExternalShow: Codable, Hashable, Sendable {
@@ -235,6 +300,9 @@ struct ExternalShow: Codable, Hashable, Sendable {
     var seasons: [ExternalSeason]
     var brief: Bool?
     var opened: Double?
+    var trailers: Int?
+    var extras: Int?
+    var state: ExternalState?
 }
 
 /// 电影或者剧（翻一个库、搜索时两样混着来）
@@ -332,6 +400,18 @@ enum ExternalError: Error, Equatable, Sendable {
     case badResponse
     /// 这种格式放不了（编码名）
     case unsupported(String)
+    /// 服务器不让这个账户登录：停用了、锁住了、不许这台设备
+    case denied
+    /// 还没登录就被挡在外面：防火墙、只许指定的 App；challenged 是要人机验证
+    case blocked
+    case challenged
+    /// 不让这个账户放、不让下载
+    case refused
+    case noDownload
+    /// 现在不让放：同时放的设备到上限了，不在允许的时间里
+    case limited
+    /// 服务器说没有一份能放的
+    case noStream
     case cancelled
 
     /// 写进诊断记录的：只有是哪一种，没有地址、没有服务器的原话
@@ -348,6 +428,13 @@ enum ExternalError: Error, Equatable, Sendable {
         case .server(let c): return "http \(c)"
         case .badResponse: return "bad response"
         case .unsupported(let c): return "unsupported \(c)"
+        case .denied: return "sign-in denied"
+        case .blocked: return "blocked"
+        case .challenged: return "challenge"
+        case .refused: return "playback refused"
+        case .noDownload: return "download refused"
+        case .limited: return "stream limit"
+        case .noStream: return "no stream"
         case .cancelled: return "cancelled"
         }
     }

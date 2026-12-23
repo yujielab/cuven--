@@ -15,6 +15,8 @@ struct EmbyClient: Sendable {
     var device: ExternalDevice
     var userId: String?
     var token: String?
+    /// 这个账户能做什么（ExternalStore 建的时候带上）：不许转码的不去问转码
+    var policy: ExternalPolicy?
     /// 一页页取清单时服务器忙、断了一下：隔这么多秒再试，往后翻倍
     var patience: Double = 1
 
@@ -95,12 +97,12 @@ struct EmbyClient: Sendable {
     // MARK: 登录
 
     /// 用户名密码换令牌。Jellyfin 上同一台设备、同一个用户再登录一次，前一个令牌当场作废：换来的要马上存、各处都换成新的
-    func signIn(username: String, password: String) async throws -> (userId: String, token: String) {
+    func signIn(username: String, password: String) async throws -> (userId: String, token: String, policy: ExternalPolicy?) {
         var c = self
         c.token = nil
         let r: EmbySignIn = try Self.decode(try await c.call("POST", "/Users/AuthenticateByName", body: ["Username": username, "Pw": password]))
         guard let user = r.user, let token = r.token, !user.isEmpty, !token.isEmpty else { throw ExternalError.badResponse }
-        return (user, token)
+        return (user, token, r.policy)
     }
 
     func account() throws -> String {

@@ -987,7 +987,7 @@ enum RequestPlayback {
         let files = list.sorted { ($0.ep ?? Int.max, $0.name) < ($1.ep ?? Int.max, $1.name) }
         let sm = model.seriesMetas[s.path]
         func req(_ f: EpisodeFile) -> PlayRequest {
-            PlayRequest(path: f.path, name: f.name, title: sm.map { s.displayTitle($0) } ?? title, subtitle: f.ep.map { "第 \($0) 集" },
+            PlayRequest(path: f.path, name: f.name, title: sm.map { s.displayTitle($0) } ?? title, subtitle: f.text,
                         artwork: sm?.backdrop ?? artwork, seriesPath: s.path, episode: f.ep)
         }
         var first = req(files[0])
