@@ -37,6 +37,26 @@ struct ExternalCopy: Codable, Equatable, Sendable {
         }
     }
 
+    /// Cuven 在线找来的中文字幕，下完了也存一份（没有网也有）：内容在 file 里，旁边记着语言、名字
+    struct Found: Codable, Equatable, Sendable {
+        static let file = "subs/online.vtt", note = "subs/online.json"
+        var lang: String
+        var label: String
+
+        static func load(in dir: URL) -> Found? {
+            guard FileManager.default.fileExists(atPath: dir.appendingPathComponent(file).path),
+                  let d = try? Data(contentsOf: dir.appendingPathComponent(note)) else { return nil }
+            return try? JSONDecoder().decode(Found.self, from: d)
+        }
+
+        func save(_ text: Data, in dir: URL) {
+            let at = dir.appendingPathComponent(Self.file)
+            try? FileManager.default.createDirectory(at: at.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard (try? text.write(to: at, options: .atomic)) != nil, let d = try? JSONEncoder().encode(self) else { return }
+            try? d.write(to: dir.appendingPathComponent(Self.note), options: .atomic)
+        }
+    }
+
     static let list = "film.json"
 
     /// 几截放在这个名字的目录里：服务器上换了一份，它就变，两份的内容混不到一起
@@ -141,6 +161,9 @@ struct ExternalCopy: Codable, Equatable, Sendable {
             let u = dir.appendingPathComponent(t.file)
             guard FileManager.default.fileExists(atPath: u.path) else { return nil }
             return ExternalStreamSubtitle(url: u, ext: t.ext, lang: t.lang, name: t.name, forced: t.forced, isDefault: t.isDefault)
+        }
+        if let f = Found.load(in: dir) {
+            s.subtitles.append(ExternalStreamSubtitle(url: dir.appendingPathComponent(Found.file), ext: "vtt", lang: f.lang, name: f.label, isOnline: true))
         }
         (s.item, s.source, s.duration) = (item, source, duration)
         return s

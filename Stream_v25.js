@@ -2375,7 +2375,7 @@ async function osLangRun(env, ctx, key, code, job) {
   const base = { v: OS_CAT_V, at: Date.now(), code };
   let rec, sum;
   try {
-    const cat = await osCatLoad(env, key);
+    const cat = await osCatLoad(env, key).catch(() => null) || (job.ask ? await osExtTitle(env, job.ask) : null);
     const ent = cat && (cat.langs || []).find(x => x.code === code);
     if (!ent || !ent.best || !ent.best.length) {
       rec = { ...base, status: 'none', retryAt: Date.now() + 6 * 3600e3 };
@@ -2527,6 +2527,9 @@ async function osFind(env, auth, g, hash, tm, langs, opts) {
   return { items: more.items, searches: [...got.searches, ...more.searches] };
 }
 
+/** 按编号查过的那份目录（打开详情页时查的：App 那时还没打开文件，没有哈希，也不报片长） */
+const osExtTitle = async (env, a) => (a.id || a.imdb ? osCatLoad(env, (await osExtJob({ ...a, hash: null, dur: 0 })).key).catch(() => null) : null);
+
 /** 中文那条会是哪一条（没有中文、又肯要英文的，是英文）：目录查好了、还没下载时先列着 */
 function osExtMain(cat, allowEn) {
   if (!cat || cat.status !== 'ok' || osQuotaOut()) return null;
@@ -2549,13 +2552,16 @@ async function handleSubsExt(url, env, ctx) {
   const job = await osExtJob(ask, warm ? 'ext-warm' : 'ext'), key = job.key;
   let [rec, cat] = await Promise.all([osLoad(env, key).catch(() => null), osCatLoad(env, key).catch(() => null)]);
   if (!osCatFresh(cat)) osCatKick(env, ctx, key, job);
+  // 这个文件的还没查过：先照着按编号查的那份列（同一部片，只是没按哈希排过先后），不用等
+  if (!cat && !warm) cat = await osExtTitle(env, ask);
   const usable = () => (cat && cat.status === 'ok' ? osExtMain(cat, ask.allowEn) : null);
   if (!warm) {
     if (rec && rec.status === 'ok' && rec.lang === 'en' && Date.now() - (rec.zhAt || rec.at || 0) > OS_ZH_RECHECK) osKickZh(env, ctx, key, rec, { ...job, allowEn: false, why: 'zh-recheck' });
     if (!osFresh(rec, ask.allowEn)) {
       osKick(env, ctx, key, job);
       const until = Date.now() + OS_EXT_WAIT_MS;
-      while (!osFresh(rec, ask.allowEn) && !usable() && (OS_BUSY.has(key) || OS_CAT_BUSY.has(key)) && Date.now() < until) {
+      // 中文那条先查完、说没有的：目录还在查就接着等，别的语言列得出来
+      while (!(rec && rec.status === 'ok') && !usable() && (OS_CAT_BUSY.has(key) || (OS_BUSY.has(key) && !osFresh(rec, ask.allowEn))) && Date.now() < until) {
         await new Promise(r => setTimeout(r, 80));
         rec = OS_MEM.get(key) || rec;
         cat = OS_CAT_MEM.get(key) || cat;

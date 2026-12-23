@@ -276,9 +276,27 @@ final class APIClient: @unchecked Sendable {
     /// 每部片都会有一条在线字幕备选；片子自带中文字幕时仍默认用自带的。播放时 HLS 主列表里就有它，不必等。
     /// 已经找好的（回包里有在线那一条）记在本机，之后再打开不再问（用户要求「自动缓存已经获取的字幕避免触发拉取」：SubsReady）
     func warmSubs(path: String) async {
-        if ExternalPath.isExternal(path) || SubsReady.has(path) { return }
+        if SubsReady.has(path) { return }
+        // 用户自己服务器上的：路径不发，按编号去找
+        if ExternalPath.isExternal(path) {
+            if await ExternalStore.shared.online(path)?.warm() == true { SubsReady.mark(path) }
+            return
+        }
         let r: SubsWarm? = try? await get("/api/subs", [("path", path), ("warm", "1")], timeout: 15, fresh: true)
         if r?.subs?.contains(where: { $0.online == true }) == true { SubsReady.mark(path) }
+    }
+
+    /// 外接影片的在线字幕（ExternalOnline 问的 /api/subs/ext、/api/subs/ext/vtt）：不是 200 的也原样交回去。没连上是 nil
+    func onlineSubs(_ path: String, _ query: [(String, String)], _ body: Data?, _ seconds: Double) async -> (code: Int, data: Data)? {
+        var req = URLRequest(url: url(path, query), timeoutInterval: seconds)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        if let body {
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+        }
+        guard let (data, resp) = try? await load(req), let http = resp as? HTTPURLResponse else { return nil }
+        return (http.statusCode, data)
     }
 
     // MARK: 片子自带的图形字幕转文字（Stream v25.15 的 /hls/<签名>/pgs.json，见 PGSText）

@@ -264,11 +264,11 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         let job = load(j), box = CueBox()
         let watch = Task { box.set(await job.value) }
         defer { watch.cancel() }
-        let until = Date().addingTimeInterval(10)
+        let until = Date().addingTimeInterval(subtitles[j].fetch == nil ? 10 : 5)
         while Date() < until, !Task.isCancelled {
             if let list = box.list, let c = sync({ clock }) {
-                // 没取到的下次再试
-                if list.isEmpty { sync { cues[j] = nil } }
+                // 没取到的下次再试（在线找来的它自己试过几遍了）
+                if list.isEmpty, subtitles[j].fetch == nil { sync { cues[j] = nil } }
                 return (list, c.at)
             }
             try? await Task.sleep(nanoseconds: 100_000_000)

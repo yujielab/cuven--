@@ -90,7 +90,8 @@ actor Driver {
             return ["episodes": json(try await client(d).episodes(show: show, season: season))]
         case "open":
             guard let d = draft else { throw Bad(what: "sign in first") }
-            return try await play(try await original(c, d), files: !d.server.kind.isMediaServer, http: d.http, convert: c["convert"] as? Bool ?? false, transcoding: c["transcoding"] as? Bool ?? false)
+            return try await play(try await original(c, d), files: !d.server.kind.isMediaServer, http: d.http, convert: c["convert"] as? Bool ?? false, transcoding: c["transcoding"] as? Bool ?? false,
+                                  online: online(c, duration: nil))
         case "raw":
             // 直接给一个地址：不经过哪台服务器的清单
             let u = s("url")
@@ -103,7 +104,7 @@ actor Driver {
             for x in c["subtitles"] as? [[String: String]] ?? [] {
                 stream.subtitles.append(ExternalStreamSubtitle(url: URL(string: x["url"]!)!, ext: x["ext"]!, lang: x["lang"], name: x["name"]))
             }
-            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false)
+            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration))
         case "keep":
             guard let d = draft else { throw Bad(what: "sign in first") }
             var stream = try await original(c, d)
@@ -118,7 +119,13 @@ actor Driver {
             let dir = URL(fileURLWithPath: s("dir"))
             guard let film = ExternalCopy.load(in: dir), film.isWhole(in: dir) else { throw Bad(what: "not whole") }
             let stream = film.stream(in: dir)
-            return try await play(stream, files: stream.item == nil, http: ExternalHTTP(base: "", login: nil, trusted: nil), convert: false, transcoding: false)
+            return try await play(stream, files: stream.item == nil, http: ExternalHTTP(base: "", login: nil, trusted: nil), convert: false, transcoding: false, online: online(c, duration: nil))
+        case "found":
+            // 下载完了，找来的中文字幕也存一份
+            ExternalCopy.Found(lang: s("lang"), label: s("label")).save(Data(s("text").utf8), in: URL(fileURLWithPath: s("dir")))
+            return [:]
+        case "warm":
+            return ["ready": await online(c, duration: nil)?.warm() ?? false]
         case "report":
             guard let d = draft, let o = open[s("token")], let stream = o.stream else { throw Bad(what: "open first") }
             let e: EmbyClient.PlaybackEvent = s("event") == "started" ? .started : s("event") == "progress" ? .progress : .stopped
@@ -134,6 +141,8 @@ actor Driver {
         #if canImport(AVFoundation)
         case "screen":
             return await Screening.run(c)
+        case "eyes":
+            return Eyes.check()
         #endif
         case "signout":
             if let d = draft { if d.server.kind.isMediaServer { await client(d).signOut() }; d.close() }
@@ -142,6 +151,22 @@ actor Driver {
         default:
             throw Bad(what: "unknown op")
         }
+    }
+
+    /// 在线字幕去哪儿问：测试里装的片库服务
+    private func online(_ c: [String: Any], duration: Double?) -> ExternalOnline? {
+        guard let o = c["online"] as? [String: Any], let base = o["url"] as? String else { return nil }
+        let w = ExternalOnline.Work(isMovie: o["season"] == nil, tmdb: o["tmdb"] as? Int, imdb: o["imdb"] as? String, season: o["season"] as? Int, episode: o["episode"] as? Int)
+        let out = ExternalOnline(w, name: o["name"] as? String ?? "", duration: duration ?? o["duration"] as? Double) { path, query, body, seconds in
+            var u = URLComponents(string: base + path)!
+            u.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+            var r = URLRequest(url: u.url!, timeoutInterval: seconds)
+            if let body { (r.httpMethod, r.httpBody) = ("POST", body) }
+            guard let (d, h) = try? await URLSession.shared.data(for: r) else { return nil }
+            return ((h as! HTTPURLResponse).statusCode, d)
+        }
+        out.pauses = [0.2, 0.3, 0.5]
+        return out
     }
 
     private func original(_ c: [String: Any], _ d: ExternalConnect.Draft) async throws -> ExternalStream {
@@ -206,7 +231,7 @@ actor Driver {
         return out
     }
 
-    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool) async throws -> [String: Any] {
+    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool, online: ExternalOnline? = nil) async throws -> [String: Any] {
         count += 1
         let token = "t\(count)"
         var out: [String: Any] = ["token": token, "container": stream.container]
@@ -215,8 +240,9 @@ actor Driver {
         if let d = stream.duration { out["duration"] = d }
         if convert || stream.url == nil {
             guard let master = stream.transcode else { throw ExternalError.unsupported(stream.container) }
+            let beside = await ExternalSubtitles.prepare(stream, files: files, inside: true, http: http)
             let relay = ExternalRelay(http: http, master: master, headers: stream.access, token: token, single: true,
-                                      subtitles: await ExternalSubtitles.prepare(stream, files: files, inside: true, http: http), duration: stream.duration)
+                                      subtitles: ExternalSubtitles.add(await online?.lines(nil) ?? [], from: online, to: beside, inside: []), duration: stream.duration)
             relay.patience = 1
             server.mount(relay, token: token)
             open[token] = (relay, stream)
@@ -224,7 +250,7 @@ actor Driver {
             out["how"] = "server"
             return out
         }
-        let film = try await ExternalFilm.open("x", stream, files: files, http: http, transcoding: transcoding && RemuxAudio.isAvailable) {
+        let film = try await ExternalFilm.open("x", stream, files: files, http: http, transcoding: transcoding && RemuxAudio.isAvailable, online: online) {
             try await RemuxIndex.build(from: $0)
         } decodes: { _, _ in }
         let reel = film.reel

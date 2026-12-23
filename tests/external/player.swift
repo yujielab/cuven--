@@ -2,7 +2,39 @@
 // 画面从 AVPlayerItemVideoOutput 拿，字幕从 AVPlayerItemLegibleOutput 拿，跳到哪儿、换哪条音轨由 tests/external.mjs 说
 #if canImport(AVFoundation)
 import AVFoundation
+import CoreText
 import CoreVideo
+import Vision
+
+/// 这台机器上 Vision 认不认得了字：画一行字让它认。认不了时说清楚是什么错（没有显卡、神经引擎的虚拟机上可能不行），
+/// 不然图形字幕那几项只看得到「一条都没有」。cpu：只用处理器再试一次
+enum Eyes {
+    static func check() -> [String: Any] {
+        let w = 640, h = 120, font = CTFontCreateWithName("PingFangSC-Regular" as CFString, 48, nil)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return ["error": "no context"] }
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.textPosition = CGPoint(x: 24, y: 40)
+        let line = NSAttributedString(string: "今天的天气很好 Hello", attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+        CTLineDraw(CTLineCreateWithAttributedString(line), ctx)
+        guard let image = ctx.makeImage() else { return ["error": "no image"] }
+        func read(cpu: Bool) -> String {
+            let r = VNRecognizeTextRequest()
+            r.recognitionLevel = .accurate
+            r.recognitionLanguages = ["zh-Hans", "en-US"]
+            if cpu, let list = try? r.supportedComputeStageDevices {
+                for (stage, devices) in list {
+                    for d in devices { if case .cpu = d { r.setComputeDevice(d, for: stage) } }
+                }
+            }
+            do {
+                try VNImageRequestHandler(cgImage: image, options: [:]).perform([r])
+                return "ok " + (r.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " | ")
+            } catch { return "\(error)" }
+        }
+        return ["plain": read(cpu: false), "cpu": read(cpu: true)]
+    }
+}
 
 @MainActor
 final class Screening: NSObject, AVPlayerItemLegibleOutputPushDelegate {

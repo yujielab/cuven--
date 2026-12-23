@@ -467,6 +467,7 @@ enum TMDBImage { static func url(_ s: String?, _ w: String) -> URL? { nil } }
 @MainActor final class AppModel {
     var continueWatching: [WatchEntry] = [], movies = [Video(path: "/new.mkv"), Video(path: "/a.mkv")], series = [Series(path: "/tv/s")]
     func video(path: String) -> Video? { movies.first { $0.path == path } }
+    func season(path: String) -> Series? { series.first { $0.path == path } }
     func seriesWideArt(_ s: Series) -> (url: URL?, logo: URL?) { (nil, nil) }
     func wideLockupArt(_ v: Video) -> (url: URL?, logo: URL?) { (nil, nil) }
     func displayTitle(_ e: WatchEntry) -> String { e.path }
@@ -621,8 +622,8 @@ ${open(cut(feed, 'private func realign(').replace(/try\? await Task\.sleep\(for:
 ${['func place(_ r: CGRect)', 'func place(leading x', 'func catchUp()'].map(m => cut(detail, m)).join('\n')}
 }`]);
     const movie = cut(detail, 'struct MovieDetailView: View'), hero = cut(detail, 'struct DetailHeroBackdrop: View');
-    ok(/\.task\(id: NetworkAuto\.shared\.reconnectCount\) \{\s*let m = await model\.fullMeta\(for: video\)\s*if !Task\.isCancelled \{ full = m \}/.test(movie), '没网时打开的详情页：网回来了，演员、剧照那几段重问');
-    ok(/askKey: String \{ "\\\(video\.path\)@\\\(NetworkAuto\.shared\.reconnectCount\)" \}/.test(movie) && /\.task\(id: askKey\) \{/.test(movie), '预告片也重问');
+    ok(/\.task\(id: NetworkAuto\.shared\.reconnectCount\) \{\s*let m = await model\.fullMeta\(for: given\)\s*if !Task\.isCancelled \{ full = m \}/.test(movie), '没网时打开的详情页：网回来了，演员、剧照那几段重问');
+    ok(/askKey: String \{ "\\\(given\.path\)@\\\(NetworkAuto\.shared\.reconnectCount\)" \}/.test(movie) && /\.task\(id: askKey\) \{/.test(movie), '预告片也重问');
     ok(/if !Task\.isCancelled \{ trailers = t \}/.test(movie), '被换下的那一次不拿空的盖掉预告片');
     ok(/let ask = "\\\(key\)@\\\(NetworkAuto\.shared\.reconnectCount\)"/.test(hero) && /\.task\(id: ask\)/.test(hero), '头图没取到的重取');
     ok(/reconnect: NetworkAuto\.shared\.reconnectCount/.test(cut(design, 'struct DSBlurFadeImage: View')), '主页头图没取到的重取');

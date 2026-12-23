@@ -35,7 +35,7 @@ async function build() {
   if (process.env.EXTERNAL_BIN) return;
   const list = d => fs.readdirSync(d).filter(f => f.endsWith('.swift')).map(f => path.join(d, f));
   // 只有 App 里才有的那几个不编：界面、存储、系统的播放器。写回应的那个（ExternalRoute）要 Network 框架，Mac 上才有
-  const sources = [...list(EXT).filter(f => !(MAC ? /External(Playback|Shelf|Store|Browse)\.swift$/ : /External(Playback|Route|Shelf|Store|Browse)\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')), ...list(path.join(HERE, 'external')), path.join(EXT, '../Core/TitleText.swift')];
+  const sources = [...list(EXT).filter(f => !(MAC ? /External(Playback|Shelf|Store|Store\+Online|Browse)\.swift$/ : /External(Playback|Route|Shelf|Store|Store\+Online|Browse)\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')), ...list(path.join(HERE, 'external')), path.join(EXT, '../Core/TitleText.swift')];
   const r = await sh(swiftc, ['-swift-version', '5', '-Onone', '-module-name', 'external', '-module-cache-path', at('mc'), '-o', bin, ...sources,
     ...LIB ? ['-I', path.join(HERE, '../ios/Vendor/CuvenTx/include'), '-L', LIB, '-lCuvenTx', '-lm'] : [],
     ...VX ? ['-I', path.join(HERE, '../ios/Vendor/CuvenVx/include'), '-L', VX, '-lCuvenVx', '-lm', ...MAC ? [] : ['-lpthread']] : []], 300_000);
@@ -373,6 +373,13 @@ async function relay() {
     // 隔空播放时局域网里也连得上：拿到令牌的不能借用户的登录去问别的
     ok((await get(new URL('h/Users/Me', o.url))).code === 404 && !seen.some(e => /Users/.test(e.url)), `转码 ${k}：列表里没写过的地址不转`);
   }));
+  // 在线字幕：一样列进来。没有文件可读，按编号、片长找
+  const net = await new Finder({ late: 1, subs: [MAIN], texts: { '': vttOf(NET) } }).listen();
+  const o = await app.ask('raw', { transcode: `${base}/videos/7/master.m3u8?k=ts&ApiKey=${secret}`, headers: { 'X-Emby-Token': secret }, duration: 36, subtitles: [{ url: `${base}/en.srt`, ext: 'srt', lang: 'en' }], online: { url: net.url, tmdb: 5, name: 'a.WEB-DL.mkv' } });
+  const l = media_((await get(o.url)).text), c = await cues(new URL(l[0].URI, o.url).href);
+  ok(l.map(x => `${x.LANGUAGE} ${x.NAME} ${x.DEFAULT}`).join() === 'zh-Hans 简体中文-(智能) YES,en 英语（备用） NO' && near(c.cues, NET) && Math.abs(c.clock - 900_000) <= 9000, '转码：在线字幕也列、时间跟着画面', [l, c.clock, c.cues.slice(0, 2)]);
+  ok(JSON.stringify(net.lists[0].q) === JSON.stringify({ kind: 'movie', id: '5', dur: '36', rel: 'web' }) && net.gets.length === 2, '转码：按编号、片长找', net.log.map(e => e.q));
+  net.close();
   ok(seen.every(e => e.token === secret), '转码：令牌放在请求头里', seen.filter(e => e.token !== secret).slice(0, 3));
   ok(!seen.some(e => /\/fm\S*\.mp4/.test(e.url) && e.range), '转码 fm：要改时间的都整份要', seen.filter(e => e.range).slice(0, 5));
   ok(lost.length === 1, '转码：有一段头一次没有回应，再要一次', lost);
@@ -424,6 +431,7 @@ async function sound() {
 // ── TS、AVI、WMV…：引擎拆。原样拷的一个像素都不差；重新编码的一帧不少、看着一样；乱着取也接得上 ──
 async function engine() {
   const app = new App(), dav = await new Dav(Object.fromEntries([...Object.keys(ODD), ...Object.keys(PICTURES)].map(f => [f, at(f)]))).listen();
+  if (MAC) console.log('Vision 认字', JSON.stringify(await app.ask('eyes')));
   const frames = async u => (await sh('ffmpeg', ['-v', 'error', '-i', u, '-map', '0:v', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p', '-f', 'framehash', '-hash', 'md5', '-'])).out.split('\n').filter(l => l && l[0] !== '#').map(l => l.split(',').at(-1).trim());
   const times = async (u, s) => (await sh('ffprobe', ['-v', 'error', '-select_streams', s, '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', u])).out.trim().split('\n').map(parseFloat).sort((x, y) => x - y);
   await Promise.all(Object.entries(ODD).map(async ([f, want]) => {
@@ -631,9 +639,134 @@ async function kept() {
   n.app.end(); n.dav.close();
 }
 
+// ── 在线字幕：由片库服务去找、清洗，这边只报编号、指纹、片长、自己的字幕什么时候出 ──
+/** 装的片库服务：subs 是列表，texts 是「语言代码 → 整份 VTT」，late：头几次说还在下载 */
+class Finder {
+  constructor(o) { Object.assign(this, { subs: [], texts: {}, late: 0, code: 200, slow: 0, log: [] }, o); }
+  async listen() {
+    this.s = http.createServer(async (q, r) => {
+      const u = new URL(q.url, 'http://x'), parts = [];
+      for await (const c of q) parts.push(c);
+      const e = { path: u.pathname, q: Object.fromEntries(u.searchParams), method: q.method, body: parts.length ? JSON.parse(Buffer.concat(parts)) : null, raw: q.url + JSON.stringify(q.headers) + Buffer.concat(parts) };
+      this.log.push(e);
+      const say = (code, body) => { r.writeHead(code, { 'Content-Type': 'application/json' }); r.end(typeof body === 'string' ? body : JSON.stringify(body)); };
+      if (this.code !== 200) return say(this.code, { error: 'not found' });
+      if (e.path === '/api/subs/ext') { await new Promise(f => setTimeout(f, this.slow)); return say(200, { subs: this.subs, pending: false }); }
+      if (e.path !== '/api/subs/ext/vtt') return say(404, {});
+      if (this.late-- > 0) return say(404, { error: 'none', pending: true });
+      const t = this.texts[e.q.lang || ''];
+      return t ? say(200, t) : say(404, { error: 'none', pending: false });
+    });
+    await new Promise(f => this.s.listen(0, '127.0.0.1', f));
+    this.url = `http://127.0.0.1:${this.s.address().port}`;
+    return this;
+  }
+  get lists() { return this.log.filter(e => e.path === '/api/subs/ext'); }
+  get gets() { return this.log.filter(e => e.path === '/api/subs/ext/vtt'); }
+  close() { this.s.close(); this.s.closeAllConnections?.(); }
+}
+const vttOf = list => 'WEBVTT\n\n' + list.map(([a, b, t]) => { const c = s => new Date(s * 1000).toISOString().slice(11, 23); return `${c(a)} --> ${c(b)}\n${t}\n`; }).join('\n');
+const MAIN = { id: '', srclang: 'zh-Hans', label: '简体中文-(智能)', main: true, ready: true }, NET = LINES.map(([a, b], i) => [a, b, `网上找来的第 ${i + 1} 句，已经洗干净了`]);
+/** OpenSubtitles 的文件指纹 */
+const print = f => { const b = fs.readFileSync(f); let h = BigInt(b.length); for (const p of [b.subarray(0, 65536), b.subarray(b.length - 65536)]) for (let i = 0; i < 65536; i += 8) h += p.readBigUInt64LE(i); return (h & 0xffffffffffffffffn).toString(16).padStart(16, '0'); };
+async function online() {
+  const main = MAIN, one = (id, srclang, label) => ({ id, srclang, label: `${label}-(智能)` }), menu = async u => media_((await get(u)).text).map(s => `${s.LANGUAGE} ${s.NAME} ${s.DEFAULT}`);
+  const app = new App(), dav = await new Dav(FILES).listen(), f = await enter(app, dav, '在线字幕');
+  const about = { tmdb: 438631, name: '沙丘.2021.1080p.BluRay.x264.mkv', duration: 36 };
+
+  // MKV：自带英文、旁边一份简体。找来的中文排在前面、默认打开；旁边的成了备用；已经有的语言不再列
+  let s = await new Finder({ late: 2, texts: { '': vttOf(NET), fr: vttOf(LINES.map(([a, b], i) => [a, b, `Bonjour ${i + 1}`])) },
+    subs: [main, one('en', 'en', '英语'), one('zh-tw', 'zh-Hant', '繁体中文'), one('fr', 'fr', '法语'), one('pt-br', 'pt-BR', '葡萄牙语（巴西）'), { id: 'xx' }, { srclang: 'de', label: '德语' }] }).listen();
+  let o = await app.ask('open', { file: f.mkv, online: { url: s.url, ...about } });
+  ok((await menu(o.url)).join() === 'en 英语 NO,zh-Hans 简体中文-(智能) YES,zh-Hans 简体中文（备用） NO,zh-Hant 繁体中文-(智能) NO,fr 法语-(智能) NO,pt-BR 葡萄牙语（巴西）-(智能) NO', '在线字幕：菜单的先后、默认', await menu(o.url));
+  const list = media_((await get(o.url)).text), text = i => cues(new URL(list[i].URI, o.url).href);
+  ok(near((await text(1)).cues, NET), '在线字幕：那边还在下载时再来取，内容、时间都对', (await text(1)).cues.slice(0, 3));
+  ok(near((await text(2)).cues, LINES) && near((await text(0)).cues, OWN), '旁边的、自带的照样在');
+  ok(s.gets.length === 3 && s.gets.every(e => !e.q.lang) && s.lists.length === 1, '只取默认的那条，取到了不再取', s.log.map(e => [e.path, e.q.lang]));
+  ok((await text(4)).cues.length === LINES.length && s.gets.length === 4 && s.gets[3].q.lang === 'fr', '别的语言：选了才去取', s.gets.map(e => e.q.lang));
+  const q = s.lists[0].q, want = { kind: 'movie', id: '438631', hash: print(at('film.mkv')), dur: '36', rel: 'bluray' };
+  ok(JSON.stringify(q) === JSON.stringify(want), '在线字幕：报的是编号、指纹、片长、哪一种片源', { q, want });
+  ok(s.gets.every(e => e.q.fps === '23.976' && e.q.hash === want.hash), '取的时候再加上帧率', s.gets[0].q);
+  ok(!s.log.some(e => /沙丘|Dune|x264|1080p|\.mkv|%E6%B2%99/i.test(decodeURIComponent(e.raw)) || e.raw.includes(new URL(dav.address).port) || e.raw.includes(dav.pass)), '在线字幕：服务器地址、文件名、口令都没有发出去', s.log[0].raw);
+  await app.ask('close', { token: o.token });
+
+  // 服务还没有这个功能、连不上：和没有在线字幕时一样
+  for (const [t, x] of [['没有这个功能', await new Finder({ code: 404 }).listen()], ['连不上', { url: 'http://127.0.0.1:9', close() {} }]]) {
+    o = await app.ask('open', { file: f.mkv, online: { url: x.url, ...about } });
+    ok((await menu(o.url)).join() === 'en 英语 NO,zh-Hans 简体中文 YES', `在线字幕：${t}，照旧`, await menu(o.url));
+    x.close();
+  }
+  // 答得慢的不拖住开播
+  const slow = await new Finder({ slow: 9000, subs: [main] }).listen(), t0 = Date.now();
+  o = await app.ask('open', { file: f.mkv, online: { url: slow.url, ...about } });
+  ok(Date.now() - t0 < 4500 && (await menu(o.url)).join() === 'en 英语 NO,zh-Hans 简体中文 YES', '在线字幕：答得慢的不等', [Date.now() - t0, await menu(o.url)]);
+  slow.close(); s.close();
+
+  // MP4：中文那条做成文件里的轨道；别的语言不列
+  s = await new Finder({ subs: [main, one('fr', 'fr', '法语')], texts: { '': vttOf(NET) } }).listen();
+  o = await app.ask('open', { file: f.mp4, online: { url: s.url, tmdb: 329865, name: '', duration: 36 } });
+  const tracks = async u => (JSON.parse((await sh('ffprobe', ['-v', 'error', '-show_streams', '-select_streams', 's', '-of', 'json', u])).out || '{}').streams || []).map(x => `${x.tags.language} ${x.disposition.default}`).join();
+  ok(await tracks(o.url) === 'zho 1,eng 0,zho 0' && s.gets.length === 1, 'MP4：找来的中文成了轨道、默认打开', [await tracks(o.url), s.gets.length]);
+  ok((await sh('ffmpeg', ['-v', 'error', '-i', o.url, '-map', '0:s:0', '-f', 'webvtt', '-'])).out.includes(NET[5][2]), 'MP4：内容对');
+  s.close();
+
+  // 一条字幕都没有、也没有中文：开英文那条
+  const bare = at('bare.mkv');
+  if (!fs.existsSync(bare)) await sh('ffmpeg', ['-v', 'error', '-y', '-i', at('film.mkv'), '-map', '0:v', '-map', '0:a:0', '-c', 'copy', bare]);
+  s = await new Finder({ subs: [one('ja', 'ja', '日语'), one('en', 'en', '英语')], texts: { en: vttOf(OWN) } }).listen();
+  const d2 = await new Dav({ 'b.mkv': bare, 'b.mp4': at('film.mp4') }, { auth: 'none' }).listen();
+  o = await app.ask('raw', { url: d2.address + '/b.mkv', online: { url: s.url, imdb: 'tt1160419', season: 2, episode: 3, name: 'Show.S02E03.WEB-DL.EXTENDED.mkv' } });
+  ok((await menu(o.url)).join() === 'ja 日语-(智能) NO,en 英语-(智能) YES', '一条字幕都没有的：默认开英文', await menu(o.url));
+  ok(JSON.stringify(s.lists[0].q) === JSON.stringify({ kind: 'tv', imdb: 'tt1160419', s: '2', e: '3', hash: print(bare), rel: 'web,extended' }), '一集：季、集', s.lists[0].q);
+  o = await app.ask('raw', { url: d2.address + '/b.mp4', online: { url: s.url, tmdb: 1 } });
+  ok(await tracks(o.url) === 'eng 1', '一条字幕都没有的 MP4：也一样', await tracks(o.url));
+  s.close();
+
+  // 自己的字幕够多：把每句什么时候报过去，好对齐；只有时刻，没有字
+  const talk = at('talk.mkv'), many = Array.from({ length: 60 }, (_, i) => [i * 0.55 + 0.2, i * 0.55 + 0.6, `Secret words ${i + 1}`]);
+  if (!fs.existsSync(talk)) {
+    fs.writeFileSync(at('talk.srt'), srt(many));
+    await sh('ffmpeg', ['-v', 'error', '-y', '-i', at('film.mkv'), '-i', at('talk.srt'), '-map', '0:v', '-map', '0:a:0', '-map', '1:s', '-c', 'copy', '-metadata:s:s:0', 'language=eng', talk]);
+  }
+  s = await new Finder({ subs: [main], texts: { '': vttOf(NET) } }).listen();
+  d2.files['t.mkv'] = talk;
+  o = await app.ask('raw', { url: d2.address + '/t.mkv', online: { url: s.url, tmdb: 1 } });
+  const two = media_((await get(o.url)).text);
+  await cues(new URL(two[1].URI, o.url).href);
+  const b = s.gets[0];
+  ok(b.method === 'POST' && b.q.own === '1' && Object.keys(b.body).join() === 's,e' && b.body.s.length === 60 && many.every(([x, y], i) => Math.abs(b.body.s[i] - x * 1000) < 15 && Math.abs(b.body.e[i] - y * 1000) < 15) && !b.raw.includes('Secret'),
+    '自己的字幕每句什么时候：报过去对齐，没有字', b && { q: b.q, s: b.body?.s?.slice(0, 4), e: b.body?.e?.slice(0, 4), n: b.body?.s?.length });
+
+  // 找过、没有能用的：空着，不一遍遍问
+  s.texts = {};
+  o = await app.ask('raw', { url: d2.address + '/t.mkv', online: { url: s.url, tmdb: 1 } });
+  const before = s.gets.length, empty = await cues(new URL(media_((await get(o.url)).text)[1].URI, o.url).href);
+  ok(!empty.cues.length && s.gets.length === before + 1, '没有能用的：空着，只问一次', [empty.cues.length, s.gets.length - before]);
+
+  // 打开详情页：只查目录
+  ok((await app.ask('warm', { online: { url: s.url, tmdb: 9 } })).ready === true && JSON.stringify(s.lists.at(-1).q) === JSON.stringify({ kind: 'movie', id: '9', warm: '1' }), '详情页：只报编号', s.lists.at(-1).q);
+  const n = s.log.length;
+  ok((await app.ask('warm', { online: { url: s.url } })).ready === false && s.log.length === n, '认不出是哪一部：不问');
+  // 下载好的：找来的中文也存着一份。没有网、服务器移除了，菜单里照样有、照样默认打开，不再去问
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cuven-online-'));
+  for (const [file, name] of [[f.mkv, 'mkv'], [f.mp4, 'mp4']]) {
+    const at = path.join(dir, name);
+    await app.ask('keep', { file, dir: at, piece: 1 << 20 });
+    await app.ask('found', { dir: at, lang: 'zh-Hans', label: '简体中文-(智能)', text: vttOf(NET) });
+    o = await app.ask('kept', { dir: at });
+    if (name === 'mp4') { ok(await tracks(o.url) === 'zho 1,eng 0,zho 0', '下载好的 MP4：存着的在线字幕默认打开', await tracks(o.url)); continue; }
+    ok((await menu(o.url)).join() === 'en 英语 NO,zh-Hans 简体中文-(智能) YES,zh-Hans 简体中文（备用） NO', '下载好的 MKV：存着的在线字幕排在前面、默认打开，旁边的是备用', await menu(o.url));
+    const l = media_((await get(o.url)).text);
+    ok(near((await cues(new URL(l[1].URI, o.url).href)).cues, NET) && near((await cues(new URL(l[2].URI, o.url).href)).cues, LINES), '内容都对');
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+  s.close(); d2.close(); app.end(); dav.close();
+}
+
+if (process.env.EXTERNAL_ONLY === 'online') { await online(); finish(); }
 if (process.env.EXTERNAL_ONLY !== 'engine') {
   await Promise.all([basic(), digest(), redirect()]);
-  await Promise.all([rough(), odd(), post(), relay()]);
+  await Promise.all([rough(), odd(), post(), relay(), online()]);
   await kept();
   if (LIB) await sound();
 }

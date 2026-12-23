@@ -18,8 +18,8 @@ struct ExternalFilm: Sendable {
 
     /// MKV 直接换封装，MP4 原样放，别的（和这两种里系统解不了的）由引擎拆。
     /// 放不了的抛 unsupported。files：WebDAV 的文件；index：MKV 的索引从哪儿来（本机可能存着）；
-    /// decodes(是不是 AV1, 是不是只有杜比视界一种画面)：这台设备解不了就抛
-    static func open(_ path: String, _ stream: ExternalStream, files: Bool, http: ExternalHTTP, transcoding: Bool,
+    /// online：Cuven 在线找字幕的；decodes(是不是 AV1, 是不是只有杜比视界一种画面)：这台设备解不了就抛
+    static func open(_ path: String, _ stream: ExternalStream, files: Bool, http: ExternalHTTP, transcoding: Bool, online: ExternalOnline? = nil,
                      index: (ExternalFileReader) async throws -> RemuxIndex, decodes: (Bool, Bool) throws -> Void) async throws -> ExternalFilm {
         guard let url = stream.url else { throw ExternalError.unsupported(stream.container) }
         let file = try await ExternalFileReader.open(http: http, url: url, headers: stream.headers)
@@ -27,10 +27,12 @@ struct ExternalFilm: Sendable {
         // 一条能出声的音轨都没有：服务器能转码就请它转，不能就没有声音地放
         func hears(_ ok: Bool) throws { if !ok, stream.transcode != nil { throw ExternalError.unsupported("sound") } }
         async let subtitles = ExternalSubtitles.prepare(stream, files: files, inside: false, http: http)
-        func segmented(_ film: ExternalReel.Film, _ x: RemuxIndex, _ sidecars: [ExternalReel.Sidecar]) throws -> ExternalFilm {
+        async let found = online?.lines(file, now: isMP4(head)) ?? []
+        func segmented(_ film: ExternalReel.Film, _ x: RemuxIndex, _ beside: [ExternalReel.Sidecar], _ lines: [ExternalOnline.Line]) throws -> ExternalFilm {
             let v = x.video
             try decodes(v.codec == .av1, v.isDolbyVision && v.codecs.hasPrefix("dvh1"))
             try hears(x.audio.isEmpty || x.audio.contains { $0.mode == .copy || ($0.mode == .transcode && transcoding) })
+            let sidecars = ExternalSubtitles.add(lines, from: online, to: beside, inside: x.subs.filter { !$0.forced }.map(\.lang), x)
             let reel = ExternalReel(path: path, file: file, film: film, sidecars: sidecars, transcoding: transcoding,
                                     audioName: { ExternalTrackName.audio($0) },
                                     subtitleName: { ExternalTrackName.subtitle($0.name, lang: $0.lang, forced: $0.forced) })
@@ -41,7 +43,7 @@ struct ExternalFilm: Sendable {
             if head.starts(with: [0x1A, 0x45, 0xDF, 0xA3]) {
                 do {
                     let x = try await index(file)
-                    return try segmented(.remux(x), x, await subtitles)
+                    return try segmented(.remux(x), x, await subtitles, await found)
                 } catch let e as RemuxError {
                     // 画面系统解不了的，引擎解；没有索引的引擎也放得了，只是跳着看要读很多：服务器能转就请它转
                     guard Engine.isAvailable, e.isPicture || (stream.transcode == nil && e != .encrypted) else { throw e }
@@ -50,7 +52,8 @@ struct ExternalFilm: Sendable {
                 var mp4 = first
                 try decodes(mp4.needsAV1, mp4.dvProfile == 5)
                 try hears(mp4.audioPlayable)
-                let texts = await ExternalSubtitles.texts(await subtitles, beside: mp4, http: http)
+                let inside = mp4.tracks.filter { ["sbtl", "subt", "clcp"].contains($0.kind) }.map { $0.lang ?? "und" }
+                let texts = await ExternalSubtitles.texts(ExternalSubtitles.add(await found, from: online, to: await subtitles, inside: inside), beside: mp4, http: http)
                 if !texts.isEmpty { mp4 = try await RemuxMP4.inspect(file, texts: texts) }
                 let reel = ExternalReel(path: path, file: file, film: .file(mp4), sidecars: [], transcoding: false,
                                         audioName: { _ in "" }, subtitleName: { _ in "" })
@@ -64,7 +67,7 @@ struct ExternalFilm: Sendable {
             do {
                 // 解得还没有放得快的会一直卡：服务器能转就请它转
                 if engine.speed < 1.5, stream.transcode != nil { throw ExternalError.unsupported("too slow") }
-                return try segmented(.engine(engine), engine.index, await subtitles)
+                return try segmented(.engine(engine), engine.index, await subtitles, await found)
             } catch {
                 engine.close()
                 throw error

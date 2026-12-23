@@ -11,6 +11,10 @@ enum RemuxPlaylist {
         var isDefault: Bool
         /// 图形的，字是认出来的：有同样语言的文字字幕时让着它
         var picture = false
+        var place = Place.own
+
+        /// 片子自带的、放在旁边的、Cuven 在线找来的
+        enum Place: Sendable { case own, beside, online }
     }
 
     /// 转码开着才列要转码的音轨
@@ -67,11 +71,20 @@ enum RemuxPlaylist {
         return all.first { index.audio[$0].isDefault && !index.audio[$0].commentary } ?? all.first { !index.audio[$0].commentary } ?? all.first
     }
 
-    /// 片库里的 MKV 默认打开哪条字幕：简体 > 没写简繁的中文 > 繁体 > 粤语；没有中文就都不打开
+    /// 片库里的 MKV 默认打开哪条字幕：简体 > 没写简繁的中文 > 繁体 > 粤语；没有中文就都不打开。
+    /// Cuven 找来了中文的，和片库的影片同一个先后（Stream_v25.js 的 hlsMaster）：自带的简体、中文 > 找来的 > 自带的繁体、粤语 > 旁边的（只当备用）。
+    /// 除了找来的一条都没有：有英文就开英文
     static func preferredSubtitle(_ list: [Subtitle]) -> Int? {
-        let rank = ["zh-Hans": 1, "yue-Hans": 1, "zh": 2, "zh-Hant": 4, "yue-Hant": 4, "yue": 5]
-        func order(_ i: Int) -> (Int, Int, Int) { (rank[list[i].lang] ?? 9, list[i].picture ? 1 : 0, i) }
-        return list.indices.filter { !list[$0].forced && rank[list[$0].lang] != nil }.min { order($0) < order($1) }
+        func chinese(_ s: Subtitle) -> Bool { s.lang.hasPrefix("zh") || s.lang.hasPrefix("yue") }
+        let found = list.contains { $0.place == .online && chinese($0) }
+        func rank(_ s: Subtitle) -> Int? {
+            if s.place == .online { return chinese(s) ? 3 : nil }
+            guard let r = ["zh-Hans": 1, "yue-Hans": 1, "zh": 2, "zh-Hant": 4, "yue-Hant": 4, "yue": 5][s.lang] else { return nil }
+            return found && s.place == .beside ? r + 5 : r
+        }
+        func order(_ i: Int) -> (Int, Int, Int) { (rank(list[i]) ?? 99, list[i].picture ? 1 : 0, i) }
+        return list.indices.filter { !list[$0].forced && rank(list[$0]) != nil }.min { order($0) < order($1) }
+            ?? (list.allSatisfy { $0.place == .online } ? list.firstIndex { $0.lang.hasPrefix("en") } : nil)
     }
 
     static func video(_ index: RemuxIndex, transcoding: Bool) -> String {

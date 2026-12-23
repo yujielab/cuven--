@@ -82,6 +82,23 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
         }
     }
 
+    /// OpenSubtitles 认文件用的指纹：文件多大，加上开头、末尾各 64 KB 里每 8 个字节（低位在前）的数。
+    /// 字幕是照着哪个文件做的，靠它对得上；看不出是什么文件。太小的没有
+    func fingerprint() async throws -> String? {
+        let part: Int64 = 65_536, n = size
+        guard n >= 2 * part else { return nil }
+        let a = try await read(0..<part), b = try await read((n - part)..<n)
+        guard a.count == Int(part), b.count == Int(part) else { return nil }
+        var sum = UInt64(n)
+        for d in [a, b] {
+            d.withUnsafeBytes { p in
+                for i in stride(from: 0, to: p.count, by: 8) { sum &+= UInt64(littleEndian: p.loadUnaligned(fromByteOffset: i, as: UInt64.self)) }
+            }
+        }
+        let x = String(sum, radix: 16)
+        return String(repeating: "0", count: 16 - x.count) + x
+    }
+
     /// 从某个位置起一直往下读到 upperBound（不给就到文件尾）
     func open(from: Int64, to: Int64? = nil) async throws -> ExternalBody {
         if let copy {

@@ -1213,6 +1213,8 @@ final class Precache {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? d.write(to: url, options: .atomic)
         }
+        // 整部都在了：Cuven 在线找来的中文字幕也存一份
+        if let path = items[id]?.path, items[id]?.isWhole == true { await ExternalStore.shared.keepOnline(path) }
     }
 
     /// 一截没下成，是不是地址的事（直链过期、服务器不认、文件换了）：是就标着不灵，再下之前重新问。

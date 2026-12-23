@@ -235,8 +235,10 @@ enum TrackPrefs {
     static func autoSubtitle(_ g: AVMediaSelectionGroup) -> AVMediaSelectionOption? {
         let usable = g.options.filter { !isForced($0) }
         if let d = g.defaultOption, usable.contains(d) { return d }
+        // 在线找来的别的语言（8）：片子自己一条字幕都没有时，开英文那条。别的都不为它打开
+        let bare = usable.allSatisfy(isOnline)
         let scored = usable.compactMap { o -> (option: AVMediaSelectionOption, rank: Int)? in
-            guard let r = autoRank(tag(o), online: isOnline(o)) else { return nil }
+            guard let r = autoRank(tag(o), online: isOnline(o)), r < 8 || (bare && tag(o).lowercased().hasPrefix("en")) else { return nil }
             return (o, r)
         }
         // 一样好的取播放列表里靠前的（片子自带的排在前面）

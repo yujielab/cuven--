@@ -84,7 +84,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.48 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.49 | stream.cuven.online 上线的还是 v25.48（v25.49 只多了外接影片的在线字幕接口，还没上线；Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -133,13 +133,17 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 ### 我的服务器（外接影片库，`ios/Cuven/External/`）
 
-用户要求（2026-12-22）：「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。App 直接连用户自己的服务器，不经过片库服务，也不经过加速线路。
+用户要求（2026-12-22）：「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。App 直接连用户自己的服务器，不经过片库服务，也不经过加速线路；
+服务器的地址、文件夹、文件名一概不发出去，要片库服务帮忙的只有两件事：认片（发整理过的片名、年份或 TMDB 编号）、找在线字幕（见下面「字幕」）。
 
 - **加一台**（`UI/ExternalServersView.swift`、`ExternalConnect.swift`）：填地址（没写协议、端口的自己试）→ 登录（WebDAV 是 Basic / Digest）→
   挑媒体库或文件夹（不挑 = 全部）。服务器证书是自签的，把指纹给人看过、点了信任才连；换了证书会再问。
 - **存在哪**：密码、令牌在钥匙串里（只在这台设备上）；服务器的地址、名字按 Cuven 账户记在本机，退出登录就不显示了。都不上云、不写进诊断日志；这几页开着时「报告问题」不带截图。
-- **并进片库**（`ExternalShelf.swift`、`ExternalStore.swift`）：路径写成 `ext:<服务器>/<编号>`。片库里有的（同一个 TMDB 编号）卡片不变，外接的那份进详情页的版本列表；没有的多一张卡。
-  剧集一季一季并，同一季外接的那份集数更多才用它。第 0 季是特别篇，排最后。打开 App 时更新（Emby / Jellyfin 至少隔 15 分钟，WebDAV 6 小时），下拉刷新时再勤一点；登录失效了就停下，等人重新登录。
+- **取清单**：WebDAV 没有搜索、也没有「最新加入」，整个读一遍（6 小时一次）。Emby / Jellyfin 不整库读（用户要求 2026-12-23「不要扫库应该用高效的办法对这种大型 emby 库」）：
+  每台只取最新的一小批和用过的那几部（`ExternalKept.swift`），翻到哪一页取哪一页，点开哪一部才取全它（`ExternalBrowse.swift`、`UI/ServerViews.swift`）。登录失效了就停下，等人重新登录。
+- **并进片库**（`ExternalShelf.swift`、`ExternalStore.swift`、`AppModel`）：路径写成 `ext:<服务器>/<编号>`。片库里有的（同一个 TMDB 编号；没编号的看同名同年）卡片不变，外接的那份进详情页的版本列表；没有的多一张卡。
+  剧集一季一季并，同一季外接的那份集数更多才用它，几处来源在季菜单里能换。第 0 季是特别篇，排最后。点开一部时顺便问别的服务器有没有同一部；点开的条目一集都没有（同一部剧在服务器上有两个条目、其中一个是空的），就换到有集的那个。
+- **搜索**（`Core/LibrarySearch.swift`、`TitleIndex`）：片库、几台服务器、能请求添加的一次问遍，同一部只列一条，服务器上的先到先列。
 - **认片**：Emby / Jellyfin 用服务器自己写的 TMDB 编号，没编号的就用服务器自己的资料和海报；WebDAV 从文件夹和文件名里认（`ExternalNaming.swift`），
   只把整理过的片名和年份拿去问片库服务，不带服务器地址、文件夹和原文件名，认不出的两周后再问。
 - **怎么放**（`ExternalPlayback.swift`）：本机代理多一条 `/e/<令牌>/…`，边从用户的服务器读边换成系统播放器认得的样子：
@@ -151,9 +155,14 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   | TS / M2TS / FLV 里的 H.264、HEVC | 在本机换封装，画面原样拷，和 MKV 一样是 fMP4 的 HLS（`Engine/` + `Vendor/CuvenVx`）。没有索引，时间按位置推（`EngineClock.swift`） |
   | AVI / WMV / RMVB / VOB / 3GP，和 VC-1、MPEG-2、10 位 H.264 的画面 | 在本机解码（隔行的顺手去掉），再用手机的硬件编码器编一遍；转码库不认的声音（WMA、Cook……）先解成 PCM |
   | 本机放不了的（没有 AV1 解码器的机型、解不动的……） | Emby / Jellyfin 请那台服务器转码，经本机代理转给播放器（`ExternalRelay.swift`）；WebDAV 说一声放不了 |
+- **字幕**（用户要求 2026-12-23「emby 的字幕依然由 Cuven 代取 为用户提供字幕清洗」）：菜单里的先后和片库的影片一样：片子自带的 → Cuven 在线找来的中文「简体中文-(智能)」→
+  文件旁边的（找到了在线的，就只当备用）→ 找来的别的语言。都清洗过（`Remux/SubtitleClean.swift`，和 Worker 的 `subClean` 同一套，改一边另一边也要改）；蓝光、DVD 的图形字幕在本机认成文字（`Engine/EngineCaptions.swift`）。
+  在线的由片库服务去找、对时间（`ExternalOnline.swift` 问 `/api/subs/ext`）。发过去的只有：TMDB / IMDb 编号、季和集、文件指纹（大小和头尾各 64 KB 加起来的一个数）、片长、帧率、片源种类（蓝光、网络版这类通用的词）、
+  文件自己的字幕每句是什么时候（没有字）。打开影片时最多等列表 3 秒；下载的影片下完时也存一份。片库服务还没有这个接口时，和没有在线字幕一样。
+- **下载**（`ExternalCopy.swift`、`ExternalSource.swift`、`Core/Precache.swift`）：原文件切成 32 MB 一截在后台下，旁边的字幕一起存，没有网也放得了。服务器删掉了的，下载好的照样能放。
 - **隔空播放**（`Core/AirPlayServer.swift`）：片子是电视自己来取的，它连不到 127.0.0.1。声音去了隔空播放的设备时，才在手机的局域网地址上另开一个监听，只给 `/e/<令牌>/…` 这一条路，
   从当前位置换过去；断开、关了播放器就收掉。HomePod 只有声音，画面留在手机上。
-- **看过的**：进度、看完了报给用户自己的 Emby / Jellyfin；「继续观看」和片单里的外接影片只存在本机，不上云。用掉的流量只记在这台设备上，不报；也不进服务运行情况的统计。不能下载、不能一起看。
+- **看过的**：进度、看完了报给用户自己的 Emby / Jellyfin；「继续观看」和片单里的外接影片只存在本机，不上云。用掉的流量只记在这台设备上，不报；也不进服务运行情况的统计。不能一起看。
 - **转码库**（`ios/Vendor/CuvenTx/build.sh`）：把 FFmpeg 6.1.1 精简到只剩这几种解码器和 AC-3 编码器，编成 xcframework。CI 里编一次、按脚本和 `audio-tx/tx.c` 的内容缓存；
   没编出来时 App 照样能编（`CUVENTX=YES` 才链接进去，见 `link.yml`），只是这几种音轨改请服务器转码。
 - **解码库**（`ios/Vendor/CuvenVx/build.sh`）：另一份精简的 FFmpeg（7.1.6，拆容器、解画面、去隔行），做法一样（`CUVENVX=YES`）。它读的是用户服务器上随便什么文件，要跟着 FFmpeg 的安全更新走，
@@ -269,6 +278,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | `/api/atv/hero`、`/api/atv/art`（POST）、`/api/atv/lookup`、`/api/atv/search` | Apple TV 素材 |
 | `/api/featured`、`/api/now-playing`、`/api/imdb/video`、`/api/coming-soon/remind` | 网页版用的推荐、院线、预告片、上映提醒 |
 | `/api/subs`、`/api/subs/vtt`、`/api/subs/status` | 字幕列表、转 WebVTT、在线字幕服务状态 |
+| `/api/subs/ext`、`/api/subs/ext/vtt`（GET / POST） | 用户自己服务器上的影片的在线字幕（v25.49）：按编号、文件指纹找，见下面 v25.49 |
 | `/api/auto/sync`（POST） | `/auto` 马上收录、按追踪码 / TMDB 编号找位置 |
 | `/api/edge`、`/api/edge/ping?b=` | 入口自检（colo、RTT、入口清单）、测速探针 |
 | `/api/app/runtime` | App「获取软件更新」的运行时配置（v25.7） |
@@ -449,6 +459,10 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **v25.36**（独立复核查出、同一天补上）：整个团队的令牌认得出来了（Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字）；
   存号的那份读不出来、写不进去就报错，不再当成「一个号都没有」写回去（改之前那一份另存 `lib-accounts.prev.json`）；
   删 `/auto` 里的，哪个号没答上来就不删；以前送达过的号被停了、授权没了，不挡着新片和还原；片子从 `/auto` 挪走以后，老路径照 id 放得出来。
+- **v25.49**（还没上线）：App「我的服务器」里的影片也有在线字幕。文件在用户自己那边，这边读不到：App 报 TMDB / IMDb 编号、季和集、文件指纹、片长、帧率、片源种类，
+  这边照原来那一套去找、挑、下载、清洗、认繁简、记调用。`GET /api/subs/ext` 是有哪几条（`warm=1` 只查目录，不花下载额度），`/api/subs/ext/vtt` 是整份 WebVTT；
+  POST 上来这个文件自己的字幕每句的时刻（没有字）就拿它对齐，当场算、不存。文件的那份目录还没查好时，先照着按编号查的那份列。不收服务器地址、文件名、片名，调用记录里写的是编号。
+  测试：`node tests/subs-ext.mjs`（52 项）。
 - **v25.48**：片子自带的图形字幕转文字，有几部总差几段、永远做不完（《真人快打2》《龙猫》《帕丁顿熊2》……，一天半里失败 1386 次，手机每次打开都重来）：
   读一段要开几十上百条连接，平台一个请求同时只让开 6 条，排着队的过了 400 毫秒没回头就被当成「慢」各补一发，回源次数翻倍、超过 180 次的上限，整段报错。
   现在一次最多同时读 5 段、不补发；按打算开几条连接切，读满 8 秒就先交，读不完的从 `upto` 接着要；中间有一处读不出来，前面读到的照给。
@@ -1165,7 +1179,7 @@ service = "cuven-audio-tx"
 - 流畅插帧不处理杜比视界；HDR10 / HLG 插帧是实验项。插帧在半折、画中画、倍速、投屏、后台、过热、低电量模式下自动停。
 - 预先缓存每部最多文件大小的一半、最多 3 部，而且要留出 max(5 GB, 总容量 10%) 的空间；「下载」要放得下整部。
 - iPad 没开多窗口：全 App 只有一个播放器。
-- 我的服务器：外接影片不能下载、不能一起看。隔空播放时电视直接从手机上取片子，要连着同一个网络；路由器不让设备互相连的（访客网络）只有声音，用屏幕镜像可以。光盘镜像（ISO）、整张蓝光 / DVD 的文件夹放不了（Emby、Jellyfin 能转码的除外）。
+- 我的服务器：外接影片不能一起看。隔空播放时电视直接从手机上取片子，要连着同一个网络；路由器不让设备互相连的（访客网络）只有声音，用屏幕镜像可以。光盘镜像（ISO）、整张蓝光 / DVD 的文件夹放不了（Emby、Jellyfin 能转码的除外）。
   要解码再编码的那几种（AVI、WMV、VC-1……）更费电；系统不让 App 在后台用硬件编码器，切到后台、画中画时放完缓冲的那一截会停，回来接着放。
   坚果云、群晖、Nextcloud、IIS 的 WebDAV 没有拿真的服务器试过，只照着它们的回应写了样例。
 - 截图工作流只在手动运行时跑；App 的改动靠真机反馈确认，仓库里没有 iOS 单元测试。

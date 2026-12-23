@@ -545,6 +545,14 @@ final class ExternalStore {
         }
     }
 
+    /// 点开过的那几季里有没有这一集：在哪一季、第几集
+    func opened(episode key: String, on id: String) -> (series: String, number: Int)? {
+        for (series, s) in seasons where ExternalPath.server(of: series) == id {
+            if let e = s.list.first(where: { $0.file.key == key }) { return (series, e.number) }
+        }
+        return nil
+    }
+
     /// 换成分集列表认得的样子（APIClient.episodes 遇到外接的路径走这里）。
     /// 有下载好的：服务器连不上、半天没有回应，就先列它们（接着等，读到了下次用得上）
     func episodeFiles(_ seriesPath: String) async throws -> [EpisodeFile] {

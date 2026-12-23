@@ -174,10 +174,10 @@ struct MovieDetailView: View {
         .task(id: given.path) { await gather() }
         // 在线字幕：打开详情页时先让后台去找（不等），点播放时主列表里就有这一条备选
         .task(id: video.path) {
-            guard !DemoData.enabled, !video.isExternal else { return }
+            guard !DemoData.enabled else { return }
             await APIClient.shared.warmSubs(path: video.path)
-            // 片子自带的图形字幕（蓝光 PGS）：后台认成文字传上去，所有设备的字幕菜单里都有（PGSText）
-            PGSText.kick(path: video.path)
+            // 片子自带的图形字幕（蓝光 PGS）：后台认成文字传上去，所有设备的字幕菜单里都有（PGSText）。用户自己服务器上的，放的时候现认
+            if !video.isExternal { PGSText.kick(path: video.path) }
         }
         .task(id: askKey) {
             // 画面和字标只定一次（用户要求：不先出一张、过一会儿又跳成另一张）：

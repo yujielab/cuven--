@@ -156,6 +156,30 @@ H.os.files = { 101: { text: srt(zh) }, 102: { text: srt(zh, 3.2) }, 103: { text:
   ok(a.subs[0]?.main && a.subs[0].srclang === 'en' && a.subs.length === 1, '一条字幕都没有的：给英文，不重复列', a.subs);
 }
 
+/* ── 打开详情页时只有编号：放的时候文件的那份还没查过，先照着它列 ── */
+{
+  H.os.subs.push({ id: 11, file_id: 111, language: 'zh-cn', tmdb_id: 888, downloads: 10, release: 'Warm.2024.WEB-DL' }, { id: 12, file_id: 112, language: 'fr', tmdb_id: 888, downloads: 10, release: 'Warm.2024.WEB-DL' });
+  Object.assign(H.os.files, { 111: { text: srt(i => `先查好的第${i}句，我们说的话`) }, 112: { text: srt(i => `Salut ${i}`) } });
+  await list({ kind: 'movie', id: '888', warm: '1' });
+  await settle();
+  ok(!downloads().includes(111), '详情页：不下载');
+  const file = { kind: 'movie', id: '888', hash: 'aa112233aabbccdd', dur: '5400' };
+  H.os.slow = () => 900;
+  const t0 = Date.now(), a = await list(file), ms = Date.now() - t0;
+  ok(ms < 400 && a.subs.map(x => x.srclang).join() === 'zh-Hans,fr' && a.subs[0].main && !a.subs[0].ready, '放的时候：按编号查的那份马上列出来', { ms, a });
+  const fr = await vtt({ ...file, lang: 'fr' });
+  ok(fr.st === 200 && /Salut/.test(fr.text), '别的语言也取得到，不等文件的那份', fr.st);
+  ok(/先查好的/.test((await vtt(file)).text), '中文那条照样取得到');
+  await settle();
+  // 中文那条先查完、说没有；目录慢一点：等得到别的语言
+  H.os.subs.push({ id: 13, file_id: 113, language: 'de', tmdb_id: 889, downloads: 10, release: 'Only.German' });
+  H.os.slow = q => (q.languages ? 0 : 700);
+  const b = await list({ kind: 'movie', id: '889', hash: 'ab112233aabbccdd', dur: '5400' });
+  ok(b.subs.map(x => x.srclang).join() === 'de' && !b.pending, '没有中文的：等目录查完，别的语言列得出来', b);
+  H.os.slow = null;
+  await settle();
+}
+
 /* ── 一样的文件，谁放都用同一份；片长差很多的另算 ── */
 {
   const n = downloads().length;

@@ -399,4 +399,6 @@ struct ExternalStreamSubtitle: Hashable, Sendable {
     var name: String?
     var forced = false
     var isDefault = false
+    /// Cuven 在线找来的，下载时一起存着的（ExternalCopy.Found）：名字原样用
+    var isOnline = false
 }

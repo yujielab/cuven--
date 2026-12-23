@@ -56,7 +56,7 @@ ${['struct Place:', 'struct Skip:', 'static func needed(', 'struct Address:', 's
 }`]);
 
   // ── 路径 ──
-  swift.push(['Cuven/External/ExternalModels.swift', `
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift'], `
     let f = ExternalPath.file("1a2b3c4d", "99~2"), s = ExternalPath.season("1a2b3c4d", "77", 0)
     ok(ExternalPath.isExternal(f) && !ExternalPath.isExternal("/ram/甲.mkv") && !ExternalPath.isExternal(nil), "外接的和片库自己的一眼分得开")
     same(ExternalPath.split(f)?.rest, "99~2", "编号原样取得回来"); same(ExternalPath.server(of: s), "1a2b3c4d", "哪台服务器")
@@ -89,6 +89,7 @@ ${['struct Place:', 'struct Skip:', 'static func needed(', 'struct Address:', 's
     let w = WatchlistStore()
     w.toggle("ext:nas/1", kind: .movie); same(CloudSync.shared.n, 2, "（清除那一次）加外接的想看：不同步")
     w.toggle("/ram/甲.mkv", kind: .movie)
+    same(ExternalStore.shared.adopted, ["ext:nas/1"], "翻库时看到的加进想看：收进清单，下次打开还在")
     same(w.cloudDoc().items.map(\\.key), ["/ram/甲.mkv"], "想看传上去的那份里没有外接的")
     w.applyCloud(WatchlistDoc(items: [CloudWatchItem(WatchItem(key: "/ram/丙.mkv", kind: .movie, added: t0))], removed: [:]))
     same(w.items.map(\\.key), ["ext:nas/1", "/ram/丙.mkv"], "云端来的盖下来：外接的按加的先后插回去")
@@ -100,6 +101,7 @@ enum DemoData { static let enabled = false }
 struct Video { var path: String }
 struct Series { var path: String, season: Int? = nil }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); func schedule() {} }
+@MainActor final class ExternalStore { static let shared = ExternalStore(); var adopted: [String] = []; func adopt(_ p: String) { adopted.append(p) } }
 @MainActor final class CloudSync { enum N { case progress, watchlist }; static let shared = CloudSync(); var n = 0; func touch(_ x: N) { n += 1 } }
 ${cut(cs, 'enum CloudClock {')}
 ${cut(cs, 'struct CloudWatchItem:')}
@@ -120,7 +122,7 @@ ${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: Wa
 }`]);
 
   // ── 令牌作废了：拿存着的密码重新登录，几处一起发现的也只登录一次 ──
-  swift.push(['Cuven/External/ExternalModels.swift', `
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift'], `
     let s = ExternalStore(), nas = ExternalServer(id: "a", kind: .jellyfin, name: "NAS", base: "http://nas:8096", username: "me", userId: "u0")
     func both() async -> [String] {
         let now = s.servers.first ?? nas
@@ -149,7 +151,7 @@ ${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: Wa
     func save() { saves += 1 }
     func secret(_ id: String) -> ExternalSecret { ExternalVault.kept }
     func client(_ s: ExternalServer) -> EmbyClient { EmbyClient(userId: s.userId, token: ExternalVault.kept.token) }
-${['private func media<T: Sendable>(', 'private func login('].map(m => plain(cut(xs, m))).join('\n')}
+${['func media<T: Sendable>(', 'private func login('].map(m => plain(cut(xs, m))).join('\n')}
 }
 @MainActor enum ExternalVault { static var kept = ExternalSecret(password: "p", token: "t0"); static func save(_ s: ExternalSecret, _ user: String, _ id: String) { kept = s } }
 /// 和 Jellyfin 一样：再登录一次，前一个令牌当场作废
@@ -180,8 +182,9 @@ struct EmbyClient: Sendable {
   // ── 并进片库 ──
   // 片库自己的那几样类型放在最外层（ExternalShelf.swift 要用）；AppModel 里合并的那几步原样剪出来
   const model = ['private func mergedVideos()', 'private func mergedSeries()', 'private func mergedMetas(', 'private func mergedSeriesMetas(', 'private func derive()',
-    'var movies: [Video] {', 'func versions(of v: Video)', 'func year(_ v: Video)'].map(m => plain(cut(st, m))).join('\n');
-  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalShelf.swift'], `
+    'var movies: [Video] {', 'func versions(of v: Video)', 'func year(_ v: Video)', 'func meta(_ v: Video)', 'func lead(of v: Video)', 'func video(path: String)', 'func host(_ s: ExternalShelf)',
+    'func season(path: String)', 'func season(ofShow path: String)', 'func sources(of s: Series)', 'func showKey(_ s: Series)', 'func dedupeShows<T>(', 'func uniqueShows(_ list: [Series])', 'var uniqueSeries: [Series]'].map(m => plain(cut(st, m))).join('\n');
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalShelf.swift', 'Cuven/Core/TitleText.swift'], `
     func file(_ key: String, _ name: String, _ gb: Double = 1) -> ExternalFile { ExternalFile(key: key, name: name, size: Int64(gb * 1e9), container: "mkv", modified: "2026-01-01T00:00:00Z") }
     func film(_ key: String, _ title: String, _ year: Int? = 2020, tmdb: Int? = nil, added: String = "2026-05-01T00:00:00Z", poster: String? = nil, _ files: ExternalFile...) -> ExternalMovie {
         ExternalMovie(key: key, title: title, year: year, tmdb: tmdb, images: poster.map { ExternalImages(poster: $0) }, added: added, files: files)
@@ -225,6 +228,33 @@ struct EmbyClient: Sendable {
     same(m.series.first { $0.path == "ext:nas00001/tv/s/0" }?.seasonLabel, "特别篇", "第 0 季写「特别篇」")
     same(m.series.filter { $0.path.hasPrefix("ext:nas00001/tv/s") }.sorted { $0.seasonSlot < $1.seasonSlot }.map(\\.season), [2, 0], "季菜单里特别篇排最后")
 
+    // 没列出来的那几季也找得到，来源里几处都有；同一台上有两个条目的，留集最全的
+    same(m.season(path: "ext:nas00001/tv/s/1")?.episodes, 8, "别处有同一季、没列出来的：照样找得到")
+    same(m.sources(of: m.season(path: "/ram/剧S1")!).map(\\.path), ["/ram/剧S1", "ext:nas00001/tv/s/1", "ext:jelly001/tv/t/1"], "同一季的几处来源")
+    same(m.season(ofShow: "ext:jelly001/tv/t").map { m.showKey($0) }, "t700", "整部剧的路径：找到片库里的那张卡")
+    let two = [("ext:nas00001/tv/x/1", 1), ("/ram/a", 5), ("ext:nas00001/tv/y/1", 9), ("ext:jelly001/tv/z/1", 2)].map { p, n in Series(id: p, path: p, title: "剧", en: nil, season: 1, year: "", episodes: n, full: true, added: "") }
+    same(AppModel.perPlace(two).map(\\.path), ["ext:nas00001/tv/y/1", "/ram/a", "ext:jelly001/tv/z/1"], "一台服务器上同一部剧有两个条目：留集多的那个，先后不变")
+    same(AppModel.perPlace(two, keep: "ext:nas00001/tv/x/1").map(\\.path).first, "ext:nas00001/tv/x/1", "正开着的那个不换掉")
+
+    // 媒体服务器上还没点开过的剧：不知道有哪几季，整部剧一张卡；别处已经有了的不另出一张
+    m.shelf = shelf([(jelly, ExternalCatalog(shows: [show("w", "新剧", tmdb: 900), show("t", "剧", tmdb: 700)])), (nas, ExternalCatalog(shows: [show("v", "新剧", tmdb: 900), show("empty", "空文件夹")]))])
+    m.refresh()
+    same(m.series.filter(\\.isExternal).map(\\.path), ["ext:jelly001/tv/w"], "整部剧一张卡；片库里有的、WebDAV 上没有集的不出")
+    ok(m.series.first { $0.isExternal }?.isWhole == true, "是整部剧的那种卡")
+
+    // 没有编号的：和片库里同名同年的是同一部（中文名、原名、差一年都算）；分不清的不认
+    let films = ["a.mkv": Meta(id: 11, title: "英雄", en: "Hero", year: "2002", poster: "p", type: "movie"), "b.mkv": Meta(id: 21, title: "同名", year: "2010", type: "movie"), "c.mkv": Meta(id: 22, title: "同名", year: "2010", type: "movie")]
+    let named = ExternalShelf.build([(server: nas, catalog: ExternalCatalog(movies: [film("h", "Hero", 2003, file("h1", "h.mkv")), film("i", "同名", 2010, file("i1", "i.mkv")), film("j", "英雄", 1990, file("j1", "j.mkv"))]))], book: ExternalBook(), english: false, films: films)
+    same(["h1", "i1", "j1"].map { named.metas["ext:nas00001/" + $0]?.id }, [11, nil, nil], "没编号的：同名、同年（差一年也算）的当成那一部；有两部对得上的、年份差得远的不认")
+
+    // 翻库、搜索时看到的：只拿来画卡，不进片库；片库里有的不记
+    m.shelf = ExternalShelf(); m.refresh()
+    m.host(shelf([(jelly, ExternalCatalog(movies: [film("g", "路过", 2024, tmdb: 5, poster: "p", file("g1", "g.mkv"))], shows: [show("q", "路过的剧", tmdb: 6)]))]))
+    let passing = Video(name: "g.mkv", path: "ext:jelly001/g1", size: nil, modified: nil, added: nil)
+    same(m.meta(passing)?.title, "路过", "翻到的：画得出卡"); same(m.seriesMetas["ext:jelly001/tv/q"]?.id, 6, "剧也是")
+    ok(m.video(path: passing.path) == nil && m.movies == before, "不进片库")
+    same(m.lead(of: before[0]).path, before[0].path, "这个文件由哪张卡代表")
+
     // 全拿掉：和没加过一样
     m.shelf = ExternalShelf(); m.refresh()
     same(m.movies, before, "移除服务器：片库回到原样"); same(m.series.count, 1, "剧集也是")
@@ -251,7 +281,11 @@ ${plain(cut(st, 'struct MetaPair {'))}
 @MainActor final class Model {
     var ownVideos: [Video] = [], ownSeries: [Series] = [], shelf = ExternalShelf(), metaPair = MetaPair(), seriesPair = MetaPair()
     var videos: [Video] = [], series: [Series] = [], metas: [String: Meta] = [:], seriesMetas: [String: Meta] = [:]
-    var dataVersion = 0, derivedVersion = -1, cachedMovies: [Video] = [], cachedYearGroups: [(Int, [Video])] = []
+    var dataVersion = 0, derivedVersion = -1, cachedMovies: [Video] = [], cachedYearGroups: [(Int, [Video])] = [], cachedSlots: [Int: Int] = [:]
+    var guestMetas: [String: Meta] = [:], guestSeriesMetas: [String: Meta] = [:], indexedVideos: [Video] = [], pathIndex: [String: Int] = [:]
+    func memoized(_ key: String, _ f: () -> [Series]) -> [Series] { f() }
+    static func preferredSeason(_ a: Series, over b: Series) -> Bool { AppModel.preferredSeason(a, over: b) }
+    static func showKey(_ s: Series, meta: Meta?) -> String { AppModel.showKey(s, meta: meta) }
     func refresh() { videos = mergedVideos(); series = mergedSeries(); metas = mergedMetas(english: false); seriesMetas = mergedSeriesMetas(english: false); dataVersion += 1 }
     static func higherSpec(_ a: Video, than b: Video) -> Bool { AppModel.higherSpec(a, than: b) }
 ${model}
@@ -264,6 +298,6 @@ enum FileName { static func year(_ s: String) -> Int? { nil } }
 struct MediaSpec { var rank: Int; init(name: String) { rank = name.contains("2160p") ? 40 : name.contains("1080p") ? 20 : 0 } }
 enum AppModel {
 ${cut(st, 'nonisolated static func higherSpec(')}
-${cut(st, 'nonisolated static func specRank(')}
+${['specRank(', 'showID(', 'showKey(', 'inAutoFolder(', 'preferredSeason(', 'perPlace('].map(m => cut(st, 'nonisolated static func ' + m)).join('\n')}
 }`]);
 };

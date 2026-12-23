@@ -103,7 +103,15 @@ final class ExternalPlayback {
     private func first(_ path: String, name: String, key: String, convert: Bool, local: Bool) async throws -> Session {
         guard local, !convert, let kept = await ExternalStore.shared.kept(path) else { return try await make(path, name: name, key: key, convert: convert) }
         do {
-            return try await make(path, name: name, key: key, convert: false, kept: kept)
+            let s = try await make(path, name: name, key: key, convert: false, kept: kept)
+            // 下完时没存上在线字幕的（那会儿没有网、还没找好）：开播稳了再补
+            if !kept.stream.subtitles.contains(where: \.isOnline) {
+                Task {
+                    try? await Task.sleep(for: .seconds(20))
+                    await ExternalStore.shared.keepOnline(path)
+                }
+            }
+            return s
         } catch {
             guard !Task.isCancelled, let s = try? await make(path, name: name, key: key, convert: false) else { throw error }
             return s
@@ -117,9 +125,12 @@ final class ExternalPlayback {
         let token = PrecacheServer.newToken()
         let s: Session
         var film: ExternalFilm?
+        // 下载时连在线字幕一起存了的、没有网的，不去问；放本机那一份时本来马上就开，少等一会儿
+        let online = opened.stream.subtitles.contains { $0.isOnline } || NetworkAuto.shared.currentPath?.online == false ? nil : ExternalStore.shared.online(path, opened)
+        if kept != nil { online?.patience = 1.5 }
         if !convert, opened.stream.url != nil {
             do {
-                film = try await Self.read(path, opened)
+                film = try await Self.read(path, opened, online)
             } catch let e as ExternalError {
                 guard case .unsupported(let why) = e, opened.stream.transcode != nil else { throw e }
                 Perf.log("external: \(why), asking the server to convert")
@@ -134,8 +145,10 @@ final class ExternalPlayback {
             guard let master = opened.stream.transcode else { throw ExternalError.unsupported(opened.stream.container) }
             // 报进度时按「在转码」报
             opened.stream.url = nil
+            async let beside = ExternalSubtitles.prepare(opened.stream, files: opened.client == nil, inside: true, http: opened.http)
+            async let found = online?.lines(nil) ?? []
             let relay = ExternalRelay(http: opened.http, master: master, headers: opened.stream.access, token: token, single: AVPlayer.eligibleForHDRPlayback,
-                                      subtitles: await ExternalSubtitles.prepare(opened.stream, files: opened.client == nil, inside: true, http: opened.http), duration: opened.stream.duration)
+                                      subtitles: ExternalSubtitles.add(await found, from: online, to: await beside, inside: []), duration: opened.stream.duration)
             s = Session(key: key, path: path, token: token, reel: relay, entry: "master.m3u8", isHLS: true, video: nil, converted: true, opened: opened)
         }
         guard mine == round, !Task.isCancelled else {
@@ -234,8 +247,8 @@ final class ExternalPlayback {
 
     // MARK: 认格式
 
-    private nonisolated static func read(_ path: String, _ o: ExternalStore.Opened) async throws -> ExternalFilm {
-        try await ExternalFilm.open(path, o.stream, files: o.stream.item == nil, http: o.http, transcoding: RemuxAudio.isAvailable) { file in
+    private nonisolated static func read(_ path: String, _ o: ExternalStore.Opened, _ online: ExternalOnline?) async throws -> ExternalFilm {
+        try await ExternalFilm.open(path, o.stream, files: o.stream.item == nil, http: o.http, transcoding: RemuxAudio.isAvailable, online: online) { file in
             try await ExternalIndexCache.index(path, file, modified: o.file.modified)
         } decodes: { av1, dolbyOnly in
             // AV1 只有带硬解的机型放得了；杜比视界 5 档没有别的机型能看的底子，照普通 HEVC 放颜色全是错的

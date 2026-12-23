@@ -40,7 +40,7 @@ ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     .replace(cut(st, 'private func saveRemoved() {'), 'private func saveRemoved() {}')}
 `;
   const nextUp = cut(web, 'fileprivate static func nextUp(').replace('fileprivate ', '');
-  swift.push(['Cuven/External/ExternalModels.swift', `
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift'], `
     let S = "/ram/剧.S01", t0 = Date(timeIntervalSince1970: 1_780_000_000)
     func ep(_ n: Int, _ pos: Double, _ dur: Double = 2700, at: Double) -> WatchEntry {
         WatchEntry(path: "\\(S)/E\\(n).mkv", subtitle: "第 \\(n) 集", position: pos, duration: dur, updated: t0.addingTimeInterval(at), seriesPath: S, episode: n)

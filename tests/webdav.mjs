@@ -33,7 +33,7 @@ const cut = (src, mark) => {
 // ── 编 ─────────────────────────────────────────────────────
 const swiftc = [process.env.SWIFTC, 'swiftc'].find(c => c && spawnSync(c, ['--version']).status === 0);
 if (!swiftc) { console.log('swift 0 0（没有 swiftc，跳过）'); process.exit(0); }
-const SOURCES = ['External/ExternalModels.swift', 'External/WebDAVXML.swift', 'External/WebDAVClient.swift', 'External/ExternalNaming.swift', 'Core/FileName.swift'].map(f => path.join(ROOT, 'ios/Cuven', f));
+const SOURCES = ['External/ExternalModels.swift', 'External/WebDAVXML.swift', 'External/WebDAVClient.swift', 'External/ExternalNaming.swift', 'Core/TitleText.swift', 'Core/FileName.swift'].map(f => path.join(ROOT, 'ios/Cuven', f));
 function build(name, flags) {
   const exe = path.join(DIR, name);
   // 有解码的库（只看有没有，不链接）：TS、AVI… 也算影片

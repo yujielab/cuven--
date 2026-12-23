@@ -77,6 +77,8 @@ struct Date: Comparable {
     /// 外接影片：用户自己的服务器上现在是哪一份；问它时不给（nil 照常给）；给出去的地址，过了 linkLife 秒作废
     struct Remote { var size: Int64, etag = "a", away = false, subs: [String] = [] }
     static var remotes: [String: Remote] = [:], refuse: ExternalError?, linkLife = 1e9, links: [(path: String, at: Double)] = [], doubts = 0
+    /// 整部下完、去存在线字幕的
+    static var kept: [String] = []
     /// 不认 Range（从头给整份）；几台机器各给各的记号
     static var whole = false, mixed = false
     /// 一截：那台服务器这时怎么答；收不收，照后台会话的回调那样对清单（ExternalCopy.check）
@@ -250,6 +252,8 @@ struct ExternalSource {
 @MainActor final class ExternalStore {
     static let shared = ExternalStore()
     func hasOriginal(_ path: String) -> Bool { !path.hasSuffix("/光盘") }
+    /// 整部下完了：在线字幕也存一份（tests/external 里查）
+    func keepOnline(_ path: String) async { World.kept.append(path) }
     func locate(_ path: String, name: String, was: ExternalCopy?, doubt: Bool) async throws -> ExternalSource {
         World.signs += 1
         if doubt { World.doubts += 1 }
@@ -311,7 +315,7 @@ ${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
 `;
 
   // ── 一、整部下载：缺着就不打对勾，服务器好了自己补齐 ──
-  swift.push(['Cuven/External/ExternalModels.swift', `
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift'], `
     World.reset()
     var a = download("好好的")
     await Clock.run(600, until: { phase(a) == .done })
@@ -1086,7 +1090,7 @@ ${step('func offlineSource(')}
   }
 
   // ── 七、外接影片：原文件切成几十 MB 一截下 ──
-  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalCopy.swift'], `
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift', 'Cuven/External/ExternalCopy.swift'], `
     func path(_ name: String) -> String { ExternalPath.file("nas", name) }
     func add(_ name: String, _ size: Int64 = 1 << 30, listed: Int64? = nil, away: Bool = false, subs: [String] = [], series: String? = nil, episode: Int? = nil) -> String {
         World.remotes[path(name)] = .init(size: size, away: away, subs: subs)
