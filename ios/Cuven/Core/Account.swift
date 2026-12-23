@@ -192,6 +192,7 @@ final class AccountStore {
         UserDefaults.standard.set(s.email, forKey: "cuven_last_email")
         signOutNotice = nil
         CloudSync.shared.signedIn(s.userId)
+        ExternalStore.shared.signedIn(s.userId)
         Task { await refreshAvatar() }
     }
 
@@ -236,6 +237,7 @@ final class AccountStore {
         ProfileStore.shared.reset()
         AvatarCache.shared.clear()
         CloudSync.shared.signedOut()
+        ExternalStore.shared.signedOut()
         PlayerDiagnostics.applyAccess(false)
     }
 

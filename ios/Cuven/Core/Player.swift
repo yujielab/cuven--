@@ -240,6 +240,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         var video: HLSVideoInfo? = nil
         /// 服务器上的 HLS 主列表（url 可能换成了本机代理的）：倒影光的关键帧从它同一层的 still.mp4 取
         var master: URL? = nil
+        /// 外接影片（用户自己加的服务器）；converted：请那台服务器转码的
+        var external = false
+        var converted = false
     }
 
     /// 在后台 / 画中画盖在别的 App 上时出的错：回到前台再说
@@ -333,6 +336,10 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var bypassPrecache = false
     /// 开播以后解码出错已经重接过一次
     private var formatRetryUsed = false
+    /// 正在放（或刚放过）的是外接影片：放不出来不是片库服务的事，不记进遥测
+    private var external = false
+    /// 外接影片：这一集本机放不了，改请那台服务器转码
+    private var serverConvert = false
     /// 这一次点播放以来媒体服务重置了几次（再多就不换播放器了）；上一次是什么时候（通知和 item 的错一起来，只处理一次）
     private var mediaResets = 0
     private var lastMediaReset: Date?
@@ -404,9 +411,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         PlayerDiagnostics.events.clear()
         plog("tap")
         PlayerLoadingOverlay.shared.onClose = { [weak self] in self?.cancelLoading() }
-        // 遥测：开始播放
-        Telemetry.shared.count(.play)
-        Telemetry.shared.event("play", req.path)
+        // 遥测：开始播放。外接影片不是片库服务放的，不算
+        if !ExternalPath.isExternal(req.path) {
+            Telemetry.shared.count(.play)
+            Telemetry.shared.event("play", req.path)
+        }
         presentPlayer(req)
         begin(req, tapped: true)
         // 片子自带的图形字幕：边放边在后台认成文字传上去，下次播放（任何设备）字幕菜单里就有。正在放的这部先做
@@ -417,7 +426,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private func cancelLoading() {
         plog("cancelled while loading")
         // 遥测：等了 8 秒以上还没放出来、自己关掉的，也记一次放不出来（以前只有弹了错误提示的才报）。手机自己没网的不算
-        if !startedPlaying, Date().timeIntervalSince(tapAt) > 8, NetworkAuto.shared.currentPath?.online != false {
+        if !startedPlaying, !external, Date().timeIntervalSince(tapAt) > 8, NetworkAuto.shared.currentPath?.online != false {
             Telemetry.shared.count(.error)
             Telemetry.shared.event("error", "加载太久，没等到就关掉了")
         }
@@ -472,6 +481,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         holdPaused = false
         bypassPrecache = false
         formatRetryUsed = false
+        external = ExternalPath.isExternal(req.path)
+        serverConvert = false
         stallTimes = []
         lastReroute = nil
         source = nil
@@ -480,10 +491,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         audioOrigin = nil
         originRefresh = nil
         if TrackPrefs.audio == .natural, let model {
-            let o = model.audioOrigin(name: req.name, seriesPath: req.seriesPath)
+            // 外接影片的资料按路径记（文件名可能重）
+            let name = external ? req.path : req.name
+            let o = model.audioOrigin(name: name, seriesPath: req.seriesPath)
             audioOrigin = o.origin
             if !o.settled {
-                originRefresh = Task { await model.refreshAudioOrigin(name: req.name, seriesPath: req.seriesPath) }
+                originRefresh = Task { await model.refreshAudioOrigin(name: name, seriesPath: req.seriesPath) }
             }
         }
         // 加载画面盖上（播完接下一集也盖：同一个样子）。画中画里自己接下一集不盖：人正在用 App 的别的页
@@ -547,7 +560,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     func resume(_ e: WatchEntry, model: AppModel) {
         // 存下来的片名是中文（见 saveProgress）：播放器里给人看的按现在的界面语言现算
         let title = model.displayTitle(e)
-        if let sp = e.seriesPath, model.series.contains(where: { $0.path == sp }) {
+        if let sp = e.seriesPath, ExternalPath.isExternal(sp) || model.series.contains(where: { $0.path == sp }) {
             // 先开播（点了马上有反应），后面几集在后台排上——以前要等分集列表回来才开播，慢网时点了几秒没反应，人会再点一次
             play(PlayRequest(path: e.path, name: e.name, title: title, subtitle: e.subtitle, artwork: e.artwork,
                              seriesPath: sp, episode: e.episode), model: model)
@@ -597,9 +610,17 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 取片源失败：Worker 明说这个文件转不了才报「格式不受支持」；网络的问题（签名没取到、断网）走恢复——等网、换线路再试
     private func resolveFailed(_ error: Error, req: PlayRequest) {
         if alertIfPermanent(error, req) { return }
-        plog("resolve failed: \(PlayerErrorText.code(error))", error: true)
+        plog("resolve failed: \(Self.code(error))", error: true)
+        // 家里的服务器没开、不在同一个网络：等了十几秒才知道连不上，再自动试四次就是好几分钟。直接问要不要重试
+        if external, error as? ExternalError == .unreachable, Date().timeIntervalSince(tapAt) > 12,
+           NetworkAuto.shared.currentPath?.online != false {
+            giveUp(req, error: error)
+            return
+        }
         recover("resolve failed", error: error, request: req)
     }
+
+    private static func code(_ error: Error) -> String { (error as? ExternalError)?.code ?? PlayerErrorText.code(error) }
 
     /// 重试也没用的：Worker 明说这个文件转不了、不在片库里了（PlayError）、签名接口明说不行（4xx，超时和限流除外）。关掉播放器说一声
     private func alertIfPermanent(_ error: Error, _ req: PlayRequest) -> Bool {
@@ -612,6 +633,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         if let e = error as? APIError, case .http(let code, _) = e, (400..<500).contains(code), code != 408, code != 429 {
             plog("resolve failed: sign \(code)", error: true)
             closeThenAlert(L("无法播放"), e.errorDescription ?? L("服务暂时不可用。请稍后再试。"))
+            return true
+        }
+        if let e = error as? ExternalError, e.isFinal {
+            plog("resolve failed: \(e.code)", error: true)
+            closeThenAlert(L("无法播放"), e.playbackMessage)
             return true
         }
         return false
@@ -638,6 +664,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// route：指定走哪个入口（恢复时换线路）；nil 照常问 PassPro。usePrecache：false 时不从本机预先缓存放（本机那份坏了一段）。
     /// 只返回片源，不改协调器的状态（赢下来的那一次在 show() 里换上）
     private func resolve(_ req: PlayRequest, route forced: MediaRoute? = nil, usePrecache: Bool = true) async throws -> Source {
+        if ExternalPath.isExternal(req.path) { return try await externalSource(req) }
         let t0 = Date()
         let isMKV = req.name.lowercased().hasSuffix(".mkv")
         // 断网、这部片下载过（或缓存过）：直接从本机放存好的，不问服务器（以前要先签名、问资料，断网时等 90 秒再报「无法播放」）
@@ -725,6 +752,24 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         return Source(url: url, base: route.base, viaPass: route.viaPass)
     }
 
+    /// 外接影片：从用户自己的服务器读，经本机代理放（External/ExternalPlayback.swift）。不签名、不问片库服务、不走加速线路
+    private func externalSource(_ req: PlayRequest) async throws -> Source {
+        // 第二次恢复起从头重开：连接坏了、地址过期了都在这里换掉
+        let r = try await ExternalPlayback.shared.open(req.path, name: req.name, convert: serverConvert, fresh: recoverAttempts > 1)
+        PlayerLoadingOverlay.shared.stage(.source)
+        plog("source external\(r.converted ? ", converted by the server" : r.isHLS ? ", repackaged" : "")")
+        var s = Source(url: r.url, base: APIClient.base, viaPass: false, isHLS: r.isHLS, video: r.video)
+        s.external = true
+        s.converted = r.converted
+        if r.isHLS, !r.converted {
+            let c = await compatible(r.url)
+            s.url = c.url
+            s.compatApplied = c.applied
+        }
+        PlayerLoadingOverlay.shared.stage(.meta)
+        return s
+    }
+
     /// 断网时：下载过（或预先缓存过）的从本机代理放存好的（主列表、分段都在本机；本机没有的字幕给空的）
     private func offlineSource(_ req: PlayRequest) async -> Source? {
         guard let local = await Precache.shared.offlinePlaybackURL(path: req.path) else { return nil }
@@ -783,6 +828,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 点了就弹：系统播放器先出来（加载封面在上面），片源准备好再挂上
     private func presentPlayer(_ req: PlayRequest) {
         if controller?.presentingViewController != nil || inPiP { return }
+        PlaybackAudio.open("movie")
         let p = player ?? AVPlayer()
         p.automaticallyWaitsToMinimizeStalling = true
         p.allowsExternalPlayback = true
@@ -886,7 +932,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 自动恢复前人是停着的：新片源准备好就停在原处，不自己放
         holdPaused = resumePaused || (party?.hold ?? false)
         resumePaused = false
-        usage.flush(item)                            // 旧片源最后那一截先结清
+        usage.flush(item, reports: !s.external)      // 旧片源最后那一截先结清。外接影片不经片库服务，用掉的流量只记在本机
         // 掉帧从这个 item 起重新算（新的解码管线）
         dropSeen = (event: -1, frames: 0)
         dropBursts = []
@@ -966,6 +1012,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 下一集先问好签名、入口、资料（失败了就算了：接下一集时照常问）
     private func prefetchNext(_ next: PlayRequest) {
         prefetchTried = next.path
+        if ExternalPath.isExternal(next.path) { return ExternalPlayback.shared.prepare(next.path, name: next.name) }
         prefetchTask = Task { [weak self] in
             let sign = try? await APIClient.shared.streamSign(path: next.path)
             let route = await PassPro.shared.mediaBase()
@@ -1044,6 +1091,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             if !startedPlaying {
                 startedPlaying = true
                 plog("playing after \(Perf.ms(since: tapAt)) ms")
+                // 声音还是「影视」那一类吗（静音时也出声）；记一句，出了声音的问题看得出当时什么样
+                PlaybackAudio.check("playing")
+                plog("audio \(PlaybackAudio.summary)\(p.isMuted ? ", player muted" : "")")
                 reassertTracks(item, at: "playing")
                 PlayerLoadingOverlay.shared.finish()
             }
@@ -1073,6 +1123,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 } else {
                     pausedAt = Date()
                     CloudSync.shared.progressSettled()
+                    if let r = current { ExternalPlayback.shared.progress(r.path, position: p.currentTime().seconds, paused: true) }
                 }
             }
         @unknown default:
@@ -1135,7 +1186,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 if start == nil { start = t }
                 if let s = start, t - s >= 3 {
                     plog("no picture after 3 s of playback: video format not decodable here")
-                    self.controller?.videoNotice.show()
+                    if !self.fallBackToServer(nil) { self.controller?.videoNotice.show() }
                     return
                 }
             }
@@ -1222,7 +1273,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                     formatRetryUsed = true
                     if source?.precached == true { bypassPrecache = true }
                     recover("decode error", error: err, failed: source, position: capturePosition())
-                } else {
+                } else if !fallBackToServer(err) {
                     closeThenAlert(L("播放中断"), PlayerErrorText.message(err) ?? L("暂时无法播放这部影片。请稍后再试。"))
                 }
                 return
@@ -1234,6 +1285,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 recover("\(why) via pass pro", error: err, failed: s, blame: true, position: capturePosition())
                 return
             }
+            if fallBackToServer(err) { return }
             if let s = source, s.precached, !formatRetryUsed {
                 // 本机预先缓存的那份可能坏了：绕开它再试一次
                 formatRetryUsed = true
@@ -1245,10 +1297,19 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
     }
 
+    /// 外接影片本机放不出来：那台服务器能转码的，请它转一份再放（一集只试一次）
+    private func fallBackToServer(_ err: Error?) -> Bool {
+        guard external, !serverConvert, let req = current, ExternalPlayback.shared.canConvert(req.path) else { return false }
+        serverConvert = true
+        plog("start failed, asking the server to convert")
+        recover("server conversion", error: err, position: capturePosition())
+        return true
+    }
+
     /// 起播就失败、是格式的问题（不是网络错）：按「改进兼容性」往上一档再试（旧机型照着片源的标记拒播）；
     /// 系统说「没有这块屏放得了的版本」（-11868）时标准级帮不上（它只改等级），直接上增强级；增强级也不行，换这部片规格更低的版本
     private func fallBackToCompat(_ err: Error?, kind: PlayerErrorText.Kind) -> Bool {
-        guard !startedPlaying, let s = source, s.isHLS, let req = current else { return false }
+        guard !startedPlaying, let s = source, s.isHLS, !s.converted, let req = current else { return false }
         guard compatLevel < .enhanced else {
             // 加速节点坏了不是格式的问题：先让 Pass Pro 那条改走别的线路、还是这个版本；改过以后还不行才换版本
             if s.viaPass && !passFallbackTried { return false }
@@ -1304,6 +1365,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         let mine = Self.risk(req.name)
         return model.versions(of: v)
             .filter { $0.path != req.path && !versionsTried.contains($0.path) }
+            // 片库里的和用户自己服务器上的不互相换：放的是哪一边的，人心里有数
+            .filter { $0.isExternal == v.isExternal }
             .filter { lower ? Self.risk($0.name) < mine : Self.risk($0.name) <= mine }
             .min { a, b in
                 let ra = Self.risk(a.name), rb = Self.risk(b.name)
@@ -1403,6 +1466,14 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
         guard recoverAttempts < 4 else {
             plog("recovery budget used up (\(why))", error: true)
+            // 外接影片：服务器连得上、本机换封装却老是出错（文件里有坏的地方），请服务器转码
+            if external, !serverConvert, ExternalPlayback.shared.canConvert(req.path) {
+                serverConvert = true
+                recoverAttempts = 0
+                recoverWindowStart = nil
+                recover("server conversion", request: req)
+                return
+            }
             giveUp(req, error: error)
             return
         }
@@ -1455,7 +1526,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 return
             }
             var route: MediaRoute? = nil
-            if let f = failed {
+            if let f = failed, !f.external {
                 // 线路的问题（网络是通的）：经加速入口的，这个入口 10 分钟内不用，PassPro 马上换次优的
                 // 刚换过网络（Wi‑Fi ↔ 蜂窝）30 秒内的错多半是换网那一下：不把入口记坏（不然最快的入口 10 分钟不能用）
                 if blame, online, !proxyRefused, f.viaPass, !NetworkAuto.shared.justChanged { PassPro.shared.markDown(base: f.base) }
@@ -1483,7 +1554,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 guard gen == self.reloadGen else { return }
                 self.reloadTask = nil
                 if self.alertIfPermanent(error, req) { return }
-                plog("recover #\(attempt): resolve failed: \(PlayerErrorText.code(error))", error: true)
+                plog("recover #\(attempt): resolve failed: \(Self.code(error))", error: true)
                 self.recover("resolve failed", error: error, request: req, failed: failed)
             }
         }
@@ -1575,7 +1646,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         WatchParty.shared.holdForSystem()
         player?.pause()
         saveProgress()
-        let message = PlayerErrorText.message(error) ?? (error as? APIError)?.errorDescription ?? L("网络连接不稳定。请检查网络连接后重试。")
+        let message = PlayerErrorText.message(error) ?? (error as? ExternalError)?.playbackMessage ?? (error as? APIError)?.errorDescription
+            ?? L("网络连接不稳定。请检查网络连接后重试。")
         plog("recovery gave up", error: true)
         if UIApplication.shared.applicationState != .active {
             whenActive = (pending: Pending.retry(req: req, message: message, position: pos), gen: closeGen)
@@ -1675,7 +1747,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 }
                 // 在等就让它等，不「推一下」强行放（playImmediately）：音轨单独一路（转码的 t0、换了语种的 a1…）时，
                 // 缓冲看到的多半是跑在前面的音频，强行放就只有声音在走、画面停在一帧等下一段视频。什么时候接着放交给系统
-                let limit: TimeInterval = self.startedPlaying ? 20 : 25
+                // 请服务器转码的：头一段常常要等上几十秒（NAS 慢）
+                let limit: TimeInterval = self.source?.converted == true ? 60 : self.startedPlaying ? 20 : 25
                 if let s = stuckSince, now.timeIntervalSince(s) >= limit {
                     plog("no progress for \(Int(now.timeIntervalSince(s))) s", error: true)
                     stuckSince = nil
@@ -1718,7 +1791,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     /// 一直卡：问 PassPro 有没有别的能用的线路，有就从当前位置换过去（5 分钟最多换一次；没有就接着用现在的，不报错）
     private func rerouteIfSlow() {
-        guard startedPlaying, !recovering, !gaveUp, reloadTask == nil, let req = current, let s = source else { return }
+        guard startedPlaying, !recovering, !gaveUp, reloadTask == nil, let req = current, let s = source, !s.external else { return }
         if let l = lastReroute, Date().timeIntervalSince(l) < 300 { return }
         lastReroute = Date()
         stallTimes = []
@@ -1778,9 +1851,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         mediaResets += 1
         plog("media services reset", error: true)
         let pos = capturePosition()
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback)
-        try? session.setActive(true)
+        PlaybackAudio.restore()
+        try? AVAudioSession.sharedInstance().setActive(true)
         // 还在取这一集的片源（刚点播放、换集）：换好播放器就行，取到的片源挂到新的上面（不为上一集重接）
         guard observedItem != nil, let req = current else {
             rebuildPlayer()
@@ -1902,6 +1974,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         plog(String(format: "time %.0f / %.0f, rate %.2f, buffer %@", pos.isFinite ? pos : -1, dur.isFinite ? dur : -1, p.rate,
                     item.isPlaybackLikelyToKeepUp ? "ok" : "low"))
         guard pos.isFinite, dur.isFinite, dur > 0, pos > 1 else { return }
+        ExternalPlayback.shared.progress(req.path, position: pos, paused: p.rate == 0)
         // 停着没动过的不再记一遍：换了设备接着看以后，回来把这台停着的播放器关掉，旧位置会带着新的时间盖掉那边的
         if let s = savedAt, s.path == req.path, abs(s.position - pos) < 1 { return }
         savedAt = (req.path, pos)
@@ -1932,6 +2005,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         guard let req = current else { return }
         plog("ended")
         usage.flush(player?.currentItem)
+        ExternalPlayback.shared.finished(req.path, position: player?.currentItem?.duration.seconds ?? 0)
         if req.seriesPath != nil {
             let d = player?.currentItem?.duration.seconds ?? 0, length = d.isFinite && d > 0 ? d : 1
             model?.playback.watched(entry(req, position: length, duration: length), next: nextEntry(after: req))
@@ -2023,6 +2097,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         current = nil
         beganPath = nil
         source = nil
+        ExternalPlayback.shared.closed()
         NotificationCenter.default.post(name: .cuvenPlayerClosed, object: nil)
         if let watched { askRemovePrecache(path: watched.path, title: watched.title) }
     }
@@ -2084,7 +2159,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             let host = URL(string: s.base)?.host?.lowercased() ?? "?"
             // 加速入口有两种：Cloudflare 边缘入口、加速节点（VPS，「获取软件更新」下发的 pass.nodes，没下发用自带的）
             let nodes = Set(RuntimeUpdate.shared.passNodes + (RuntimeConfig.builtIn.pass?.nodes ?? []).map { $0.lowercased() })
-            d.route = !s.viaPass ? L("直连") : (nodes.contains(host) ? L("加速节点 \(host)") : L("入口 \(host)"))
+            d.route = s.external ? (s.converted ? L("我的服务器 · 转码") : L("我的服务器"))
+                : !s.viaPass ? L("直连") : (nodes.contains(host) ? L("加速节点 \(host)") : L("入口 \(host)"))
             d.precached = s.precached
             d.compat = s.compatApplied == .off ? nil : s.compatApplied.title
             if let v = s.video {
@@ -2239,8 +2315,10 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     private func alert(_ title: String, _ message: String) {
         // 遥测：给人看的播放错误（最终提示，重试那几次不算）
-        Telemetry.shared.count(.error)
-        Telemetry.shared.event("error", title)
+        if !external {
+            Telemetry.shared.count(.error)
+            Telemetry.shared.event("error", title)
+        }
         Haptics.error()
         let a = UIAlertController(title: title, message: message, preferredStyle: .alert)
         a.addAction(UIAlertAction(title: L("好"), style: .default))

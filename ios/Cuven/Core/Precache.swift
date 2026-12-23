@@ -392,7 +392,7 @@ final class Precache {
 
     /// 按了「预先画面质量处理」：算好空间就开始下（从续播的位置往后）。title：通知里的片名
     func start(path: String, name: String, title: String, size: Int64?, runtime: Int?, resume: Double?) -> StartResult {
-        guard !DemoData.enabled else { return .unavailable }
+        guard !DemoData.enabled, !ExternalPath.isExternal(path) else { return .unavailable }
         boot()
         PrecacheNotice.requestPermission()
         let id = key(path)

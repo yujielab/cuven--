@@ -1,0 +1,676 @@
+# == 说的是什么
+# 路径（相对 /dav；以 / 开头的是完整的；{01..12} 展开成一串），后面可以写「= 大小」（800M、2.5G、? 是不知道），不写是 3G
+# @ 选中的文件夹（不写是 /dav）
+# =>
+# M 片名 | 外文名 y年份 tmdb编号 x几份      S 片名 | 外文名 y年份 tmdb编号 s季:集,集-集
+
+== 媒体管家：电影
+电影/沙丘2 (2024)/沙丘2 (2024) - 2160p.mkv = 30G
+电影/沙丘2 (2024)/沙丘2 (2024) - 1080p.mkv = 10G
+电影/流浪地球2 (2023) {tmdb-842675}/流浪地球2 (2023).mkv
+=>
+M 沙丘2 y2024 x2
+M 流浪地球2 y2023 tmdb842675 x1
+
+== 媒体管家：剧集
+电视剧/庆余年 (2019)/Season 1/庆余年 - S01E{01..46} - 第 1 集.mkv
+电视剧/庆余年 (2019)/Season 2/庆余年 - S02E{01..36} - 第 1 集.mkv
+电视剧/庆余年 (2019)/Specials/庆余年 - S00E01 - 花絮集.mkv
+=>
+S 庆余年 y2019 s1:1-46 s2:1-36 s0:1
+
+== 只有数字：片名在文件夹上
+漫长的季节 (2023)/{01..12}.mkv
+=>
+S 漫长的季节 y2023 s1:1-12
+
+== 只有一集
+漫长的季节 (2023)/05.mkv
+=>
+S 漫长的季节 y2023 s1:5
+
+== 没补零的数字
+国产剧/狂飙/{1..39}.mp4 = 900M
+=>
+S 狂飙 s1:1-39
+
+== E05、EP05 1080p、第5集 混着
+漫长的季节 (2023)/E01.mkv
+漫长的季节 (2023)/EP02 1080p.mkv
+漫长的季节 (2023)/第3集.mkv
+漫长的季节 (2023)/04.mkv
+=>
+S 漫长的季节 y2023 s1:1-4
+
+== 季在文件夹上，文件只有数字
+老友记/第一季/{01..24}.mkv
+老友记/第二季/{01..24}.mkv
+老友记/特别篇/01.mkv
+=>
+S 老友记 s1:1-24 s2:1-24 s0:1
+
+== 季就是个数字
+老友记/1/{01..03}.mkv
+老友记/2/{01..03}.mkv
+=>
+S 老友记 s1:1-3 s2:1-3
+
+== 每季一个带片名的文件夹
+剧集/The.Last.of.Us.S01.2160p.HMAX.WEB-DL.DV/The.Last.of.Us.S01E{01..09}.2160p.mkv
+剧集/The.Last.of.Us.S02.2160p.MAX.WEB-DL.DV/The.Last.of.Us.S02E{01..07}.2160p.mkv
+=>
+S The Last of Us s1:1-9 s2:1-7
+
+== 每季的年份不一样
+剧集/The.Last.of.Us.2023.S01.2160p/The.Last.of.Us.2023.S01E{01..09}.mkv
+剧集/The.Last.of.Us.2025.S02.2160p/The.Last.of.Us.2025.S02E{01..07}.mkv
+=>
+S The Last of Us y2023 s1:1-9 s2:1-7
+
+== 中文大文件夹里套英文的季
+最后生还者 (2023)/The.Last.of.Us.S01.2160p.WEB-DL/The.Last.of.Us.S01E{01..09}.mkv
+最后生还者 (2023)/The.Last.of.Us.S02.2160p.WEB-DL/The.Last.of.Us.S02E{01..07}.mkv
+=>
+S 最后生还者 | The Last of Us y2023 s1:1-9 s2:1-7
+
+== 中文文件夹、英文文件名
+美剧/最后生还者/The.Last.of.Us.S01E{01..09}.2160p.mkv
+=>
+S 最后生还者 | The Last of Us s1:1-9
+
+== 缩写的文件名听文件夹的
+庆余年/QYN.S01E{01..03}.mkv
+=>
+S 庆余年 s1:1-3
+
+== 分类文件夹里散放着好几部剧
+追剧/The.Last.of.Us.S01E01.mkv
+追剧/Fargo.S05E{01..03}.mkv
+追剧/狂飙.E{01..02}.mkv
+=>
+S The Last of Us s1:1
+S Fargo s5:1-3
+S 狂飙 s1:1-2
+
+== 不认识的分类名里只有一部电影
+小王的东西/Dune.2021.2160p.mkv
+=>
+M Dune y2021 x1
+
+== 庆余年2：不当第二季
+庆余年2/{01..36}.mkv
+=>
+S 庆余年2 s1:1-36
+
+== 庆余年第二季
+庆余年第二季/{01..36}.mkv
+庆余年第一季/{01..46}.mkv
+=>
+S 庆余年 s1:1-46 s2:1-36
+
+== 名字后面直接跟数字的剧
+狂飙/狂飙{01..39}.mp4 = 700M
+=>
+S 狂飙 s1:1-39
+
+== 没补零、四十集
+庆余年{1..46}.mp4 = 700M
+=>
+S 庆余年 s1:1-46
+
+== 速度与激情 1–9：是电影
+速度与激情/速度与激情{1..9}.mkv = 12G
+=>
+M 速度与激情 x1
+M 速度与激情2 x1
+M 速度与激情3 x1
+M 速度与激情4 x1
+M 速度与激情5 x1
+M 速度与激情6 x1
+M 速度与激情7 x1
+M 速度与激情8 x1
+M 速度与激情9 x1
+
+== 合集
+哈利波特合集/1.哈利·波特与魔法石 (2001).mkv
+哈利波特合集/2.哈利·波特与密室 (2002).mkv
+=>
+M 哈利·波特与魔法石 y2001 x1
+M 哈利·波特与密室 y2002 x1
+
+== 合集里补了零的序号
+吴京合集/01.流浪地球.mkv = 12G
+吴京合集/02.战狼.mkv = 9G
+=>
+M 流浪地球 x1
+M 战狼 x1
+
+== The Matrix Trilogy
+The Matrix Trilogy (1999-2003)/The.Matrix.1999.2160p.mkv
+The Matrix Trilogy (1999-2003)/The.Matrix.Reloaded.2003.2160p.mkv
+The Matrix Trilogy (1999-2003)/The.Matrix.Revolutions.2003.2160p.mkv
+=>
+M The Matrix y1999 x1
+M The Matrix Reloaded y2003 x1
+M The Matrix Revolutions y2003 x1
+
+== 没有名字的文件用文件夹的名字
+沙丘 (2021)/movie.mkv
+流浪地球2.The.Wandering.Earth.II.2023.2160p/正片.mkv
+Oppenheimer (2023)/00001.mkv
+奥本海默 {tmdb-872585}/Main Feature.mkv
+=>
+M 沙丘 y2021 x1
+M 流浪地球2 | The Wandering Earth II y2023 x1
+M Oppenheimer y2023 x1
+M 奥本海默 tmdb872585 x1
+
+== 中文文件夹、英文文件名的电影
+电影/沙丘2 (2024)/Dune.Part.Two.2024.2160p.UHD.BluRay.mkv
+电影/霸王别姬 (1993)/sparks-fmc-2160p.mkv
+=>
+M 沙丘2 | Dune Part Two y2024 x1
+M 霸王别姬 y1993 x1
+
+== 和文件夹同名的数字片名
+电影/300 (2006)/300.mkv
+电影/1917 (2019)/1917.mkv
+电影/2012 (2009)/2012.mkv
+电影/21/21.mkv
+电影/1917.mkv
+电影/300.mkv
+=>
+M 1917 x1
+M 1917 y2019 x1
+M 2012 y2009 x1
+M 21 x1
+M 300 x1
+M 300 y2006 x1
+
+== CD1、CD2
+无间道 (2002)/CD1/movie.mkv
+无间道 (2002)/CD2/movie.mkv
+=>
+M 无间道 y2002 x1
+M 无间道 y2002 x1
+
+== 上、下
+芳华 (2017)/上.mkv
+芳华 (2017)/下.mkv
+=>
+M 芳华 y2017 x1
+M 芳华 y2017 x1
+
+== 样片、预告、太小的不收
+Dune (2021)/Dune.2021.2160p.mkv = 30G
+Dune (2021)/dune-sample.mkv = 60M
+Dune (2021)/Sample/dune.mkv = 60M
+Dune (2021)/Dune-trailer.mp4 = 90M
+Dune (2021)/广告.mp4 = 5M
+Dune (2021)/花絮/幕后.mkv = 900M
+Dune (2021)/Featurettes/Making.mkv = 900M
+=>
+M Dune y2021 x1
+
+== 动画：字幕组
+动漫/[SubsPlease] Sousou no Frieren - {01..28} (1080p) [ABCD1234].mkv = 1.4G
+动漫/[桜都字幕组] 我推的孩子／Oshi no Ko [{01..11}][1080p].mkv = 500M
+=>
+S Sousou no Frieren s1:1-28
+S 我推的孩子 | Oshi no Ko s1:1-11
+
+== 动画：光盘里的菜单、片头不收，SP 归特别篇
+[VCB-Studio] Violet Evergarden [Ma10p_1080p]/[VCB-Studio] Violet Evergarden [{01..13}][Ma10p_1080p][x265_flac].mkv = 1.5G
+[VCB-Studio] Violet Evergarden [Ma10p_1080p]/[VCB-Studio] Violet Evergarden [NCOP][Ma10p_1080p][x265_flac].mkv = 100M
+[VCB-Studio] Violet Evergarden [Ma10p_1080p]/SPs/[VCB-Studio] Violet Evergarden [Menu01][Ma10p_1080p].mkv = 60M
+[VCB-Studio] Violet Evergarden [Ma10p_1080p]/SPs/[VCB-Studio] Violet Evergarden [SP01][Ma10p_1080p].mkv = 1G
+=>
+S Violet Evergarden s1:1-13 s0:1
+
+== 绝对集数
+海贼王/One Piece - {1085..1090}.mkv = 1.3G
+=>
+S 海贼王 | One Piece s1:1085-1090
+
+== 同一部剧：中文一份、英文一份，名字里都写着
+最后生还者.The.Last.of.Us.S01.2160p/最后生还者.The.Last.of.Us.S01E{01..09}.mkv
+The.Last.of.Us.S02.2160p/The.Last.of.Us.S02E{01..07}.mkv
+=>
+S 最后生还者 | The Last of Us s1:1-9 s2:1-7
+
+== 同名不同年：两部剧
+Battlestar Galactica (1978)/Battlestar.Galactica.S01E{01..03}.mkv
+Battlestar Galactica (2004)/Battlestar.Galactica.S01E{01..03}.mkv
+=>
+S Battlestar Galactica y1978 s1:1-3
+S Battlestar Galactica y2004 s1:1-3
+
+== 重复的集留最大的
+漫长的季节 (2023)/漫长的季节.S01E01.1080p.mkv = 2G
+漫长的季节 (2023)/漫长的季节.S01E01.2160p.mkv = 8G
+漫长的季节 (2023)/漫长的季节.S01E02.1080p.mkv = 2G
+=>
+S 漫长的季节 y2023 s1:1-2
+
+== 一个文件两集
+Friends/Season 10/Friends.S10E17-E18.mkv
+Friends/Season 10/Friends.S10E16.mkv
+=>
+S Friends s10:16-17
+
+== 综艺：第几期上、下
+综艺/再见爱人4/第01期上.mp4
+综艺/再见爱人4/第01期下.mp4
+综艺/再见爱人4/第02期上.mp4
+综艺/再见爱人4/第02期下.mp4
+=>
+S 再见爱人4 s1:1-4
+
+== 大结局没写第几集
+国产剧/狂飙/第{01..03}集.mp4
+国产剧/狂飙/大结局.mp4
+=>
+S 狂飙 s1:1-4
+
+== 按名字放、没写集号的一季
+纪录片/地球脉动/第一季/冰封世界.mkv
+纪录片/地球脉动/第一季/从极地到极地.mkv
+纪录片/地球脉动/第一季/高山.mkv
+=>
+S 地球脉动 s1:1-3
+
+== 剧集文件夹里夹着电影
+Firefly (2002)/Season 1/Firefly.S01E{01..14}.mkv
+Firefly (2002)/Serenity.2005.1080p.mkv
+=>
+M Serenity y2005 x1
+S Firefly y2002 s1:1-14
+
+== 选中的就是那部剧
+@ /dav/漫长的季节
+/dav/漫长的季节/{01..12}.mkv
+=>
+S 漫长的季节 s1:1-12
+
+== 选中的是一季
+@ /dav/庆余年 (2019)/Season 2
+/dav/庆余年 (2019)/Season 2/{01..36}.mkv
+=>
+S 庆余年 y2019 s2:1-36
+
+== 选中的文件夹是分类，影片直接放在下面
+@ /我的坚果云/影视
+/我的坚果云/影视/Dune.2021.2160p.mkv
+/我的坚果云/影视/流浪地球2.2023.mkv
+=>
+M Dune y2021 x1
+M 流浪地球2 y2023 x1
+
+== 规格文件夹隔在中间
+电影/沙丘2 (2024)/4K HDR/movie.mkv
+剧集/庆余年 (2019)/2160p/Season 1/{01..03}.mkv
+=>
+M 沙丘2 y2024 x1
+S 庆余年 y2019 s1:1-3
+
+== 年份、地区、字母分类
+电影/2023/流浪地球2.2023.2160p.mkv
+电影/欧美/D/Dune.2021.2160p.mkv
+电影/国产电影/2024年/热辣滚烫 (2024)/热辣滚烫.mkv
+=>
+M 流浪地球2 y2023 x1
+M 热辣滚烫 y2024 x1
+M Dune y2021 x1
+
+== 同一部电影放在两个文件夹
+4K/Dune.2021.2160p.mkv = 60G
+1080P/Dune (2021)/Dune.2021.1080p.mkv = 12G
+=>
+M Dune y2021 x2
+
+== 高清剧集网的写法
+【高清剧集网发布 www.DDHDTV.com】漫长的季节[全12集][国语配音+中文字幕].The.Long.Season.S01.2023.2160p.WEB-DL.H265.DDP5.1-DDHDTV/The.Long.Season.S01E{01..12}.2023.2160p.WEB-DL.H265.DDP5.1-DDHDTV.mkv
+=>
+S 漫长的季节 | The Long Season y2023 s1:1-12
+
+== 续集不并进第一部
+唐人街探案/唐人街探案.2015.mkv
+唐人街探案/唐人街探案2.2018.mkv
+唐人街探案/唐人街探案3.2021.mkv
+=>
+M 唐人街探案 y2015 x1
+M 唐人街探案2 y2018 x1
+M 唐人街探案3 y2021 x1
+
+== Season 1-3 一起放
+Fleabag.S01-S02.1080p/Fleabag.S01E{01..06}.mkv
+Fleabag.S01-S02.1080p/Fleabag.S02E{01..06}.mkv
+=>
+S Fleabag s1:1-6 s2:1-6
+
+== 名字里写着编号的剧
+剧集/The Last of Us [tmdbid=100088]/Season 01/Episode {01..09}.mkv
+=>
+S The Last of Us tmdb100088 s1:1-9
+
+== 特别篇单独一份：当电影
+电影/黑镜 特别篇 (2014)/黑镜 特别篇 (2014).mkv
+=>
+M 黑镜 特别篇 y2014 x1
+
+== 按日期播的节目
+综艺/The.Daily.Show/The.Daily.Show.2023.05.0{1..4}.1080p.WEB.h264-EDITH.mkv = 900M
+综艺/The.Daily.Show/The.Daily.Show.2023.05.02.720p.WEB.h264-EDITH.mkv = 500M
+综艺/The.Daily.Show/The.Daily.Show.2024.01.08.1080p.WEB.h264-EDITH.mkv = 900M
+=>
+S The Daily Show s2023:1-4 s2024:1
+
+== 只写了日期，放在节目的文件夹里
+综艺/天天向上/20200105.mp4 = 900M
+综艺/天天向上/20200112.mp4 = 900M
+综艺/天天向上/20210103.mp4 = 900M
+=>
+S 天天向上 s2020:1-2 s2021:1
+
+== 季里面按日期
+综艺/奔跑吧 (2017)/第五季/20210423.mkv
+综艺/奔跑吧 (2017)/第五季/20210430.mkv
+=>
+S 奔跑吧 y2017 s5:1-2
+
+== 自己拍的：同一天好几段，一段都不少
+旅行 (2023)/VID_20230506_120000.mp4 = 300M
+旅行 (2023)/VID_20230506_130000.mp4 = 200M
+旅行 (2023)/VID_20230507_090000.mp4 = 400M
+=>
+S 旅行 y2023 s2023:1-3
+
+== 带日期的单独一份：当电影
+电影/WWE.WrestleMania.39.2023.04.01.1080p.WEB.h264-HEEL.mkv
+电影/20230506.mkv
+=>
+M WWE WrestleMania 39 2023-04-01 x1
+M 20230506 x1
+
+== 集名像年份：不当剧的年份
+剧集/For All Mankind/For.All.Mankind.S01E01.1080p.mkv
+剧集/For All Mankind/For.All.Mankind.S01E02.1080p.mkv
+剧集/For All Mankind/For.All.Mankind.S01E03.1969.1080p.mkv
+剧集/For All Mankind/For.All.Mankind.S01E04.1080p.mkv
+=>
+S For All Mankind s1:1-4
+
+== 各季写着自己的年份：剧的年份是最早那一季的
+剧集/Severance.S02.2025.2160p/Severance.S02E{01..10}.2025.2160p.mkv
+剧集/Severance.S01.2022.2160p/Severance.S01E{01..09}.2022.2160p.mkv
+=>
+S Severance y2022 s1:1-9 s2:1-10
+
+== 名字是 NFD 的（Mac 拷过去的）
+Séries/Dix pour cent/Dix.pour.cent.S01E{01..06}.mkv
+Séries/Les Bracelets Rouges/Les.Bracelets.Rouges.S01E01.mkv
+Films/Amélie (2001)/Amélie (2001).mkv
+=>
+M Amélie y2001 x1
+S Dix pour cent s1:1-6
+S Les Bracelets Rouges s1:1
+
+== 一个文件夹一集
+剧集/The.Bear.S02E01.Beef.2160p.DSNP.WEB-DL/The.Bear.S02E01.Beef.2160p.DSNP.WEB-DL.mkv
+剧集/The.Bear.S02E02.Pasta.2160p.DSNP.WEB-DL/The.Bear.S02E02.Pasta.2160p.DSNP.WEB-DL.mkv
+剧集/The.Bear.S02E03.Sundae.2160p.DSNP.WEB-DL/3f2a9c.mkv
+=>
+S The Bear s2:1-3
+
+== 选中的就是一部剧的文件夹
+@ /media/tv/漫长的季节 (2023)
+/media/tv/漫长的季节 (2023)/{01..12}.mkv
+=>
+S 漫长的季节 y2023 s1:1-12
+
+== 选中的就是季的文件夹
+@ /media/tv/Dark (2017)/Season 2
+/media/tv/Dark (2017)/Season 2/{01..08}.mkv
+=>
+S Dark y2017 s2:1-8
+
+== 网盘：繁花
+影视分享/国剧/繁花（2023）30集全 4K 国语中字/{01..30}.mp4 = 2G
+=>
+S 繁花 y2023 s1:1-30
+
+== 网盘：老友记
+美剧/老友记1-10季 全/老友记第一季/{01..24}.mkv = 400M
+美剧/老友记1-10季 全/老友记第二季/{01..24}.mkv = 400M
+=>
+S 老友记 s1:1-24 s2:1-24
+
+== 网盘：权游
+美剧/权力的游戏 1-8季 1080P 中英双字/第1季/权力的游戏.第1季.E{01..10}.mkv
+美剧/权力的游戏 1-8季 1080P 中英双字/第2季/权力的游戏.第2季.E{01..10}.mkv
+=>
+S 权力的游戏 s1:1-10 s2:1-10
+
+== 网盘：甄嬛传
+国剧/甄嬛传 76集 DVD收藏版/{1..76}.mkv = 500M
+=>
+S 甄嬛传 s1:1-76
+
+== 网盘：哈利波特全集
+电影/哈利波特1-8 4K/1.哈利波特与魔法石.mkv
+电影/哈利波特1-8 4K/2.哈利波特与密室.mkv
+电影/哈利波特1-8 4K/3.哈利波特与阿兹卡班的囚徒.mkv
+电影/哈利波特1-8 4K/7.哈利波特与死亡圣器(上).mkv
+电影/哈利波特1-8 4K/8.哈利波特与死亡圣器(下).mkv
+=>
+M 哈利波特与魔法石 x1
+M 哈利波特与密室 x1
+M 哈利波特与阿兹卡班的囚徒 x1
+M 哈利波特与死亡圣器 (上) x1
+M 哈利波特与死亡圣器 (下) x1
+
+== 网盘：漫威时间线
+漫威/01.美国队长1：复仇者先锋（2011）.mkv
+漫威/02 惊奇队长 2019.mkv
+漫威/03.钢铁侠1（2008）.mkv
+漫威/04.钢铁侠2（2010）.mkv
+漫威/复仇者联盟4：终局之战.mkv
+=>
+M 美国队长1：复仇者先锋 y2011 x1
+M 惊奇队长 y2019 x1
+M 钢铁侠 y2008 x1
+M 钢铁侠2 y2010 x1
+M 复仇者联盟4：终局之战 x1
+
+== 网盘：阿里云盘来源
+来自：分享/长相思 第一季 (2023)/01 4K.mp4
+来自：分享/长相思 第一季 (2023)/02 4K.mp4
+来自：分享/长相思 第二季 (2024)/01 4K.mp4
+=>
+S 长相思 y2023 s1:1-2 s2:1
+
+== 网盘：单文件电影直接在分享根
+来自分享/飞驰人生2.2024.4K.mkv
+来自分享/第二十条/第二十条.mkv
+来自分享/热辣滚烫 4K/热辣滚烫.4K.HDR.mkv
+来自分享/热辣滚烫 4K/热辣滚烫.1080p.mkv
+=>
+M 热辣滚烫 x2
+M 第二十条 x1
+M 飞驰人生2 y2024 x1
+
+== 网盘：韩剧
+韩剧/黑暗荣耀/第一部/黑暗荣耀.E{01..08}.mkv
+韩剧/黑暗荣耀/第二部/黑暗荣耀.E{09..16}.mkv
+=>
+S 黑暗荣耀 s1:1-16
+
+== 网盘：日漫 分季
+动漫/鬼灭之刃/鬼灭之刃 第一季/鬼灭之刃 {01..26}.mp4 = 300M
+动漫/鬼灭之刃/鬼灭之刃 无限列车篇/鬼灭之刃 无限列车篇 {01..07}.mp4 = 300M
+动漫/鬼灭之刃/鬼灭之刃 游郭篇/{01..11}.mp4 = 300M
+动漫/鬼灭之刃/鬼灭之刃 剧场版 无限列车篇.mkv
+=>
+M 鬼灭之刃 剧场版 无限列车篇 x1
+S 鬼灭之刃 无限列车篇 s1:1-7
+S 鬼灭之刃 游郭篇 s1:1-11
+S 鬼灭之刃 s1:1-26
+
+== 网盘：纪录片
+纪录片/地球脉动 第三季 Planet Earth III (2023)/Planet.Earth.III.S01E{01..08}.2160p.mkv
+纪录片/蓝色星球2/蓝色星球2.{01..07}.mkv
+=>
+S 地球脉动 | Planet Earth III y2023 s1:1-8
+S 蓝色星球2 s1:1-7
+
+== 网盘：综艺
+综艺/乘风2024/第1期上.mp4 = 900M
+综艺/乘风2024/第1期下.mp4 = 900M
+综艺/乘风2024/第2期.mp4 = 900M
+=>
+S 乘风 y2024 s1:1-3
+
+== 网盘：儿童
+儿童/汪汪队立大功 第1-9季/第一季/01 .mp4 = 100M
+儿童/汪汪队立大功 第1-9季/第一季/02 .mp4 = 100M
+儿童/小猪佩奇/中文版/第1季/小猪佩奇第1季{01..52}.mp4 = 50M
+儿童/小猪佩奇/英文版/Season 1/Peppa Pig S01E{01..52}.mp4 = 50M
+=>
+S 小猪佩奇 | Peppa Pig s1:1-52
+S 汪汪队立大功 s1:1-2
+
+== 网盘：多版本
+电影/沙丘2 4K/沙丘2.Dune.Part.Two.2024.2160p.DV.mkv = 60G
+电影/沙丘2 4K/沙丘2.Dune.Part.Two.2024.2160p.HDR10.mkv = 50G
+电影/沙丘2 4K/沙丘2.Dune.Part.Two.2024.1080p.mkv = 12G
+=>
+M 沙丘2 | Dune Part Two y2024 x3
+
+== 网盘：分季电影
+电影/碟中谍系列/碟中谍1.1996.mkv
+电影/碟中谍系列/碟中谍2.2000.mkv
+电影/碟中谍系列/碟中谍7：致命清算（上） (2023).mkv
+电影/碟中谍系列/碟中谍8：最终清算 (2025).mkv
+=>
+M 碟中谍 y1996 x1
+M 碟中谍2 y2000 x1
+M 碟中谍7：致命清算 (上) y2023 x1
+M 碟中谍8：最终清算 y2025 x1
+
+== 网盘：emby 刮削
+TV/凡人修仙传 (2020) {tmdb-106449}/Season 1/凡人修仙传 - S01E{01..21}.mkv
+TV/凡人修仙传 (2020) {tmdb-106449}/Season 2/凡人修仙传 - S02E{22..50}.mkv
+TV/凡人修仙传 (2020) {tmdb-106449}/Specials/凡人修仙传 - S00E01 - 特别篇.mkv
+=>
+S 凡人修仙传 y2020 tmdb106449 s1:1-21 s2:22-50 s0:1
+
+== 网盘：季号写在每集的文件夹
+剧/The.Penguin.S01.2160p/The.Penguin.S01E01.2160p/The.Penguin.S01E01.2160p.mkv
+剧/The.Penguin.S01.2160p/The.Penguin.S01E02.2160p/The.Penguin.S01E02.2160p.mkv
+=>
+S The Penguin s1:1-2
+
+== 网盘：直接叫电影名的文件夹里很多规格
+电影/奥本海默/4K REMUX/Oppenheimer.2023.2160p.REMUX.mkv = 80G
+电影/奥本海默/1080P/Oppenheimer.2023.1080p.mkv = 12G
+=>
+M Oppenheimer y2023 x2
+
+== 网盘：剧场版放在剧的文件夹
+动漫/名侦探柯南/TV/名侦探柯南 {0001..0030}.mp4 = 300M
+动漫/名侦探柯南/剧场版/名侦探柯南 M01 引爆摩天楼 (1997).mkv
+动漫/名侦探柯南/剧场版/名侦探柯南 M02 第14个目标 (1998).mkv
+=>
+M 名侦探柯南M01引爆摩天楼 y1997 x1
+M 名侦探柯南M02第14个目标 y1998 x1
+S 名侦探柯南 s1:1-30
+
+== 网盘：课程、演唱会
+其他/周杰伦演唱会 2023 上海站.mkv
+其他/五月天.诺亚方舟.演唱会.2013.1080p.mkv
+=>
+M 五月天 诺亚方舟 演唱会 y2013 x1
+M 周杰伦演唱会 y2023 x1
+
+== 网盘：朋友发的
+朋友发的/长相思 第一季/01 4K.mp4
+朋友发的/长相思 第二季/01 4K.mp4
+=>
+S 长相思 s1:1 s2:1
+
+== 网盘：中文大文件夹
+最后生还者/The.Last.of.Us.S01.2160p/The.Last.of.Us.S01E{01..09}.mkv
+最后生还者/The.Last.of.Us.S02.2160p/The.Last.of.Us.S02E{01..07}.mkv
+=>
+S 最后生还者 | The Last of Us s1:1-9 s2:1-7
+
+== 网盘：夸克
+夸克上传文件/来自：分享/庆余年 第二季 (2024) 4K 高码率 全36集/庆余年.第二季.第{01..36}集.4K.mp4
+=>
+S 庆余年 y2024 s2:1-36
+
+== 网盘：一集一个版本号
+剧集/大奉打更人 (2024)/大奉打更人.S01E{01..40}.2024.2160p.60fps.WEB-DL.H265.10bit.AAC-某某.mp4
+剧集/大奉打更人 (2024)/大奉打更人.S01E41.END.2024.2160p.mp4
+=>
+S 大奉打更人 y2024 s1:1-41
+
+== 网盘：大写SP
+动漫/进击的巨人/进击的巨人 S1/进击的巨人 S01E{01..25}.mkv
+动漫/进击的巨人/进击的巨人 S1/SP/进击的巨人 SP{01..03}.mkv
+动漫/进击的巨人/进击的巨人 OAD/进击的巨人 OAD{01..05}.mkv
+动漫/进击的巨人/进击的巨人 最终季/进击的巨人 S04E{01..28}.mkv
+=>
+S 进击的巨人 s1:1-25 s4:1-28 s0:1-8
+
+== 网盘：无中文名英文剧
+Shows/Better.Call.Saul.S01-S06.COMPLETE.1080p/Better.Call.Saul.S01/Better.Call.Saul.S01E{01..10}.mkv
+Shows/Better.Call.Saul.S01-S06.COMPLETE.1080p/Better.Call.Saul.S02/Better.Call.Saul.S02E{01..10}.mkv
+=>
+S Better Call Saul s1:1-10 s2:1-10
+
+== 网盘：Plex 剧
+TV Shows/Doctor Who (1963)/Season 01/Doctor Who (1963) - s01e{01..04} - An Unearthly Child.mkv
+TV Shows/Doctor Who (2005)/Season 01/Doctor Who (2005) - s01e{01..13}.mkv
+=>
+S Doctor Who y1963 s1:1-4
+S Doctor Who y2005 s1:1-13
+
+== 网盘：电影在年份文件夹
+电影/2023/奥本海默.mkv
+电影/2023/芭比.mkv
+电影/2024/沙丘2/沙丘2.mkv
+=>
+M 奥本海默 x1
+M 芭比 x1
+M 沙丘2 x1
+
+== 网盘：单文件夹许多片
+Movies/A-D/Alien (1979).mkv
+Movies/A-D/Aliens (1986).mkv
+Movies/E-H/Heat (1995)/Heat (1995) Bluray-1080p.mkv
+Movies/T/The Thing (1982)/The Thing (1982) [imdbid-tt0084787] - [Bluray-2160p].mkv
+=>
+M Alien y1979 x1
+M Aliens y1986 x1
+M Heat y1995 x1
+M The Thing y1982 x1
+
+== 网盘：REMUX 原盘名
+电影/The.Shawshank.Redemption.1994.2160p.UHD.Blu-ray.REMUX.HEVC.DTS-HD.MA5.1-GRP/The.Shawshank.Redemption.1994.2160p.UHD.Blu-ray.REMUX.HEVC.DTS-HD.MA5.1-GRP.mkv
+电影/肖申克的救赎.1994/肖申克的救赎.The.Shawshank.Redemption.1994.1080p.mkv
+=>
+M 肖申克的救赎 | The Shawshank Redemption y1994 x2
+
+== 网盘：国配双版本
+电影/千与千寻 (2001)/千与千寻.国语.mkv
+电影/千与千寻 (2001)/千与千寻.日语.mkv
+=>
+M 千与千寻 y2001 x2
+
+== 网盘：预告混在里面
+电影/封神第一部：朝歌风云 (2023)/封神第一部：朝歌风云 (2023).mkv
+电影/封神第一部：朝歌风云 (2023)/封神第一部：朝歌风云 (2023)-trailer.mkv
+电影/封神第一部：朝歌风云 (2023)/封神第二部预告.mp4
+=>
+M 封神第一部：朝歌风云 y2023 x1

@@ -570,6 +570,7 @@ final class LivePlayback {
         state = .loading
         // 停下时地址还没要来：接着等，来了就放
         guard player.currentItem != nil else { return }
+        PlaybackAudio.open("live")
         player.play()
         watch(index, token)
     }
@@ -731,6 +732,7 @@ final class LivePlayback {
         let hold = state == .paused
         if !hold { state = .loading }
         player.replaceCurrentItem(with: item)
+        PlaybackAudio.open("live")
         if !hold { player.play() }
         loadCaptions(item, i, mine)
         if !hold { watch(i, mine) }

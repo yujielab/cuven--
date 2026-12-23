@@ -132,6 +132,7 @@ final class TrailerDeck {
         usage.flush(item)                            // 上一段最后那一截先结清
         player.replaceCurrentItem(with: item)
         player.isMuted = muted
+        PlaybackAudio.open("trailer")
         player.play()
     }
 

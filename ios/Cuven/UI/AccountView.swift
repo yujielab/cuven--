@@ -208,7 +208,7 @@ struct AvatarViewer: View {
 ///   顶替以前那颗「个人档案」胶囊钮和它推进去的那一页（那一页的「登录方式」「登录时间」挪到「登录与安全」）；
 /// · 下面每一组是一行粗体的组名 + 一张圆角 26 的半透明卡，卡里一行一项：左边一枚灰色符号，标题 + 一行灰色说明，右边「›」、开关或数值；
 /// · 往上滚过头部，名字接到导航栏里；当弹层用时右上是系统的关闭钮（iOS 26 的玻璃圆钮），当标签页时没有。
-/// 内容：个人资料卡、网络、使用洞察（含「清除缓存」）、观看（含「小组件」页、新片上架通知；「清除继续观看」在「继续观看」那一页里）、播放、语言（界面语言、首选音轨、首选字幕）、兼容性（只有旧机型有）、反馈（报告问题、晃动开关）、登录与安全（「片库」「关于」「存储」三组用户要求移除 / 并走），最底下单独一张「退出登录」（先用系统的确认：C44、C47；文案照网页版）。
+/// 内容：个人资料卡、网络、使用洞察（含「清除缓存」）、观看（含「我的服务器」「小组件」两页、新片上架通知；「清除继续观看」在「继续观看」那一页里）、播放、语言（界面语言、首选音轨、首选字幕）、兼容性（只有旧机型有）、反馈（报告问题、晃动开关）、登录与安全（「片库」「关于」「存储」三组用户要求移除 / 并走），最底下单独一张「退出登录」（先用系统的确认：C44、C47；文案照网页版）。
 /// 「新片上架通知」打开的那一刻才向系统要权限（C78、C79）；系统里关着就多一行「打开设置」（C97）。
 struct AccountView: View {
     /// 是标签栏「我的」那一页（不是弹层）：没有关闭钮
@@ -450,6 +450,20 @@ struct AccountView: View {
             }
             .buttonStyle(AccountRowPress())
             AccountDivider()
+            // 用户自己的 WebDAV / Emby / Jellyfin，里面的影片并进片库（用户要求 2026-12-22；ExternalServersView.swift）
+            if !DemoData.enabled {
+                NavigationLink {
+                    ExternalServersView(tint: tint)
+                        .duoHidesTabBar()
+                        .dsSoftTopEdge()
+                        .blurPopPage()
+                } label: {
+                    AccountRow(icon: "server.rack", title: L("我的服务器"), subtitle: "WebDAV · Emby · Jellyfin") { AccountChevron() }
+                }
+                .buttonStyle(AccountRowPress())
+                .accessibilityIdentifier("account-servers")
+                AccountDivider()
+            }
             // 「一起看邀请」那一行按用户要求移除（2026-12-21：一起看的邀请是即时弹窗，不用到这里翻）
             // 小组件页（用户要求专门一页：上方无缝形变的预览、底部小 / 中 / 大滑块；WidgetPreview.swift）
             NavigationLink {

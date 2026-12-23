@@ -407,6 +407,8 @@ final class WatchParty {
     /// 再按用户名或电子邮件邀请；邀请成了打开等候室（看着谁进来、一起开始）。不成返回说给人听的一句（输入框里抖一下、显示它）
     func hostAndInvite(_ req: PlayRequest, poster: URL?, model: AppModel, to: String) async -> String? {
         if DemoData.enabled { return L("演示模式下无法使用一起看。") }
+        // 外接影片只有这台设备连得上那台服务器（详情页上本来就没有这个入口）
+        if ExternalPath.isExternal(req.path) { return L("无法一起看这部影片。") }
         // 遥测：发起一起看
         Telemetry.shared.event("watchparty", "host")
         if !(inRoom && phase != .watching && media?.path == req.path && code != nil) {
@@ -1387,7 +1389,7 @@ final class WatchParty {
                 // 断了很久、自己看自己的：自己接着放，连上以后再说（见 catchUpEpisode）
                 state = PlayState(playing: loosened, pos: 0, at: serverNow(), byID: meID, cause: "media", seq: state.seq)
                 sendJSON(["t": "media", "media": Self.json(nm)])
-            } else if wireTitle(request) != m.title {
+            } else if wireTitle(request) != m.title || ExternalPath.isExternal(request.path) {
                 // 在一起看的播放器里开始看别的片子（半折面板的「继续观看」）：离开这次一起看（别人接着看原来那部）
                 leave()
                 showNotice(L("你开始观看其他影片，已离开一起看。"))

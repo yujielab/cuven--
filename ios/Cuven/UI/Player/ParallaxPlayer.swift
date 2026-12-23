@@ -816,7 +816,8 @@ struct ParallaxSurface: UIViewRepresentable {
 
 /// 画面最下面一小条字（用户要求 2026-12-19「提示应该出现在下方不遮挡内容，不再提醒用户未检测到面容等等」）：
 /// 打开摄像头、校准、看不到脸都不出字——追踪自己处理（看不到脸先停住、再慢慢回正中，找回来平滑过渡，见 HeadTracker）。
-/// 只剩用户得自己动手、或者得知道为什么停了的：没给相机权限、设备太热、分屏时摄像头被收回
+/// 只剩用户得自己动手、或者得知道为什么停了的：没给相机权限、打不开、分屏时摄像头被收回。
+/// 过热停下的只在刚停时说一句，几秒后自己消失（ParallaxNote），不一直挂着（用户反馈 2026-12-23「一直提示温度过高」）
 struct ParallaxStatusBadge: View {
     private let tracker = HeadTracker.shared
     private let note = ParallaxNote.shared
@@ -838,27 +839,12 @@ struct ParallaxStatusBadge: View {
 
     private var text: String? {
         switch tracker.status {
-        case .off, .tracking:
+        case .off, .tracking, .unavailable(.tooHot):
             return note.text
         case .starting, .calibrating, .noFace:
             return nil
-        case .denied:
-            return L("视差需要使用相机。请前往「设置」>「Cuven」打开「相机」。")
-        case .unavailable(let m):
-            return Self.plain(m)
-        }
-    }
-
-    /// HeadTracker 给的原因（那个文件只读）在这里换成 Apple 式的说法；认不出来的照原样
-    private static func plain(_ m: String) -> String {
-        switch m {
-        case "设备太热，视差先停了": return L("设备温度过高，视差已暂停。")
-        case "前置摄像头打不开": return L("无法打开前置摄像头。")
-        default:
-            if m.hasPrefix("前置摄像头暂时被系统收回") {
-                return L("使用分屏浏览、台前调度或通话时，前置摄像头暂时不可用。恢复后会自动继续。")
-            }
-            return m
+        case .denied, .unavailable:
+            return tracker.status.stopText
         }
     }
 }
@@ -1118,6 +1104,8 @@ struct ParallaxMovieScreen: View {
     /// 舒适光学系统的一句说明（这一次打开里提一次，6 秒后收起）
     @State private var comfortHint = false
     @State private var comfortHintShown = false
+    /// 过热停下那一句说过了（这次打开只说一遍）
+    @State private var heatNoted = false
     /// 视线校准页盖着；校准前在放的话，完了接着放
     @State private var gazeCalibrating = false
     @State private var resumeAfterGaze = false
@@ -1191,7 +1179,13 @@ struct ParallaxMovieScreen: View {
         }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
-        .onChange(of: tracker.status) { maybeComfortHint() }
+        .onChange(of: tracker.status) {
+            maybeComfortHint()
+            if tracker.status == .unavailable(.tooHot), !heatNoted {
+                heatNoted = true
+                ParallaxNote.shared.show(HeadTracker.Stop.tooHot.text, seconds: 5)
+            }
+        }
         .onAppear { scheduleHide() }
         .onDisappear { hideTask?.cancel() }
     }
