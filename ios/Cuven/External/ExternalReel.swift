@@ -654,7 +654,7 @@ actor ExternalReel: ReelService {
     private func picture(_ index: RemuxIndex, _ i: Int, _ k: Int) async throws -> Data {
         let key = "s\(i)/\(k)"
         if let d = shelf[key] { return d }
-        let reader = captions[i] ?? EngineCaptions(), d: Data
+        let reader = captions[i] ?? EngineCaptions(), d: Data?
         captions[i] = reader
         if index.subs[i].hasCues {
             d = try await RemuxSubtitles.pictures(index, sub: i, k, from: file, reader)
@@ -663,9 +663,10 @@ actor ExternalReel: ReelService {
             try Task.checkCancellation()
             // 拆出来过又丢掉了，或者一直没人读到这一段：不等了，这次没有
             guard let now = blocks[i]?[k] else { return RemuxSubtitles.vtt([]) }
-            let before = blocks[i]?[k - 1] ?? []
-            d = await Task.detached(priority: .userInitiated) { RemuxSubtitles.pictures(index, sub: i, k, before: before, blocks: now, reader) }.value
+            d = await RemuxSubtitles.pictures(index, sub: i, k, before: blocks[i]?[k - 1] ?? [], blocks: now, reader)
         }
+        // 没认出来的不记：下次要再认
+        guard let d else { return RemuxSubtitles.vtt([]) }
         put(key, d)
         return d
     }

@@ -35,6 +35,7 @@ final class EngineCaptions: @unchecked Sendable {
     static let codecs = ["S_HDMV/PGS": "hdmv_pgs_subtitle", "S_VOBSUB": "dvd_subtitle", "S_DVBSUB": "dvb_subtitle"]
     static func isPicture(_ codec: String) -> Bool { codec == "xsub" || codecs.values.contains(codec) }
 
+    private static let lane = CaptionLane()
     private let lock = NSLock()
     private var seen: [UInt64: String] = [:]
 
@@ -42,8 +43,14 @@ final class EngineCaptions: @unchecked Sendable {
     private struct Screen { var from: Double, to: Double?; var pictures: [(CaptionPicture, top: Bool)] }
 
     /// blocks：一条轨上挨着的几块（按时间排好，已经去掉压缩），window：这一段管的时刻。
-    /// cut：块不一定全（跟着视频那一遍拆出来的），不知道什么时候消失的到这一段的末尾为止，下一段再接着
-    func cues(_ blocks: [(from: Double, length: Double?, data: Data)], _ s: RemuxIndex.Subtitle, window: (from: Double, to: Double), cut: Bool) -> [RemuxCue] {
+    /// cut：块不一定全（跟着视频那一遍拆出来的），不知道什么时候消失的到这一段的末尾为止，下一段再接着。
+    /// nil：没认出来（卡住了，或者那头不要了），这一段先空着，别记下来
+    func cues(_ blocks: [(from: Double, length: Double?, data: Data)], _ s: RemuxIndex.Subtitle, window: (from: Double, to: Double), cut: Bool) async -> [RemuxCue]? {
+        await Self.lane.run { self.recognize(blocks, s, window, cut) }
+    }
+
+    /// 只在 CaptionLane 上
+    private func recognize(_ blocks: [(from: Double, length: Double?, data: Data)], _ s: RemuxIndex.Subtitle, _ window: (from: Double, to: Double), _ cut: Bool) -> [RemuxCue] {
         #if canImport(CuvenVx)
         let head = [UInt8](s.head ?? Data())
         guard let reader = Self.reader, let decoder = vx_caption_open(s.codec ?? "", head, Int32(head.count)) else { return [] }
@@ -134,6 +141,71 @@ final class EngineCaptions: @unchecked Sendable {
         // 第一节是 PCS：类型、长度、宽、高、帧率、编号、状态（0 = 接着前面的）
         let b = [UInt8](d.prefix(11))
         return b.count < 11 || b[0] != 0x16 || b[10] & 0xC0 != 0
+    }
+}
+
+/// 认字单独占一条线程，一段一段来。系统的认字（Vision）是堵着等的，自己的活儿还要借别的线程：在 Swift 公用的那几条
+/// （几个核就几条）上几段一起认，全堵在里面就谁也走不下去，连画面的请求都没人答
+final class CaptionLane: @unchecked Sendable {
+    /// 一段认了这么久（秒）还没好就是卡死了：它和排在后面的都不等了，字幕空着，画面照放
+    static var patience = 10.0
+
+    private let queue = DispatchQueue(label: "cuven.captions", qos: .userInitiated, autoreleaseFrequency: .workItem)
+    private let lock = NSLock()
+    /// 手上这段从什么时候认起
+    private var since: Date?
+
+    private func sync<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
+
+    /// 手上那段还能等多久
+    private var left: Double { Self.patience - (sync { since }.map { Date().timeIntervalSince($0) } ?? 0) }
+
+    /// nil：不等了，或者那头不要了（还没轮到的就不认了）
+    func run(_ body: @escaping () -> [RemuxCue]) async -> [RemuxCue]? {
+        guard left > 0 else { return nil }
+        let seat = Seat()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { c in
+                seat.sit(c)
+                queue.async { [self] in
+                    guard !seat.isOver else { return }
+                    sync { since = Date() }
+                    let cues = body()
+                    sync { since = nil }
+                    seat.give(cues)
+                }
+                look(seat)
+            }
+        } onCancel: {
+            seat.give(nil)
+        }
+    }
+
+    /// 手上那段认得太久了就不等；还早的到时候再来看一眼
+    private func look(_ seat: Seat) {
+        guard !seat.isOver else { return }
+        let left = left
+        guard left > 0 else { return seat.give(nil) }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + left) { self.look(seat) }
+    }
+
+    /// 等着的那一位：认好了、不等了，谁先来算谁的
+    private final class Seat: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiter: CheckedContinuation<[RemuxCue]?, Never>?
+        private var over = false
+
+        private func sync<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
+
+        var isOver: Bool { sync { over } }
+        func sit(_ c: CheckedContinuation<[RemuxCue]?, Never>) { if sync({ waiter = c; return over }) { give(nil) } }
+        func give(_ cues: [RemuxCue]?) {
+            let c = sync { () -> CheckedContinuation<[RemuxCue]?, Never>? in
+                defer { (waiter, over) = (nil, true) }
+                return waiter
+            }
+            c?.resume(returning: cues)
+        }
     }
 }
 

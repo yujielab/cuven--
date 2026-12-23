@@ -58,13 +58,15 @@ import CoreMedia
 import CoreVideo
 import VideoToolbox
 
-/// 手机的硬件编码器
+/// 手机的硬件编码器。和它打交道都在它自己的一条线上，这边最多等十秒：系统那头卡住了就报错、扔掉它，下次另开一个，
+/// 不陪着它一直等（播放器会一直转圈）
 final class EngineHardware: EngineEncoder {
     let isHEVC: Bool
     let bitrate: Int
     private(set) var config = Data()
     private let canvas: EngineCanvas
     private var session: VTCompressionSession?
+    private var queue = EngineHardware.line()
     private var last: CVPixelBuffer?
     /// 给编码器的时间只管往前走：片子里往回跳了，它不用重开
     private var stamp: Int64 = 0
@@ -73,6 +75,8 @@ final class EngineHardware: EngineEncoder {
     private let lock = NSLock()
     private var ready: [EngineCoded] = []
     private var failure: OSStatus = noErr
+    /// 第几个编码器：卡住扔掉了的那个，晚回来的不要
+    private var life = 0
 
     init(_ canvas: EngineCanvas) throws {
         self.canvas = canvas
@@ -86,12 +90,48 @@ final class EngineHardware: EngineEncoder {
         last = nil
     }
 
-    deinit { if let session { VTCompressionSessionInvalidate(session) } }
+    deinit { if let session { queue.async { VTCompressionSessionInvalidate(session) } } }
 
     private func sync<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
 
+    private static func line() -> DispatchQueue { DispatchQueue(label: "cuven.engine.encoder", qos: .userInitiated) }
+    private final class Answer<T> { var value: T? }
+    /// 等了十秒还没动静
+    struct Stuck: Error {}
+
+    /// 到编码器那条线上做，等它做完
+    @discardableResult
+    private func wait<T>(_ body: @escaping () -> T) throws -> T {
+        let done = DispatchSemaphore(value: 0), answer = Answer<T>()
+        queue.async {
+            answer.value = body()
+            done.signal()
+        }
+        // 一小截一小截地等：切到后台停住的那一阵不算
+        for _ in 0..<100 {
+            if done.wait(timeout: .now() + 0.1) == .success, let v = answer.value { return v }
+        }
+        if let session { queue.async { VTCompressionSessionInvalidate(session) } }
+        (session, queue) = (nil, Self.line())
+        sync { (ready, failure, life) = ([], noErr, life + 1) }
+        throw Stuck()
+    }
+
+    /// 这个不要了
+    private func discard() throws {
+        guard let s = session else { return }
+        session = nil
+        try wait { VTCompressionSessionInvalidate(s) }
+    }
+
     private func opened() throws -> VTCompressionSession {
         if let session { return session }
+        let s = try wait { [self] in Result { try made() } }.get()
+        session = s
+        return s
+    }
+
+    private func made() throws -> VTCompressionSession {
         let format = isHEVC ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let pixels: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: format, kCVPixelBufferWidthKey: canvas.width, kCVPixelBufferHeightKey: canvas.height,
                                        kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
@@ -120,7 +160,6 @@ final class EngineHardware: EngineEncoder {
         // 有的机型不认其中一两样：不认就按它自己的来
         for (key, value) in wanted { VTSessionSetProperty(s, key: key, value: value as CFTypeRef) }
         VTCompressionSessionPrepareToEncodeFrames(s)
-        session = s
         return s
     }
 
@@ -191,14 +230,14 @@ final class EngineHardware: EngineEncoder {
         for attempt in 0..<2 {
             let fresh = session == nil, s = try patient()
             let options = key || fresh ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
-            let status = VTCompressionSessionEncodeFrame(s, imageBuffer: buffer, presentationTimeStamp: CMTime(value: stamp, timescale: 1_000_000), duration: .invalid,
-                                                         frameProperties: options, infoFlagsOut: nil) { [weak self] status, flags, sample in
-                self?.collect(status, flags, sample, t)
+            let back: (OSStatus, VTEncodeInfoFlags, CMSampleBuffer?) -> Void = { [weak self, life] in self?.collect($0, $1, $2, t, life) }
+            let status = try wait { [stamp] in
+                VTCompressionSessionEncodeFrame(s, imageBuffer: buffer, presentationTimeStamp: CMTime(value: stamp, timescale: 1_000_000), duration: .invalid,
+                                                frameProperties: options, infoFlagsOut: nil) { back($0, $1, $2) }
             }
             if status == noErr { return }
             // 切到后台时系统把编码器收走了：重开一个再试
-            VTCompressionSessionInvalidate(s)
-            session = nil
+            try discard()
             if attempt == 1 { throw Failure(status: status) }
         }
     }
@@ -206,15 +245,15 @@ final class EngineHardware: EngineEncoder {
     /// 在后台时开不了编码器：等一会儿再试，回到前台就好了
     private func patient() throws -> VTCompressionSession {
         for _ in 0..<40 {
-            do { return try opened() } catch { Thread.sleep(forTimeInterval: 0.25) }
+            do { return try opened() } catch is Failure { Thread.sleep(forTimeInterval: 0.25) }
         }
         return try opened()
     }
 
     // MARK: 出
 
-    private func collect(_ status: OSStatus, _ flags: VTEncodeInfoFlags, _ sample: CMSampleBuffer?, _ t: Int64) {
-        guard status == noErr else { return sync { failure = status } }
+    private func collect(_ status: OSStatus, _ flags: VTEncodeInfoFlags, _ sample: CMSampleBuffer?, _ t: Int64, _ life: Int) {
+        guard status == noErr else { return sync { if life == self.life { failure = status } } }
         guard let sample, !flags.contains(.frameDropped), let block = CMSampleBufferGetDataBuffer(sample) else { return }
         let n = CMBlockBufferGetDataLength(block)
         var d = Data(count: n)
@@ -226,7 +265,7 @@ final class EngineHardware: EngineEncoder {
            let c = atoms[isHEVC ? "hvcC" : "avcC"] as? Data {
             config = c
         }
-        sync { ready.append(EngineCoded(t: t, key: key, data: d)) }
+        sync { if life == self.life { ready.append(EngineCoded(t: t, key: key, data: d)) } }
     }
 
     func take() throws -> [EngineCoded] {
@@ -235,15 +274,14 @@ final class EngineHardware: EngineEncoder {
             return (ready, failure)
         }
         guard bad == noErr else {
-            if let session { VTCompressionSessionInvalidate(session) }
-            session = nil
+            try discard()
             throw Failure(status: bad)
         }
         return out
     }
 
     func finish() throws {
-        if let session { VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid) }
+        if let session { try wait { VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid) } }
     }
 }
 #endif

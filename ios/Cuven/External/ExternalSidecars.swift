@@ -192,7 +192,7 @@ final class SidecarPictures: @unchecked Sendable {
     private let duration: Double
     private let reader = EngineCaptions()
     private let lock = NSLock()
-    private var read: [Int: Task<[RemuxCue], Never>] = [:]
+    private var read: [Int: Task<[RemuxCue]?, Never>] = [:]
 
     var count: Int { screens.count }
 
@@ -241,20 +241,30 @@ final class SidecarPictures: @unchecked Sendable {
     /// 从 from 到 to 这一段里有哪几句（跨着两段的两边都给，时间是整句的）
     func cues(from: Double, to: Double) async -> [RemuxCue] {
         let t = job(from, to)
-        return await t.value
+        if let c = await t.value { return c }
+        forget(from, t)
+        return []
     }
 
-    private func job(_ from: Double, _ to: Double) -> Task<[RemuxCue], Never> {
+    private func job(_ from: Double, _ to: Double) -> Task<[RemuxCue]?, Never> {
         lock.lock()
         defer { lock.unlock() }
         let key = Int((from * 1000).rounded())
         if let t = read[key] { return t }
-        let t = Task.detached(priority: .userInitiated) { self.make(from, to) }
+        let t = Task.detached(priority: .userInitiated) { await self.make(from, to) }
         read[key] = t
         return t
     }
 
-    private func make(_ from: Double, _ to: Double) -> [RemuxCue] {
+    /// 没认出来的（EngineCaptions.cues）不记：下次要再认
+    private func forget(_ from: Double, _ t: Task<[RemuxCue]?, Never>) {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = Int((from * 1000).rounded())
+        if read[key] == t { read[key] = nil }
+    }
+
+    private func make(_ from: Double, _ to: Double) async -> [RemuxCue]? {
         let end = screens.firstIndex { $0.from >= to } ?? screens.count
         guard end > 0 else { return [] }
         // 从这一段开始时还在屏幕上的那一屏起；只写了变动的，再往前找到能单独解的
@@ -264,6 +274,6 @@ final class SidecarPictures: @unchecked Sendable {
         let blocks = (first..<end).map { i in
             (from: screens[i].from, length: i + 1 < screens.count ? screens[i + 1].from - screens[i].from : nil as Double?, data: block(screens[i]))
         }
-        return SubtitleClean.clean(reader.cues(blocks, sub, window: (from, to), cut: false), duration: duration, partial: true)
+        return await reader.cues(blocks, sub, window: (from, to), cut: false).map { SubtitleClean.clean($0, duration: duration, partial: true) }
     }
 }

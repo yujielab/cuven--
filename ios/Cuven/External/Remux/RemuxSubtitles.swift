@@ -73,8 +73,8 @@ enum RemuxSubtitles {
 
     // MARK: 图形的
 
-    /// Cues 里写了每一块在哪儿的：只读这一段要的那几块，一块管到下一块为止
-    static func pictures(_ index: RemuxIndex, sub i: Int, _ segment: Int, from source: RemuxSource, _ captions: EngineCaptions) async throws -> Data {
+    /// Cues 里写了每一块在哪儿的：只读这一段要的那几块，一块管到下一块为止。nil：没认出来（EngineCaptions.cues）
+    static func pictures(_ index: RemuxIndex, sub i: Int, _ segment: Int, from source: RemuxSource, _ captions: EngineCaptions) async throws -> Data? {
         guard index.subs.indices.contains(i), (0..<index.segmentCount).contains(segment) else { return vtt([]) }
         let s = index.subs[i], (from, to) = window(index, segment)
         let all = stride(from: 0, to: s.positions.count - 3, by: 4).map {
@@ -98,16 +98,16 @@ enum RemuxSubtitles {
             first -= 1
             steps += 1
         }
-        return vtt(SubtitleClean.clean(captions.cues(blocks, s, window: (from, to), cut: false), duration: index.duration, partial: true))
+        return await captions.cues(blocks, s, window: (from, to), cut: false).map { vtt(SubtitleClean.clean($0, duration: index.duration, partial: true)) }
     }
 
     /// 跟着视频那一遍拆出来的。before：前一段的（这一段开头那句可能是从那儿来的）
-    static func pictures(_ index: RemuxIndex, sub i: Int, _ segment: Int, before: [RemuxSubtitleBlock], blocks: [RemuxSubtitleBlock], _ captions: EngineCaptions) -> Data {
+    static func pictures(_ index: RemuxIndex, sub i: Int, _ segment: Int, before: [RemuxSubtitleBlock], blocks: [RemuxSubtitleBlock], _ captions: EngineCaptions) async -> Data? {
         let s = index.subs[i]
         let list = (before + blocks).compactMap { b -> (from: Double, length: Double?, data: Data)? in
             payload(s, RemuxBytes(b.data)).map { (index.seconds(b.time), b.duration > 0 ? index.seconds(b.duration) : nil, $0.data) }
         }
-        return vtt(SubtitleClean.clean(captions.cues(list, s, window: window(index, segment), cut: true), duration: index.duration, partial: true))
+        return await captions.cues(list, s, window: window(index, segment), cut: true).map { vtt(SubtitleClean.clean($0, duration: index.duration, partial: true)) }
     }
 
     /// 去掉这条轨的压缩
