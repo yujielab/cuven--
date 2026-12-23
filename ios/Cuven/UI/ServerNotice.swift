@@ -230,14 +230,14 @@ struct ServerNoticeSheet: View {
     private var first: some View {
         let scene = ServerNoticeZoom(out: shown || reduceMotion ? 1 : 0, title: L("检测到 Cuvee 协议"))
             .animation(.timingCurve(0.62, 0, 0.2, 1, duration: 1.45).delay(1.3), value: shown)
-        // 下沿是中间垂下来、两边收上去的一道弧，糊开了褪成白（用户要求 2026-12-24「曲线模糊边界」）：清楚的先淡掉，露出糊的那一层
+        // 下沿是中间稍稍垂下来的一道弧，糊开了褪成白（用户要求 2026-12-24「曲线模糊边界」「轻微弧度」）：清楚的先淡掉，露出糊的那一层
         let picture = ZStack {
             scene
                 .blur(radius: 16, opaque: true)
                 .scaleEffect(x: 1.08)
-                .mask { ServerNoticeBowl(side: 0.62, low: 0.84).blur(radius: 20) }
+                .mask { ServerNoticeBowl(side: 0.75, low: 0.84).blur(radius: 20) }
             scene
-                .mask { ServerNoticeBowl(side: 0.58, low: 0.72).blur(radius: 10) }
+                .mask { ServerNoticeBowl(side: 0.64, low: 0.72).blur(radius: 10) }
         }
         .clipped()
         .accessibilityElement()
