@@ -85,9 +85,10 @@ struct CloudProgress: Codable, Equatable, Sendable {
 
     var finished: Bool { duration > 0 && position / duration >= 0.95 }
 
+    /// 位置、片长都没有的是排着的下一集：换一季时那一季只有它一条，不写明就不会列出来
     var entry: WatchEntry {
         WatchEntry(path: path, name: name, title: title, subtitle: subtitle, artwork: artwork, position: position,
-                   duration: duration, updated: CloudClock.date(updated), seriesPath: seriesPath, episode: episode)
+                   duration: duration, updated: CloudClock.date(updated), seriesPath: seriesPath, episode: episode, queued: position <= 0 && duration <= 0 ? true : nil)
     }
 }
 

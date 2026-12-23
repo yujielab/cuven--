@@ -19,6 +19,8 @@ struct ExternalMark: Equatable, Sendable {
     /// at 说的是最近一次停在哪儿的时间，不是开始放的（Plex 一边放一边改它）
     var isLast = false
     var show: String?, season: Int?, seasonKey: String?, episode: Int?, name: String?
+    /// 什么时候进的库（本机的钟）
+    var added: Double?
 }
 
 extension ExternalMark {
@@ -26,7 +28,8 @@ extension ExternalMark {
         // Jellyfin 10.8 上一部片不当头的那个版本写的是 Video
         guard i.type == "Movie" || i.type == "Episode" || i.type == "Video" else { return nil }
         self.init(item: i.id, movie: i.type != "Episode", position: i.state?.position ?? 0, duration: i.ticks.flatMap { $0 > 0 ? Double($0) / 1e7 : nil }, played: i.state?.played ?? false,
-                  at: Self.time(i.state?.at).map { $0 - ahead }, show: i.series, season: i.parentNumber, seasonKey: i.season, episode: i.number, name: i.name)
+                  at: Self.time(i.state?.at).map { $0 - ahead }, show: i.series, season: i.parentNumber, seasonKey: i.season, episode: i.number, name: i.name,
+                  added: Self.time(EmbyClient.date(i.created)).map { $0 - ahead })
     }
 
     static func time(_ iso: String?) -> Double? { iso.flatMap { ISO8601DateFormatter().date(from: $0)?.timeIntervalSince1970 } }
@@ -74,7 +77,7 @@ struct ExternalLate: Codable, Equatable, Sendable {
 
 extension EmbyClient {
     /// 要 LastPlayedDate 得点名（4.8 起；4.7、Jellyfin 本来就给）
-    private static let asks = [("Fields", "UserDataLastPlayedDate"), ("EnableUserData", "true"), ("EnableImages", "false"), ("EnableTotalRecordCount", "false")]
+    private static let asks = [("Fields", "UserDataLastPlayedDate,DateCreated"), ("EnableUserData", "true"), ("EnableImages", "false"), ("EnableTotalRecordCount", "false")]
 
     private func marks(_ path: String, _ q: [(String, String)], limit: Int? = nil) async throws -> ExternalMarkList {
         let (d, r) = try await reply("GET", path, q + Self.asks)
@@ -97,17 +100,31 @@ extension EmbyClient {
         // Jellyfin 10.8 把同一部片、同一集别的版本也列出来，位置是 0；Emby 位置是 0 的集才是「下一集」
         out.list.removeAll { $0.position <= 0 && ($0.movie || kind == .jellyfin) }
         guard kind == .jellyfin else { return out }
-        let next = try await marks("/Shows/NextUp", [("UserId", userId ?? ""), ("Limit", String(limit)), ("EnableResumable", "false"), ("DisableFirstEpisode", "true")] + within, limit: limit)
-        // 点开过、没看完过一集的剧，Jellyfin 给的是第 1 集：不算「下一集」
-        out.list += next.list.filter { $0.position <= 0 && !(($0.season ?? 1) <= 1 && ($0.episode ?? 0) <= 1) }
+        let next = try await upNext(within, limit)
+        out.list += next.list
         out.whole = out.whole && next.whole
         return out
     }
 
-    /// 每部剧最近看完一集是什么时候：「下一集」自己没有时间
-    func lately(_ limit: Int) async throws -> [String: Double] {
-        let l = try await marks("/Users/\(try account())/Items", [("Recursive", "true"), ("IncludeItemTypes", "Episode"), ("Filters", "IsPlayed"), ("SortBy", "DatePlayed"), ("SortOrder", "Descending"), ("Limit", String(limit))])
-        return Dictionary(l.list.compactMap { m in m.show.flatMap { s in m.at.map { (s, $0) } } }) { max($0, $1) }
+    private func upNext(_ within: [(String, String)], _ limit: Int) async throws -> ExternalMarkList {
+        var next = try await marks("/Shows/NextUp", [("UserId", userId ?? ""), ("Limit", String(limit)), ("EnableResumable", "false"), ("DisableFirstEpisode", "true")] + within, limit: limit)
+        // 点开过、没看完过一集的剧，Jellyfin 给的是第 1 集：不算「下一集」
+        next.list.removeAll { $0.position > 0 || ($0.season ?? 1) <= 1 && ($0.episode ?? 0) <= 1 }
+        return next
+    }
+
+    /// 只要「下一集」：在后台看一眼用，哪一种都是一个请求
+    func upNext(_ limit: Int) async throws -> [ExternalMark] {
+        try await (kind == .jellyfin ? upNext([], limit) : resuming(in: nil, limit: limit)).list.filter { !$0.movie && $0.position <= 0 }
+    }
+
+    /// 每部剧最近看完的是哪一集：「下一集」自己没有时间。show：只问这一部
+    func lately(_ limit: Int, show: String? = nil) async throws -> [String: ExternalMark] {
+        let l = try await marks("/Users/\(try account())/Items", [("Recursive", "true"), ("IncludeItemTypes", "Episode"), ("Filters", "IsPlayed"), ("SortBy", "DatePlayed"), ("SortOrder", "Descending"), ("Limit", String(limit))]
+                                + (show.map { [("ParentId", $0)] } ?? []))
+        // 一样新的（一整季一起标成已看）算后面那一集
+        func order(_ m: ExternalMark) -> (Double, Int, Int) { (m.at ?? 0, m.season ?? 0, m.episode ?? 0) }
+        return Dictionary(l.list.compactMap { m in m.at == nil ? nil : m.show.map { ($0, m) } }) { order($0) >= order($1) ? $0 : $1 }
     }
 
     /// 这几条在服务器上记着的（最多 100 条）
@@ -208,16 +225,18 @@ struct ExternalMerge: Equatable {
             if let a = r.at, r.position > 0 { above = min(above, a) }
             guard var e = make(r), seen.insert(e.path).inserted else { continue }
             let next = r.position <= 0, old = mine[e.path], l = late[e.path]
-            // 没有时间的「下一集」：看完上一集的时候；问不到的排在列表里它前面那条的后面
-            let at = next ? r.show.flatMap { dates[$0] }.map { max($0, r.at ?? 0) + 0.001 } ?? above - 0.001 : r.at ?? above - 0.001
+            // 没有时间的「下一集」：看完上一集的时候；问不到的排在列表里它前面那条的后面。
+            // 上一集是在这台设备上看完的：本机记的是停下的时间，比服务器的晚。不接在它后面，这部剧还是停在看完的那一集，列不出来
+            let known = !next ? nil : [r.show.flatMap { dates[$0] }.map { max($0, r.at ?? 0) }, ended(before: e, have)].compactMap { $0 }.max()
+            let at = next ? known.map { $0 + 0.001 } ?? above - 0.001 : r.at ?? above - 0.001
             // 拿掉以后没有再放过的
             if let g = gone[r.item], next || at <= g { continue }
             let was = old?.updated.timeIntervalSince1970 ?? 0
             if next {
                 // 重看一集看过的，Jellyfin 既给看到一半的这一集，又给它的下一集：正看着的在前
                 if let s = r.show, let a = half[s], (dates[s] ?? 0) <= a + 5 { continue }
-                // 已经排着的、本机后来放过的
-                if l != nil || old.map({ $0.position <= 0 || was > at + 5 }) == true { continue }
+                // 已经排着的（上一集后来又看完一遍的，跟着挪）、本机后来放过的
+                if l != nil || old.map({ $0.position <= 0 ? $0.hidden == true || (known ?? 0) <= was : was > at + 5 }) == true { continue }
             } else {
                 if let l {
                     guard at > (r.isLast ? l.saved : l.began) + ExternalLate.same else { continue }          // 本机更新、或者就是这一次：等着补
@@ -240,6 +259,13 @@ struct ExternalMerge: Equatable {
             if let i = known[e.path] { out.doubt[i] = e.path } else if whole, e.updated.timeIntervalSince1970 > since { out.doubt[String(key.prefix { $0 != "~" })] = e.path }
         }
         return out
+    }
+
+    /// 这一季里最近看的就是 e 前面看完的一集：什么时候停下的
+    private static func ended(before e: WatchEntry, _ have: [WatchEntry]) -> Double? {
+        guard let n = e.episode, let last = have.filter({ $0.seriesPath == e.seriesPath && $0.path != e.path }).max(by: { $0.updated < $1.updated }),
+              last.fraction >= 0.95, last.hidden != true, (last.episode ?? .max) < n else { return nil }
+        return last.updated.timeIntervalSince1970
     }
 
     /// 问回来的：看完了的、在别处清掉、拿掉了的。没进过列表的不当成「被拿掉」：那个库可能设成了不在首页显示

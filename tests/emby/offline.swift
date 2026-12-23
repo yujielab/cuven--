@@ -2397,6 +2397,13 @@ enum Offline {
         same(merge([far("12", 900, at: 300, ep: 2), far("18", 0, at: nil, ep: 8)], dates: ["9": 900]).put.count, 2, "第 2 集是很早以前没看完的：后来看到的下一集照样排上")
         same(merge([far("12", 0, at: nil, ep: 2)], [mine("12", 900, at: 500, ep: 2)], dates: ["9": 200]), ExternalMerge(), "本机后来已经放过一截的：不清零")
         same(merge([far("76", 900, at: 100, ep: 2)], [mine("77", 30, at: 5, ep: 2)]).put.map(\.path), ["ext:nas/77"], "两处给的编号不一样：按集号沿用本机的路径")
+        // 上一集是在这台设备上看完的：服务器记的是开始的时间（200），本机记的是停下的（2900）
+        let done = mine("11", 6000, at: 2900, ep: 1)
+        same(at(merge([far("12", 0, at: nil, ep: 2)], [done], dates: ["9": 200]).put.first), 2900, "下一集接在看完的那一集后面，不然这部剧还是停在看完的那一集")
+        same(at(merge([far("12", 0, at: nil, ep: 2)], [done, mine("12", 0, 0, at: 200, ep: 2, queued: true)], dates: ["9": 200]).put.first), 2900, "以前排在前面、列不出来的：挪过来")
+        same(merge([far("12", 0, at: nil, ep: 2)], [done, mine("12", 0, 0, at: 2901, ep: 2, queued: true)], dates: ["9": 200]), ExternalMerge(), "已经接上了：不动")
+        same(merge([far("12", 0, at: nil, ep: 2)], [done, mine("12", 0, 0, at: 200, ep: 2, queued: true, hidden: true)], dates: ["9": 200]), ExternalMerge(), "拿掉了的：不挪回来")
+        same(at(merge([far("12", 0, at: nil, ep: 2)], [mine("13", 6000, at: 2900, ep: 3)], dates: ["9": 200]).put.first), 200, "已经看到后面去了：不顶到前面")
 
         // 列表里没有的
         let one = [mine("1", 1200, at: 50)]
@@ -2453,9 +2460,20 @@ enum Offline {
             ok(r?.list.first?.item == "1" && r?.list.first?.position == 1200 && r?.list.first?.duration == 6000 && r?.whole == true, "\(kind) 解得出，坏的只丢那一条", r as Any)
             same(r?.list.map(\.item), kind == .emby ? ["1"] : ["1", "12"], "\(kind) 位置是 0 的电影不要；Jellyfin 的下一集另问")
             let q = f.asks.first
-            ok(q?["ParentId"] == "lib" && q?["Limit"] == "30" && q?["IncludeItemTypes"] == "Movie,Episode" && q?["EnableTotalRecordCount"] == "false" && q?["Fields"] == "UserDataLastPlayedDate", "\(kind) 怎么问的", f.asks.map(\.url))
+            ok(q?["ParentId"] == "lib" && q?["Limit"] == "30" && q?["IncludeItemTypes"] == "Movie,Episode" && q?["EnableTotalRecordCount"] == "false" && q?["Fields"] == "UserDataLastPlayedDate,DateCreated", "\(kind) 怎么问的", f.asks.map(\.url))
             // 假服务器的钟停在 2026-12-22 21:00：换成本机的钟以后，还是「一小时以前」
             ok(r?.list.first?.at.map { abs(Date().timeIntervalSince1970 - $0 - 3600) < 5 } == true, "\(kind) 两边的钟差校正", r?.list.first?.at as Any)
+        }
+        // 最近看完的是哪一集；在后台只要下一集，一个请求
+        func seen(_ i: String, _ show: String, _ n: Int, _ at: String) -> JSON { row(i, "Episode", ["Played": true, "LastPlayedDate": at], ["SeriesId": show, "ParentIndexNumber": 1, "IndexNumber": n]) }
+        let ends = Fake { _ in page([seen("a", "9", 3, "2026-12-22T19:00:00Z"), seen("b", "9", 5, "2026-12-22T20:00:00Z"), seen("c", "9", 4, "2026-12-22T20:00:00Z"), seen("d", "8", 1, "2026-12-01T20:00:00Z")]) }
+        let last = try? await client(.emby, ends).lately(30, show: "9")
+        ok(last?["9"]?.episode == 5 && last?["8"]?.episode == 1 && ends.asks.first?["ParentId"] == "9", "每部剧最近看完的一集，一起标的算后面那一集", last as Any)
+        let fresh = page([row("12", "Episode", ["PlaybackPositionTicks": 0], ["SeriesId": "9", "ParentIndexNumber": 1, "IndexNumber": 2, "DateCreated": "2026-12-22T20:00:00.0000000Z"]), row("13", "Episode", ["PlaybackPositionTicks": 9_000_000_000], ["SeriesId": "7"])])
+        for kind in [ExternalKind.emby, .jellyfin] {
+            let f = Fake { _ in fresh }, r = try? await client(kind, f).upNext(30)
+            ok(r?.map(\.item) == ["12"] && r?.first?.added.map { abs(Date().timeIntervalSince1970 - $0 - 3600) < 5 } == true, "\(kind) 下一集带着进库的时间（换成本机的钟）", r as Any)
+            same(f.asks.map(\.line), [kind == .emby ? "GET /emby/Users/USER/Items/Resume" : "GET /Shows/NextUp"], "\(kind) 一个请求")
         }
         let list = (1...23).map { ExternalLate(item: "\($0)", path: "ext:nas/\($0)", position: $0 == 23 ? 5900 : 700, length: $0 == 23 ? 6000 : nil, began: t0, saved: t0) }
         let f = Fake { q in Fake.Reply("", 204) }

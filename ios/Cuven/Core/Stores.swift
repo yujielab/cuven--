@@ -738,7 +738,8 @@ final class AppModel {
         // （不能用 lazy：那样筛选会跑两遍，第二遍全都「见过」了）
         func once(_ l: [WatchEntry]) -> [WatchEntry] {
             var seen = Set<String>()
-            return Array(l.filter { seen.insert(continueKey($0)).inserted }.prefix(20))
+            // 追着的剧今天刚到的下一集排最前（NewEpisodes）：只挪列出来的先后，记着的时间不动
+            return Array(NewEpisodes.shared.lead(l.filter { seen.insert(continueKey($0)).inserted }).prefix(20))
         }
         guard libraryFetched, seriesFetched, !ownVideos.isEmpty, !ownSeries.isEmpty else { return once(list) }
         return once(list.filter { e in
@@ -1256,6 +1257,7 @@ final class AppModel {
         saveSeriesMetas()
         LibraryReport.maybeSend(self)
         NewTitles.check(self)
+        Task { await NewEpisodes.shared.library(ownSeries, self) }
     }
 
     /// 片库上报里的片名一律用中文那份资料（后台控制台是中文的；英文界面里 metas 是英文的）

@@ -201,7 +201,7 @@ typealias CFNumber = NSNumber
 func CFGetTypeID(_ n: NSNumber) -> Int { 1 }
 func CFBooleanGetTypeID() -> Int { 0 }
 func CFNumberIsFloatType(_ n: NSNumber) -> Bool { true }
-enum Relative { static func date(_ s: String?) -> Date? { nil }; static func string(_ d: Date) -> String { "" } }
+enum Relative { static func date(_ s: String?) -> Date? { s.flatMap { ISO8601DateFormatter().date(from: $0) } }; static func string(_ d: Date) -> String { "" } }
 extension Perf { static func ms(_ a: Date, _ b: Date) -> Int { 0 } }
 enum ClipCollection: String, CaseIterable, Identifiable, Hashable, Sendable {
     case series, anime

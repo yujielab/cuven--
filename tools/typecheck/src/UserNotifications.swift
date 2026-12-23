@@ -23,5 +23,7 @@ public final class UNUserNotificationCenter: @unchecked Sendable {
     public weak var delegate: UNUserNotificationCenterDelegate?
     public func notificationSettings() async -> UNNotificationSettings { UNNotificationSettings() }
     public func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool { false }
-    public func add(_ r: UNNotificationRequest, withCompletionHandler: (@Sendable (Error?) -> Void)? = nil) {}
+    /// 发过的（测试里查）
+    nonisolated(unsafe) public static var sent: [UNNotificationRequest] = []
+    public func add(_ r: UNNotificationRequest, withCompletionHandler: (@Sendable (Error?) -> Void)? = nil) { Self.sent.append(r) }
 }
