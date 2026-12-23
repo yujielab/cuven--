@@ -9,6 +9,8 @@ enum RemuxPlaylist {
         var forced: Bool
         var hearingImpaired: Bool
         var isDefault: Bool
+        /// 图形的，字是认出来的：有同样语言的文字字幕时让着它
+        var picture = false
     }
 
     /// 转码开着才列要转码的音轨
@@ -68,8 +70,8 @@ enum RemuxPlaylist {
     /// 片库里的 MKV 默认打开哪条字幕：简体 > 没写简繁的中文 > 繁体 > 粤语；没有中文就都不打开
     static func preferredSubtitle(_ list: [Subtitle]) -> Int? {
         let rank = ["zh-Hans": 1, "yue-Hans": 1, "zh": 2, "zh-Hant": 4, "yue-Hant": 4, "yue": 5]
-        return list.indices.filter { !list[$0].forced && rank[list[$0].lang] != nil }
-            .min { (rank[list[$0].lang] ?? 9, $0) < (rank[list[$1].lang] ?? 9, $1) }
+        func order(_ i: Int) -> (Int, Int, Int) { (rank[list[i].lang] ?? 9, list[i].picture ? 1 : 0, i) }
+        return list.indices.filter { !list[$0].forced && rank[list[$0].lang] != nil }.min { order($0) < order($1) }
     }
 
     static func video(_ index: RemuxIndex, transcoding: Bool) -> String {

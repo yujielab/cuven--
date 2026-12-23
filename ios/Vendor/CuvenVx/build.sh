@@ -40,13 +40,14 @@ AUDIO=mp1float,mp2float,mp3float,mp3adufloat,mp3on4float,aac,aac_latm,ac3,eac3,d
 AUDIO=$AUDIO,wmav1,wmav2,wmapro,wmalossless,wmavoice,cook,ra_144,ra_288,sipr,ralf,atrac3,atrac3p,imc,qdm2,qdmc,truespeech
 AUDIO=$AUDIO,adpcm_ms,adpcm_ima_wav,adpcm_ima_qt,adpcm_swf,adpcm_yamaha
 AUDIO=$AUDIO,pcm_u8,pcm_s8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_alaw,pcm_mulaw,pcm_bluray,pcm_dvd
-PARSERS=aac,aac_latm,ac3,amr,cook,dca,dvaudio,flac,h261,h263,h264,hevc,mjpeg,mlp,mpeg4video,mpegaudio,mpegvideo,opus,rv34,sipr,vc1,vorbis,vp3,vp8,vp9
+CAPTIONS=pgssub,dvdsub,dvbsub,xsub
+PARSERS=dvdsub,dvbsub,aac,aac_latm,ac3,amr,cook,dca,dvaudio,flac,h261,h263,h264,hevc,mjpeg,mlp,mpeg4video,mpegaudio,mpegvideo,opus,rv34,sipr,vc1,vorbis,vp3,vp8,vp9
 
 # 汇编照开（手机上走 NEON）；pthreads 要开着：解画面时几个核一起上
 FF_FLAGS="--enable-pic --enable-static --disable-shared --enable-pthreads
   --disable-programs --disable-doc --disable-debug --disable-everything --disable-network --disable-autodetect --disable-iconv --disable-avdevice
   --enable-avformat --enable-avcodec --enable-avfilter --enable-swscale --enable-swresample --enable-avutil
-  --enable-demuxer=$DEMUXERS --enable-decoder=$VIDEO,$AUDIO --enable-parser=$PARSERS
+  --enable-demuxer=$DEMUXERS --enable-decoder=$VIDEO,$AUDIO,$CAPTIONS --enable-parser=$PARSERS
   --enable-bsf=extract_extradata,vp9_superframe_split --enable-filter=bwdif,scale,format"
 # 谁用到谁的排在前面
 LIBS="libavfilter/libavfilter.a libavformat/libavformat.a libavcodec/libavcodec.a libswscale/libswscale.a libswresample/libswresample.a libavutil/libavutil.a"
@@ -121,7 +122,7 @@ leaked() { awk 'NF == 3 { print $3 }' | sed 's/^_//' | grep -vE '^(vx_|__)' || t
 # 编两个用到它的小程序：少了哪个函数、Swift 认不出这个模块，在这里就露馅。带着毛病的库交出去，整个 App 都编不过
 cat > "$WORK/try.c" <<'EOF'
 #include "CuvenVx/CuvenVx.h"
-int main(void) { VXSource s = {0}; int e = 0; VX *v = vx_open(&s, "", 0, &e); VXVideo *d = v ? vx_video_open(v, 0, 8, 1) : 0; return d ? 1 : 0; }
+int main(void) { VXSource s = {0}; int e = 0; VX *v = vx_open(&s, "", 0, &e); VXVideo *d = v ? vx_video_open(v, 0, 8, 1, 0) : 0; return d ? 1 : 0; }
 EOF
 cat > "$WORK/try.swift" <<'EOF'
 import CuvenVx

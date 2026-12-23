@@ -16,6 +16,7 @@ import readline from 'node:readline';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Dav } from './external/dav.mjs';
+import { WORDS, sup } from './external/caption.mjs';
 
 const MAC = process.platform === 'darwin', LIB = process.env.CUVENTX_LIB && path.resolve(process.env.CUVENTX_LIB), VX = process.env.CUVENVX_LIB && path.resolve(process.env.CUVENVX_LIB);
 const HERE = path.dirname(fileURLToPath(import.meta.url)), EXT = path.join(HERE, '../ios/Cuven/External');
@@ -45,6 +46,12 @@ const srt = list => list.map(([a, b, t], i) => { const c = s => new Date(s * 100
 /** 系统的播放器打不开的：声音是哪几条；whole = 画面原样拷，一个像素都不差 */
 const ODD = { 'film.ts': { audio: ['zh', 'en'], how: 'ac-3 copy,aac copy', whole: true }, 'film.m2ts': { audio: ['en'], how: 'ec-3 copy', whole: true }, 'film.avi': { audio: [''], how: 'mp3 transcode' },
   'film.wmv': { audio: ['en'], how: 'wmav2 transcode' }, 'film.vob': { audio: [''], how: 'ac-3 copy' } };
+/** 图形字幕：[从, 到, [[第几句, 从上往下多少], …]]。有跨着分段的、上下各一句的、隔了很久的、同一张图又来一次的 */
+const SCREENS = [[1, 2.5, [[0, 620]]], [4.5, 9.25, [[1, 610]]], [12, 14, [[2, 40], [3, 620]]], [31, 33, [[0, 620]]]];
+/** 认出来的标点可能是半角的 */
+const plain = s => s.replace(/\s/g, '').replace(/,/g, '，');
+/** 哪个文件里有哪几条图形字幕（语言） */
+const PICTURES = { 'pictures.mkv': ['zh-Hans', 'en'], 'pictures.m2ts': ['und'], 'pictures.vob': ['und'] };
 const LINES = Array.from({ length: 18 }, (_, i) => [i * 2 + 0.5, i * 2 + 2, `第 ${i + 1} 句：这是说话的内容，我们来看看`]);
 async function media() {
   if (fs.existsSync(at('done'))) return;
@@ -73,6 +80,17 @@ async function media() {
       ['film.wmv', '-c:v', 'wmv2', '-b:v', '4M', '-c:a', 'wmav2', '-b:a', '192k', '-metadata:s:a:0', 'language=eng'],
       ['film.vob', '-c:v', 'mpeg2video', '-bf', '2', '-b:v', '6M', '-maxrate', '8M', '-bufsize', '4M', '-c:a', 'ac3', '-f', 'vob'],
     ].map(([f, ...a]) => sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', ...a, at(f)])),
+    // 图形字幕：MKV 里 PGS 和 VobSub 各一条（简体、英文），蓝光的 M2TS、DVD 的 VOB 里各一条
+    ...!VX ? [] : [(async () => {
+      fs.writeFileSync(at('own.sup'), sup(SCREENS));
+      const from = [...base.slice(0, -6), '-itsoffset', '1', '-fix_sub_duration', '-i', at('own.sup'), '-t', '36', '-map', '0:v', '-map', '1:a', '-map', '3:s', '-threads', '2'];
+      const all = await Promise.all([
+        sh('ffmpeg', [...from, '-map', '3:s', ...x264, '-c:a', 'ac3', '-c:s:0', 'copy', '-c:s:1', 'dvdsub', '-metadata:s:s:0', 'language=chi', '-metadata:s:s:0', 'title=简体', '-metadata:s:s:1', 'language=eng', at('pictures.mkv')]),
+        sh('ffmpeg', [...from, ...x264, '-c:a', 'ac3', '-c:s', 'copy', '-mpegts_m2ts_mode', '1', '-f', 'mpegts', at('pictures.m2ts')]),
+        sh('ffmpeg', [...from, '-c:v', 'mpeg2video', '-b:v', '6M', '-maxrate', '8M', '-bufsize', '4M', '-c:a', 'ac3', '-c:s', 'dvdsub', '-f', 'vob', at('pictures.vob')]),
+      ]);
+      return all.find(r => r.code !== 0) || all[0];
+    })()],
     ...!MAC ? [] : [
       // 没有字幕、三种音轨、10 位的 HEVC（不做 HDR 的：没有 HDR 屏幕的 Mac 不肯放，-11868）；和手机拍的那种 MOV
       sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '1:a', '-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-b:v', '3M', '-g', '48', '-x265-params', 'log-level=error:pools=2',
@@ -405,7 +423,7 @@ async function sound() {
 
 // ── TS、AVI、WMV…：引擎拆。原样拷的一个像素都不差；重新编码的一帧不少、看着一样；乱着取也接得上 ──
 async function engine() {
-  const app = new App(), dav = await new Dav(Object.fromEntries(Object.keys(ODD).map(f => [f, at(f)]))).listen();
+  const app = new App(), dav = await new Dav(Object.fromEntries([...Object.keys(ODD), ...Object.keys(PICTURES)].map(f => [f, at(f)]))).listen();
   const frames = async u => (await sh('ffmpeg', ['-v', 'error', '-i', u, '-map', '0:v', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p', '-f', 'framehash', '-hash', 'md5', '-'])).out.split('\n').filter(l => l && l[0] !== '#').map(l => l.split(',').at(-1).trim());
   const times = async (u, s) => (await sh('ffprobe', ['-v', 'error', '-select_streams', s, '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', u])).out.trim().split('\n').map(parseFloat).sort((x, y) => x - y);
   await Promise.all(Object.entries(ODD).map(async ([f, want]) => {
@@ -447,6 +465,23 @@ async function engine() {
       }
     }
     await watch(app, o.url, t, { audio: want.audio });
+    await app.ask('close', { token: o.token });
+  }));
+  await Promise.all(Object.entries(PICTURES).map(async ([f, tracks]) => {
+    const t = `图形字幕 ${f}`, o = await app.ask('raw', { url: `${dav.address}${f}`, user: dav.user, password: dav.pass, transcoding: true });
+    const list = o.error ? [] : media_((await get(o.url)).text);
+    ok(list.map(x => x.LANGUAGE).join() === tracks.join(), `${t}：列在字幕菜单里`, o.error ? o : list);
+    if (list.length !== tracks.length) return;
+    // 没人读画面的话，跟着画面拆出来的那种字幕只能等：和放的时候一样，画面、字幕一起要
+    const [, ...got] = await Promise.all([get(new URL('v.m3u8', o.url).href).then(async r => { for (const s of r.text.split('\n').filter(x => x && x[0] !== '#')) await get(new URL(s, new URL('v.m3u8', o.url))); }),
+      ...list.map(x => cues(new URL(x.URI, o.url).href))]);
+    for (const [i, { cues: c }] of got.entries()) {
+      if (process.env.EXTERNAL_LOUD) console.log(t, i, JSON.stringify(c));
+      // 跨段的那句，前一段还不知道它什么时候消失：接起来看。Linux 上的假认字回的是「宽x高 语言」
+      const one = c.reduce((l, x) => { const p = l.findLast(y => y[2] === x[2]); if (p && Math.abs(p[1] - x[0]) < 0.002) p[1] = x[1]; else l.push([...x]); return l; }, []);
+      const want = SCREENS.flatMap(([a, b, l]) => l.map(([k]) => [a, b, MAC && tracks[i] !== 'en' ? WORDS[k].text : `${WORDS[k].box.join('x')} ${tracks[i]}`]));
+      ok(one.length === want.length && one.every(([a, b, x], k) => Math.abs(a - want[k][0]) < 0.05 && Math.abs(b - want[k][1]) < 0.05 && (MAC && tracks[i] === 'en' || plain(x) === plain(want[k][2]))), `${t}：第 ${i + 1} 条，到点就出，认得对`, c);
+    }
     await app.ask('close', { token: o.token });
   }));
   const b = await app.ask('busy');

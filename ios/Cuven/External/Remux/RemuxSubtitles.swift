@@ -71,10 +71,56 @@ enum RemuxSubtitles {
 
     private struct Pick { var time: Int, duration: Int, cluster: Int, relative: Int }
 
-    /// 同一个簇里挨着的几块一起读；簇头也要（块的位置从簇头后面算起，簇头长短不一）。同时最多四个请求
-    private static func read(_ picks: [Pick], _ track: Int, _ index: RemuxIndex, _ source: RemuxSource) async throws -> [(Pick, MkvBlock)] {
+    // MARK: 图形的
+
+    /// Cues 里写了每一块在哪儿的：只读这一段要的那几块，一块管到下一块为止
+    static func pictures(_ index: RemuxIndex, sub i: Int, _ segment: Int, from source: RemuxSource, _ captions: EngineCaptions) async throws -> Data {
+        guard index.subs.indices.contains(i), (0..<index.segmentCount).contains(segment) else { return vtt([]) }
+        let s = index.subs[i], (from, to) = window(index, segment)
+        let all = stride(from: 0, to: s.positions.count - 3, by: 4).map {
+            Pick(time: s.positions[$0], duration: s.positions[$0 + 1], cluster: s.positions[$0 + 2], relative: s.positions[$0 + 3])
+        }.sorted { $0.time < $1.time }
+        // 从这一段开始时还在屏幕上的那块起
+        var first = max(0, all.partition { index.seconds($0.time) > from } - 1)
+        let end = all.partition { index.seconds($0.time) >= to }
+        guard first < end else { return vtt([]) }
+        func load(_ r: Range<Int>) async throws -> [(from: Double, length: Double?, data: Data)] {
+            try await read(Array(all[r]), s.number, index, source, room: 96 << 10).sorted { $0.0.time < $1.0.time }.compactMap { p, b in
+                guard let d = payload(s, b.frames.first) else { return nil }
+                let next = all[all.partition { $0.time > p.time }...].first.map { index.seconds($0.time - p.time) }
+                let own = max(p.duration, b.duration) > 0 ? index.seconds(max(p.duration, b.duration)) : nil
+                return (index.seconds(p.time), [next, own].compactMap { $0 }.min(), d.data)
+            }
+        }
+        var blocks = try await load(first..<end), steps = 0
+        while first > 0, steps < 12, let d = blocks.first?.data, !EngineCaptions.stands(d, s.codec) {
+            blocks = try await load((first - 1)..<first) + blocks
+            first -= 1
+            steps += 1
+        }
+        return vtt(SubtitleClean.clean(captions.cues(blocks, s, window: (from, to), cut: false), duration: index.duration, partial: true))
+    }
+
+    /// 跟着视频那一遍拆出来的。before：前一段的（这一段开头那句可能是从那儿来的）
+    static func pictures(_ index: RemuxIndex, sub i: Int, _ segment: Int, before: [RemuxSubtitleBlock], blocks: [RemuxSubtitleBlock], _ captions: EngineCaptions) -> Data {
+        let s = index.subs[i]
+        let list = (before + blocks).compactMap { b -> (from: Double, length: Double?, data: Data)? in
+            payload(s, RemuxBytes(b.data)).map { (index.seconds(b.time), b.duration > 0 ? index.seconds(b.duration) : nil, $0.data) }
+        }
+        return vtt(SubtitleClean.clean(captions.cues(list, s, window: window(index, segment), cut: true), duration: index.duration, partial: true))
+    }
+
+    /// 去掉这条轨的压缩
+    private static func payload(_ s: RemuxIndex.Subtitle, _ frame: RemuxBytes?) -> RemuxBytes? {
+        guard let d = frame else { return nil }
+        if let strip = s.strip { return RemuxBytes([UInt8](strip) + d.array) }
+        return s.zlib ? RemuxInflate.zlib(d) : d
+    }
+
+    /// 同一个簇里挨着的几块一起读；簇头也要（块的位置从簇头后面算起，簇头长短不一）。同时最多四个请求。room：一块多半不超过这么大
+    private static func read(_ picks: [Pick], _ track: Int, _ index: RemuxIndex, _ source: RemuxSource, room: Int = 16384) async throws -> [(Pick, MkvBlock)] {
         struct Window { var cluster: Int, from: Int, to: Int, picks: [Pick] = [] }
-        let close = 65536, room = 16384, size = Int(index.size)
+        let close = 65536, size = Int(index.size)
         var windows: [Window] = []
         for (_, list) in Dictionary(grouping: picks.enumerated(), by: { $0.element.cluster }).sorted(by: { $0.value[0].offset < $1.value[0].offset }) {
             let start = index.segmentStart + list[0].element.cluster
@@ -143,9 +189,7 @@ enum RemuxSubtitles {
 
     /// 一块 → 一条。没写多久的按 3 秒
     private static func cue(_ index: RemuxIndex, _ s: RemuxIndex.Subtitle, _ time: Int, _ duration: Int, _ frame: RemuxBytes?) -> RemuxCue? {
-        guard var d = frame else { return nil }
-        if let strip = s.strip { d = RemuxBytes([UInt8](strip) + d.array) }
-        else if s.zlib { guard let u = RemuxInflate.zlib(d) else { return nil }; d = u }
+        guard let d = payload(s, frame) else { return nil }
         var b = d.array
         if b.starts(with: [0xEF, 0xBB, 0xBF]) { b.removeFirst(3) }
         while b.last == 0 { b.removeLast() }
@@ -335,5 +379,14 @@ enum RemuxSubtitles {
         let ms = max(0, RemuxMath.rounded(s * 1000))
         func pad(_ v: Int, _ n: Int = 2) -> String { let t = String(v); return String(repeating: "0", count: max(0, n - t.count)) + t }
         return "\(pad(ms / 3_600_000)):\(pad(ms / 60000 % 60)):\(pad(ms / 1000 % 60)).\(pad(ms % 1000, 3))"
+    }
+}
+
+private extension Array {
+    /// 排好序的里头，第一个满足的在哪儿（没有是末尾）
+    func partition(_ passes: (Element) -> Bool) -> Int {
+        var a = 0, b = count
+        while a < b { let m = (a + b) / 2; if passes(self[m]) { b = m } else { a = m + 1 } }
+        return a
     }
 }

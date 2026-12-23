@@ -3,7 +3,7 @@ import Foundation
 /// 一份 MKV 的索引：有哪些轨、怎么分段、每段在文件的哪儿。只读三四小截就能建出来，按 JSON 存在本机
 struct RemuxIndex: Codable, Equatable, Sendable {
     /// 结构或者输出变了就加一，存着的旧索引作废
-    static let current = 1
+    static let current = 2
 
     /// 时间轴整体后移这么多秒（苹果的分段器也从 10 秒起）：B 帧的解码时刻永远不会是负的
     static let shift = 10
@@ -103,9 +103,9 @@ struct RemuxIndex: Codable, Equatable, Sendable {
         init(number: Int) { self.number = number }
     }
 
-    /// 只有文字字幕；图形的（PGS、VobSub）放不进 WebVTT
     struct Subtitle: Codable, Equatable, Sendable {
-        enum Format: String, Codable, Sendable { case srt, ass, vtt }
+        /// picture：图形的（PGS、VobSub），放的时候认成文字（EngineCaptions）
+        enum Format: String, Codable, Sendable { case srt, ass, vtt, picture }
 
         var lang: String
         var name: String
@@ -114,6 +114,9 @@ struct RemuxIndex: Codable, Equatable, Sendable {
         var hearingImpaired: Bool
         var number: Int
         var format: Format
+        /// 图形的是哪一种（FFmpeg 的名字）、它的头（VobSub 的调色板）
+        var codec: String?
+        var head: Data?
         var strip: Data?
         var zlib = false
         /// 每块四个数：时间、多久、簇、簇里的位置（-1 = 没写）。压平了存：几十条字幕就是几万块
@@ -340,7 +343,9 @@ extension RemuxIndex {
 
         let candidates = tracks.filter { $0.type == 1 && $0.enabled }
         guard let vt = candidates.first(where: \.isDefault) ?? candidates.first else { throw RemuxError.noVideo }
-        let texts = tracks.filter { $0.type == 17 && textFormats.contains($0.codec) && !$0.encrypted }
+        let texts = tracks.filter {
+            $0.type == 17 && !$0.encrypted && (textFormats.contains($0.codec) || (EngineCaptions.isAvailable && EngineCaptions.codecs[$0.codec] != nil))
+        }
         let cues = try MkvCue.table(cuesData, tracks: Set([vt.number] + texts.map(\.number)))
         var keys: [MkvCue] = []
         for c in cues[vt.number] ?? [] where c.time != keys.last?.time { keys.append(c) }
@@ -429,6 +434,7 @@ extension RemuxIndex {
     private static func subtitle(_ t: MkvTrack, _ cues: [MkvCue]) -> Subtitle {
         var s = Subtitle(lang: RemuxLanguage.tag(t), name: t.name, isDefault: t.isDefault, forced: t.forced, hearingImpaired: t.hearingImpaired,
                          number: t.number, format: t.codec.contains("ASS") || t.codec.contains("SSA") ? .ass : t.codec.contains("WEBVTT") ? .vtt : .srt)
+        if let codec = EngineCaptions.codecs[t.codec] { (s.format, s.codec, s.head) = (.picture, codec, t.priv.data) }
         s.strip = t.strip.map(\.data)
         s.zlib = t.zlib
         s.positions = cues.flatMap { [$0.time, $0.duration, $0.cluster, $0.relative] }

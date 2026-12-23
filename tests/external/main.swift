@@ -13,6 +13,10 @@ setvbuf(stdout, nil, _IOLBF, 0)
 #if canImport(CuvenVx) && !canImport(VideoToolbox)
 EngineFilm.encoder = { try PlainEncoder($0) }
 #endif
+#if !canImport(Vision)
+// Linux 上没有认字的：说图有多大、是什么语言，测试照这个对
+EngineCaptions.reader = { "\($0.width)x\($0.height) \($1)" }
+#endif
 signal(SIGPIPE, SIG_IGN)
 
 struct Bad: Error { var what: String }

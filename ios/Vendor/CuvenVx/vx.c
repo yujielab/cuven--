@@ -253,11 +253,11 @@ struct VXVideo {
     int width, height;
     /* 现在这张图是照什么画面搭的 */
     int in_width, in_height, in_format, in_range, in_space;
-    int interlaced;
+    int interlaced, flags;
     int ended;
 };
 
-VXVideo *vx_video_open(VX *v, int stream, int depth, int threads) {
+VXVideo *vx_video_open(VX *v, int stream, int depth, int threads, int flags) {
     if (stream < 0 || stream >= (int)v->fc->nb_streams) return NULL;
     AVStream *st = v->fc->streams[stream];
     const AVCodec *codec = avcodec_find_decoder(st->codecpar->codec_id);
@@ -267,10 +267,12 @@ VXVideo *vx_video_open(VX *v, int stream, int depth, int threads) {
     d->in = av_frame_alloc();
     d->out = av_frame_alloc();
     d->depth = depth;
+    d->flags = flags;
     if (!d->cc || !d->in || !d->out || avcodec_parameters_to_context(d->cc, st->codecpar) < 0) goto fail;
     d->cc->pkt_timebase = us;
     d->cc->thread_count = threads > 0 ? threads : 1;
     d->cc->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    if (flags & VX_HURRY) { d->cc->skip_loop_filter = AVDISCARD_NONREF; d->cc->flags2 |= AV_CODEC_FLAG2_FAST; }
     if (avcodec_open2(d->cc, codec, NULL) < 0) goto fail;
     return d;
 fail:
@@ -287,9 +289,10 @@ void vx_video_close(VXVideo *d) {
     free(d);
 }
 
-int vx_video_send(VXVideo *d, const VXPacket *p) {
+int vx_video_send(VXVideo *d, const VXPacket *p, int passing) {
     AVPacket *raw = p ? p->raw : NULL;
     if (raw) { raw->pts = p->pts; raw->dts = p->dts; }
+    d->cc->skip_frame = passing ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
     int r = avcodec_send_packet(d->cc, raw);
     if (r == AVERROR(EAGAIN)) return 1;
     /* 这一包坏了：跳过它，后面的照解 */
@@ -323,9 +326,10 @@ static int build(VXVideo *d, const AVFrame *f) {
     av_free(par);
     if (r < 0 || avfilter_init_str(d->source, NULL) < 0) return -1;
 
-    char chain[256];
+    char chain[256], weave[64] = "";
+    if (d->interlaced) snprintf(weave, sizeof weave, "bwdif=mode=%s:deint=interlaced,", d->flags & VX_FIELDS ? "send_field" : "send_frame");
     snprintf(chain, sizeof chain, "%sscale=w=%d:h=%d:out_range=tv:flags=bicubic,format=%s,buffersink@out",
-             d->interlaced ? "bwdif=mode=send_frame:deint=interlaced," : "", d->width, d->height, d->depth > 8 ? "p010le" : "nv12");
+             weave, d->width, d->height, d->depth > 8 ? "p010le" : "nv12");
     AVFilterInOut *in = NULL, *out = NULL;
     r = avfilter_graph_parse2(d->graph, chain, &in, &out);
     if (r >= 0 && in && !in->next && !out) r = avfilter_link(d->source, 0, in->filter_ctx, in->pad_idx);
@@ -484,4 +488,106 @@ int vx_audio_decode(VXAudio *d, const VXPacket *p, const float **pcm, int *chann
     *channels = d->channels;
     *rate = d->rate;
     return d->samples;
+}
+
+/* ---- 图形字幕 ---- */
+
+struct VXCaption {
+    AVCodecContext *cc;
+    AVPacket *pkt;
+    AVSubtitle sub;
+    int have;
+    /* 每张图画好的灰度 */
+    uint8_t **gray;
+    int count;
+};
+
+VXCaption *vx_caption_open(const char *codec, const uint8_t *extra, int extra_len) {
+    quiet();
+    const AVCodecDescriptor *desc = avcodec_descriptor_get_by_name(codec);
+    if (!desc || desc->type != AVMEDIA_TYPE_SUBTITLE || !(desc->props & AV_CODEC_PROP_BITMAP_SUB)) return NULL;
+    const AVCodec *dec = avcodec_find_decoder(desc->id);
+    VXCaption *c = dec ? calloc(1, sizeof *c) : NULL;
+    if (!c) return NULL;
+    c->cc = avcodec_alloc_context3(dec);
+    c->pkt = av_packet_alloc();
+    if (!c->cc || !c->pkt) goto fail;
+    c->cc->pkt_timebase = (AVRational){1, 1000};
+    if (extra_len > 0 && extra_len < 1 << 20) {
+        c->cc->extradata = av_mallocz(extra_len + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (!c->cc->extradata) goto fail;
+        memcpy(c->cc->extradata, extra, extra_len);
+        c->cc->extradata_size = extra_len;
+    }
+    if (avcodec_open2(c->cc, dec, NULL) < 0) goto fail;
+    return c;
+fail:
+    vx_caption_close(c);
+    return NULL;
+}
+
+static void wipe(VXCaption *c) {
+    for (int i = 0; i < c->count; i++) av_free(c->gray[i]);
+    av_freep(&c->gray);
+    c->count = 0;
+    if (c->have) avsubtitle_free(&c->sub);
+    c->have = 0;
+}
+
+void vx_caption_close(VXCaption *c) {
+    if (!c) return;
+    wipe(c);
+    av_packet_free(&c->pkt);
+    avcodec_free_context(&c->cc);
+    free(c);
+}
+
+void vx_caption_flush(VXCaption *c) {
+    wipe(c);
+    avcodec_flush_buffers(c->cc);
+}
+
+/* 亮的地方画黑、透明的和黑的（描边、阴影）画白：字的边干净，描边并进底色里 */
+static uint8_t *ink(const AVSubtitleRect *r) {
+    if (r->w <= 0 || r->h <= 0 || r->w > 8192 || r->h > 8192 || !r->data[0] || !r->data[1]) return NULL;
+    uint8_t *to = av_malloc((size_t)r->w * r->h), tone[256];
+    if (!to) return NULL;
+    const uint32_t *colours = (const uint32_t *)r->data[1];
+    for (int i = 0; i < 256; i++) {
+        uint32_t v = i < r->nb_colors ? colours[i] : 0;
+        int a = v >> 24, y = ((v >> 16 & 255) * 77 + (v >> 8 & 255) * 150 + (v & 255) * 29) >> 8;
+        tone[i] = 255 - y * a / 255;
+    }
+    for (int i = 0; i < r->h; i++) {
+        const uint8_t *from = r->data[0] + (ptrdiff_t)i * r->linesize[0];
+        for (int j = 0; j < r->w; j++) to[(size_t)i * r->w + j] = tone[from[j]];
+    }
+    return to;
+}
+
+int vx_caption_decode(VXCaption *c, const uint8_t *data, int size, int *from, int *until) {
+    wipe(c);
+    if (size <= 0 || size > 16 << 20 || av_new_packet(c->pkt, size) < 0) return -1;
+    memcpy(c->pkt->data, data, size);
+    int got = 0, r = avcodec_decode_subtitle2(c->cc, &c->sub, &got, c->pkt);
+    av_packet_unref(c->pkt);
+    if (got) c->have = 1;
+    if (r < 0 || !got) { wipe(c); return -1; }
+    *from = (int)FFMIN(c->sub.start_display_time, INT32_MAX);
+    *until = c->sub.end_display_time == 0 || c->sub.end_display_time > INT32_MAX ? -1 : (int)c->sub.end_display_time;
+    if (!c->sub.num_rects) return 0;
+    c->gray = av_calloc(c->sub.num_rects, sizeof *c->gray);
+    if (!c->gray) return -1;
+    c->count = (int)c->sub.num_rects;
+    int n = 0;
+    for (int i = 0; i < c->count; i++) if (c->sub.rects[i]->type == SUBTITLE_BITMAP && (c->gray[i] = ink(c->sub.rects[i]))) n++;
+    return n ? c->count : 0;
+}
+
+void vx_caption_image(VXCaption *c, int i, VXCaptionImage *o) {
+    memset(o, 0, sizeof *o);
+    if (i < 0 || i >= c->count || !c->gray[i]) return;
+    const AVSubtitleRect *r = c->sub.rects[i];
+    *o = (VXCaptionImage){.x = r->x, .y = r->y, .width = r->w, .height = r->h, .canvas_width = c->cc->width, .canvas_height = c->cc->height,
+                          .forced = (r->flags & AV_SUBTITLE_FLAG_FORCED) != 0, .gray = c->gray[i]};
 }

@@ -270,8 +270,11 @@ actor ExternalReel: ReelService {
     private var shelf: [String: Data] = [:]
     private var shelfOrder: [String] = []
     private var shelfBytes = 0
-    /// 没有索引位置的字幕：每段拆出来的记着（都是文字，很小）
+    /// 没有索引位置的字幕：每段拆出来的记着。文字的很小；图形的大，只留最近拆的那些
     private var blocks: [Int: [Int: [RemuxSubtitleBlock]]] = [:]
+    private var pictures: [(sub: Int, segment: Int, bytes: Int)] = []
+    /// 图形字幕认字的，一条轨一个
+    private var captions: [Int: EngineCaptions] = [:]
     private var cues: [Int: Task<[RemuxCue], Never>] = [:]
     private var encoding: Task<Data, Error>?
     private var feeds: [Feed] = []
@@ -295,7 +298,7 @@ actor ExternalReel: ReelService {
         if let index = film.index {
             var subs = index.subs.enumerated().map { i, s in
                 RemuxPlaylist.Subtitle(uri: "s\(i).m3u8", lang: s.lang, name: subtitleName(s), forced: s.forced,
-                                       hearingImpaired: s.hearingImpaired, isDefault: false)
+                                       hearingImpaired: s.hearingImpaired, isDefault: false, picture: s.format == .picture)
             }
             subs += Self.listed(sidecars)
             if let i = Self.shown(subs, own: index.subs.count) { subs[i].isDefault = true }
@@ -311,7 +314,7 @@ actor ExternalReel: ReelService {
         passes = []
         shelf = [:]
         shelfOrder = []
-        blocks = [:]
+        (blocks, pictures, captions) = ([:], [], [:])
         for c in cues.values { c.cancel() }
         cues = [:]
         encoding?.cancel()
@@ -544,7 +547,16 @@ actor ExternalReel: ReelService {
 
     private func done(_ pass: SegmentPass, _ out: SegmentPass.Output) {
         for (i, d) in out.audio { put("a\(i)/\(pass.segment)", d) }
-        for (i, b) in out.subs { blocks[i, default: [:]][pass.segment] = b }
+        for (i, b) in out.subs {
+            blocks[i, default: [:]][pass.segment] = b
+            if film.index?.subs[i].format == .picture { pictures.append((i, pass.segment, b.reduce(0) { $0 + $1.data.count })) }
+        }
+        var bytes = pictures.reduce(0) { $0 + $1.bytes }
+        while bytes > 24 << 20, pictures.count > 1 {
+            let old = pictures.removeFirst()
+            bytes -= old.bytes
+            blocks[old.sub]?[old.segment] = nil
+        }
         pass.finish(out)
         prune()
     }
@@ -608,21 +620,47 @@ actor ExternalReel: ReelService {
     // MARK: 字幕
 
     private func subtitle(_ index: RemuxIndex, _ i: Int, _ k: Int) async throws -> Data {
+        if index.subs[i].format == .picture { return try await picture(index, i, k) }
         if index.subs[i].hasCues { return try await RemuxSubtitles.segment(index, sub: i, k, from: file) }
-        // 文件里没记这条字幕在哪儿：跟着视频那一遍拆出来的。那一段还没人读过就等一会儿，等不到先给空的
+        await follow(i, k)
+        try Task.checkCancellation()
+        return RemuxSubtitles.segment(index, sub: i, k, blocks: blocks[i]?[k] ?? [])
+    }
+
+    /// 图形的：解开、认成文字
+    private func picture(_ index: RemuxIndex, _ i: Int, _ k: Int) async throws -> Data {
+        let key = "s\(i)/\(k)"
+        if let d = shelf[key] { return d }
+        let reader = captions[i] ?? EngineCaptions(), d: Data
+        captions[i] = reader
+        if index.subs[i].hasCues {
+            d = try await RemuxSubtitles.pictures(index, sub: i, k, from: file, reader)
+        } else {
+            await follow(i, k)
+            try Task.checkCancellation()
+            // 拆出来过又丢掉了，或者一直没人读到这一段：不等了，这次没有
+            guard let now = blocks[i]?[k] else { return RemuxSubtitles.vtt([]) }
+            let before = blocks[i]?[k - 1] ?? []
+            d = await Task.detached(priority: .userInitiated) { RemuxSubtitles.pictures(index, sub: i, k, before: before, blocks: now, reader) }.value
+        }
+        put(key, d)
+        return d
+    }
+
+    /// 文件里没记这条字幕在哪儿
+    private func follow(_ i: Int, _ k: Int) async {
+        // 跟着视频那一遍拆出来的。那一段还没人读过就等一会儿，等不到先给空的
         let until = Date().addingTimeInterval(8)
         while blocks[i]?[k] == nil, Date() < until, !closed {
             if let p = passes.last(where: { $0.segment == k && $0.wants.subs.contains(i) && !$0.failed }) {
                 p.retain()
                 defer { letGo(p) }
                 _ = try? await p.result()
-                try Task.checkCancellation()
-                if p.failed { break }
+                if p.failed || Task.isCancelled { break }
             } else {
-                try await Task.sleep(nanoseconds: 200_000_000)
+                guard (try? await Task.sleep(nanoseconds: 200_000_000)) != nil else { break }
             }
         }
-        return RemuxSubtitles.segment(index, sub: i, k, blocks: blocks[i]?[k] ?? [])
     }
 
     private func sidecar(_ j: Int) async -> [RemuxCue] {

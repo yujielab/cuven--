@@ -247,7 +247,7 @@ private final class EnginePictures {
 
     /// 跳到 t 前面：读到的第一包画面不能晚于它（不然中间漏了几帧）。key：从关键帧开始才解得开
     private func jump(_ t: Int64, key: Bool) throws {
-        var back: Int64 = key ? (plan.clock == nil ? 0 : plan.gop) + (plan.exact ? 0 : 4 * step) : 500_000
+        var back: Int64 = key ? (plan.clock == nil ? 0 : plan.gop) + (plan.exact ? 0 : 4 * plan.step) : 500_000
         for attempt in 0..<7 {
             try reader.seek(t - back)
             while let p = try reader.next() {
@@ -324,7 +324,7 @@ private final class EnginePictures {
         let a = max(0, plan.edge(k)), b = plan.edge(k + 1)
         if fresh {
             if decoder == nil {
-                decoder = vx_video_open(media.handle, Int32(plan.picture), encoder.isHEVC ? 10 : 8, EnginePlan.threads)
+                decoder = vx_video_open(media.handle, Int32(plan.picture), encoder.isHEVC ? 10 : 8, EnginePlan.threads, plan.flags)
             } else if let decoder {
                 vx_video_flush(decoder)
             }
@@ -337,11 +337,13 @@ private final class EnginePictures {
         if let c = carry { try pack.add(c) }
         carry = nil
         var packet: EngineReader.Packet?
+        // 从关键帧解到这一段开头，路过的帧里没人参考的不解：拖动时少等一半
+        let near = a - (plan.counted ? 40 : 8) * plan.step
         while true {
             var p = VXPicture()
             let got = vx_video_receive(decoder, &p)
             if got == 1 {
-                var t = p.pts == EngineMedia.none ? (last.map { $0 + step } ?? a) : p.pts - (plan.counted ? Int64(p.delay) * step : 0)
+                var t = p.pts == EngineMedia.none ? (last.map { $0 + step } ?? a) : p.pts - (plan.counted ? Int64(p.delay) * plan.step : 0)
                 if let last, t <= last { t = last + step }
                 last = t
                 guard t >= a else { continue }
@@ -361,13 +363,14 @@ private final class EnginePictures {
                 // 只有解码先后的：FFmpeg 替 B 帧猜的显示时刻不要，出来以后一起往前挪
                 raw.pts = plan.counted ? EngineMedia.none : packet?.t ?? EngineMedia.none
                 raw.dts = packet?.d ?? EngineMedia.none
-                switch vx_video_send(decoder, &raw) {
+                let at = plan.counted ? packet?.d : packet?.t
+                switch vx_video_send(decoder, &raw, at.map { $0 < near } ?? false ? 1 : 0) {
                 case 0: packet = nil
                 case 1: break
                 default: throw ExternalError.unsupported("decoder")
                 }
             } else {
-                _ = vx_video_send(decoder, nil)
+                _ = vx_video_send(decoder, nil, 0)
             }
         }
         if carry == nil {

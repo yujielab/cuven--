@@ -33,8 +33,12 @@ struct EnginePlan {
     var exact = true
     /// 只有解码的先后（AVI、老的 WMV）：第几包就是第几幅，显示的时刻照这个推
     var counted: Bool { !exact && clock == nil }
+    /// 源里一帧多长（微秒）。隔行的一场出一幅，出来的比它密一倍
+    var step: Int64 = 40_000
     /// 解码比放快几倍；原样拷的用不着算
     var speed = Double.infinity
+    /// 怎么解：CuvenVx.h 里的 VX_FIELDS、VX_HURRY
+    var flags: Int32 = 0
     /// 重新编码用的；nil = 原样拷
     var encoder: EngineEncoder?
     /// 打开时认出来的流，后来再打开的要和它一样
@@ -132,6 +136,7 @@ struct EnginePlan {
         var fps = s.fps
         if step > 0, !(1...240).contains(fps) || abs(step * fps / 1e6 - 1) > 0.03 { fps = 1e6 / step }
         if !(1...240).contains(fps) { fps = 25 }
+        self.step = Int64(1e6 / fps)
 
         var track = MkvTrack()
         track.number = picture
@@ -156,8 +161,21 @@ struct EnginePlan {
         }
         if video == nil {
             guard let make else { throw ExternalError.unsupported(s.codec) }
+            // 隔行的（有的解开了才知道）一场出一幅，动起来才和电视上一样顺；来不及就两场并一幅，再不行就省着点解
+            let depth = s.depth > 8 ? 10 : 8
+            flags = Int32(VX_FIELDS)
+            var pace = try Self.tryout(reader, depth, flags, fps)
+            if pace.fps > fps, pace.speed < 3 {
+                flags = 0
+                pace = try Self.tryout(reader, depth, flags, fps)
+            }
+            if pace.speed < 2 {
+                flags |= Int32(VX_HURRY)
+                pace = try Self.tryout(reader, depth, flags, fps)
+            }
+            (speed, fps) = pace
+            track.frameNs = Int((1e9 / fps).rounded())
             let canvas = EngineCanvas(s, fps: fps, bytesPerSecond: Double(source.size) / (Double(length) / 1e6))
-            speed = try Self.tryout(reader, canvas.depth) / fps
             let e = try make(canvas)
             encoder = e
             (size.width, size.height) = (canvas.width, canvas.height)
@@ -205,10 +223,13 @@ struct EnginePlan {
         if !audio.contains(where: \.isDefault), let i = audio.firstIndex(where: { !$0.commentary }) ?? audio.indices.first { audio[i].isDefault = true }
 
         var subs: [RemuxIndex.Subtitle] = []
-        for i in all.indices where all[i].kind == .text && Self.texts.contains(all[i].codec) {
-            let t = Self.track(i, all[i], "")
-            subs.append(RemuxIndex.Subtitle(lang: RemuxLanguage.tag(t), name: t.name, isDefault: t.isDefault, forced: t.forced, hearingImpaired: t.hearingImpaired,
-                                            number: i, format: ["ass", "ssa"].contains(all[i].codec) ? .ass : all[i].codec == "webvtt" ? .vtt : .srt))
+        for i in all.indices where all[i].kind == .text && all[i].program == s.program {
+            let codec = all[i].codec, picture = EngineCaptions.isPicture(codec), t = Self.track(i, all[i], "")
+            guard picture ? EngineCaptions.isAvailable : Self.texts.contains(codec) else { continue }
+            var sub = RemuxIndex.Subtitle(lang: RemuxLanguage.tag(t), name: t.name, isDefault: t.isDefault, forced: t.forced, hearingImpaired: t.hearingImpaired,
+                                          number: i, format: ["ass", "ssa"].contains(codec) ? .ass : codec == "webvtt" ? .vtt : .srt)
+            if picture { (sub.format, sub.codec, sub.head) = (.picture, codec, all[i].extra) }
+            subs.append(sub)
             texts.append(i)
         }
 
@@ -228,30 +249,34 @@ struct EnginePlan {
     /// 解码用几条线程：留一个核给别的
     static var threads: Int32 { Int32(max(1, min(6, ProcessInfo.processInfo.activeProcessorCount - 1))) }
 
-    /// 从头解一小会儿：一幅都解不出来的就是放不了。回一秒能解几幅
-    private static func tryout(_ reader: EngineReader, _ depth: Int) throws -> Double {
+    /// 从头解一小会儿：一幅都解不出来的就是放不了。回解得比放快几倍、出来的是一秒几幅（usual：看不出来时用它）
+    private static func tryout(_ reader: EngineReader, _ depth: Int, _ flags: Int32, _ usual: Double) throws -> (speed: Double, fps: Double) {
         let stream = reader.media.streams[reader.video]
         reader.media.select([reader.video])
         try reader.seek(0)
-        guard let d = vx_video_open(reader.media.handle, Int32(reader.video), Int32(depth), threads) else { throw ExternalError.unsupported(stream.codec) }
+        guard let d = vx_video_open(reader.media.handle, Int32(reader.video), Int32(depth), threads, flags) else { throw ExternalError.unsupported(stream.codec) }
         defer { vx_video_close(d) }
-        var sent = 0, got = 0, from = Date(), p = VXPicture()
+        var sent = 0, got = 0, from = Date(), p = VXPicture(), times: [Int64] = []
         while sent < 120, got < 48, got < 2 || Date().timeIntervalSince(from) < 0.3 {
             while vx_video_receive(d, &p) == 1 {
                 // 头一幅要等各条线程都热起来，不算
                 if got == 0 { from = Date() }
                 got += 1
+                if p.pts != EngineMedia.none { times.append(p.pts) }
             }
             guard let q = try reader.next() else { break }
             var raw = q.raw
             raw.pts = q.t ?? EngineMedia.none
             raw.dts = q.d ?? EngineMedia.none
-            _ = vx_video_send(d, &raw)
+            _ = vx_video_send(d, &raw, 0)
             sent += 1
         }
-        if got == 0 { _ = vx_video_send(d, nil); if vx_video_receive(d, &p) == 1 { got = 1 } }
+        let steps = zip(times.dropFirst(), times).map { $0 - $1 }.filter { $0 > 0 }.sorted()
+        // 只看是不是密了一倍：帧率照前面算好的，准
+        let fps = steps.count >= 8 && Double(steps[steps.count / 2]) * usual < 0.75e6 ? usual * 2 : usual
+        if got == 0 { _ = vx_video_send(d, nil, 0); if vx_video_receive(d, &p) == 1 { got = 1 } }
         guard got > 0 else { throw ExternalError.unsupported(stream.codec) }
-        return got < 8 ? .infinity : Double(got - 1) / max(0.001, Date().timeIntervalSince(from))
+        return (got < 8 ? .infinity : Double(got - 1) / max(0.001, Date().timeIntervalSince(from)) / fps, fps)
     }
 
     // MARK: 片长

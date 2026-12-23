@@ -43,7 +43,7 @@ const since = () => `${((Date.now() - born) / 1000).toFixed(1)}s`;
 async function build() {
   // 同一个目录里别的几份（MP4 改写、音频转码）各有各的测试
   const files = [...['RemuxTypes', 'RemuxBits', 'Matroska', 'DolbyVision', 'RemuxVideo', 'RemuxAudioTracks', 'FMP4', 'RemuxIndex', 'RemuxMux', 'RemuxSegment', 'RemuxTranscode', 'RemuxPlaylist',
-    'RemuxSubtitles', 'SubtitleText', 'SubtitleClean', 'Inflate'].map(f => path.join(REMUX, `${f}.swift`)), ...['main.swift', 'stress.swift'].map(f => path.join(HERE, 'remux', f))];
+    'RemuxSubtitles', 'SubtitleText', 'SubtitleClean', 'Inflate'].map(f => path.join(REMUX, `${f}.swift`)), path.join(REMUX, '../Engine/EngineCaptions.swift'), ...['main.swift', 'stress.swift'].map(f => path.join(HERE, 'remux', f))];
   const hash = crypto.createHash('sha256');
   for (const f of files) hash.update(fs.readFileSync(f));
   const out = at(`remux-${hash.digest('hex').slice(0, 12)}`);

@@ -1,6 +1,6 @@
 /*
  * 苹果的播放器打不开的片子（TS、AVI、WMV、RMVB、FLV、VOB…）在手机上怎么拆、怎么解：FFmpeg 外面的一层薄壳（vx.c）。
- * 只管三件事：拆容器、解画面（隔行的顺手去掉，统一成 NV12 / P010）、把少见的声音解成 PCM。
+ * 只管四件事：拆容器、解画面（隔行的顺手去掉，统一成 NV12 / P010）、把少见的声音解成 PCM、把图形字幕画成白底黑字的小图。
  * 分段、时间轴、重新编码、装 fMP4 都在 Swift 那边（ios/Cuven/External/Engine）。
  *
  * 一个 VX（连同从它开出来的 VXVideo、VXAudio）只能在一个线程上用；几个 VX 同时各干各的没问题。
@@ -14,6 +14,7 @@
 typedef struct VX VX;
 typedef struct VXVideo VXVideo;
 typedef struct VXAudio VXAudio;
+typedef struct VXCaption VXCaption;
 
 /* 时间没写 */
 #define VX_NONE INT64_MIN
@@ -27,6 +28,7 @@ typedef struct {
   int64_t size;
 } VXSource;
 
+/* VX_TEXT：字幕，文字的、图形的都是 */
 enum { VX_OTHER = 0, VX_VIDEO = 1, VX_AUDIO = 2, VX_TEXT = 3 };
 
 /* 指针在 vx_close 之前都有效 */
@@ -107,11 +109,16 @@ typedef struct {
   int delay;
 } VXPicture;
 
+/* VX_FIELDS：隔行的一场出一幅（50i → 50 帧），动起来和电视上一样顺；不给就两场并一幅。
+ * VX_HURRY：解不动时省着点：没人参考的帧不做去块滤波 */
+enum { VX_FIELDS = 1, VX_HURRY = 2 };
+
 /* depth：8 或 10，0 = 照源的来。解不了是 NULL */
-VXVideo *vx_video_open(VX *v, int stream, int depth, int threads);
+VXVideo *vx_video_open(VX *v, int stream, int depth, int threads, int flags);
 void vx_video_close(VXVideo *d);
-/* p 是刚 vx_read 出来的那一包，送之前把 pts、dts 换成微秒（出来的画面也是微秒）；NULL = 后面没有了。0 收下了、1 满了（先 receive）、-1 不行 */
-int vx_video_send(VXVideo *d, const VXPacket *p);
+/* p 是刚 vx_read 出来的那一包，送之前把 pts、dts 换成微秒（出来的画面也是微秒）；NULL = 后面没有了。
+ * passing：只是路过（从关键帧解到要的地方），别的帧不参考它的就不解了。0 收下了、1 满了（先 receive）、-1 不行 */
+int vx_video_send(VXVideo *d, const VXPacket *p, int passing);
 /* 1 有一幅、0 要再喂、-1 全出完了 */
 int vx_video_receive(VXVideo *d, VXPicture *out);
 void vx_video_flush(VXVideo *d);
@@ -121,5 +128,24 @@ void vx_audio_close(VXAudio *d);
 /* 解一包，回每个声道多少个采样；数据是交错的 float，到下一次为止有效。坏的回 0 */
 int vx_audio_decode(VXAudio *d, const VXPacket *p, const float **pcm, int *channels, int *rate);
 void vx_audio_flush(VXAudio *d);
+
+/* 图形字幕（蓝光的 PGS、DVD 的 VobSub、电视的 DVB、DivX 的 XSUB）：画成白底黑字，给认字的用 */
+typedef struct {
+  /* 在整个画面（canvas）里的哪儿 */
+  int x, y, width, height;
+  int canvas_width, canvas_height;
+  int forced;
+  /* 一行挨一行，一个点一个字节；到下一次 decode、close 为止有效 */
+  const uint8_t *gray;
+} VXCaptionImage;
+
+/* codec：FFmpeg 的名字；extra：VobSub 的 .idx 头、DVB 的页号。不用先开一个 VX：MKV 里的也能解。不认得是 NULL */
+VXCaption *vx_caption_open(const char *codec, const uint8_t *extra, int extra_len);
+void vx_caption_close(VXCaption *c);
+/* 解一包：-1 = 还没凑齐一屏；0 = 从这时起屏幕上没有字；n = 有 n 张图。
+ * from、until：从这一包的时刻起多久出现、多久消失（毫秒），until 没写（等下一屏来换）是 -1 */
+int vx_caption_decode(VXCaption *c, const uint8_t *data, int size, int *from, int *until);
+void vx_caption_image(VXCaption *c, int i, VXCaptionImage *out);
+void vx_caption_flush(VXCaption *c);
 
 #endif
