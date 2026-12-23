@@ -383,6 +383,8 @@ enum Offline {
         filter.unplayed = true
         let g = Fake { _ in page([item("Movie", "7", "庚")]) }, one = try? await client(.emby, g).surprise(in: films, filter: filter)
         ok(one?.key == "7" && g.asks[0]["SortBy"] == "Random" && g.asks[0]["Limit"] == "1" && g.asks[0]["IsPlayed"] == "false" && g.asks[0]["ParentId"] == "m", "随机一部，照着筛的条件")
+        _ = try? await client(.emby, g).surprise(in: .favorites, filter: ExternalFilter())
+        ok(g.asks.last?["IsFavorite"] == "true" && g.asks.last?["ParentId"] == "", "收藏里随机一部")
         same(try? await client(.emby, Fake { _ in page([]) }).surprise(in: films, filter: filter)?.key, nil as String??, "一部都没有")
     }
 

@@ -70,7 +70,9 @@ extension EmbyClient {
 
     /// 这个库里随便一部，照着筛的条件
     func surprise(in root: ExternalRoot, filter: ExternalFilter) async throws -> ExternalTitle? {
-        try await list([("SortBy", "Random")] + Self.place(root) + filter.query, root.kinds, limit: 1, patient: false).titles.first
+        var filter = filter
+        if root.isFavorites { filter.favorite = true }
+        return try await list([("SortBy", "Random")] + Self.place(root) + filter.query, root.kinds, limit: 1, patient: false).titles.first
     }
 
     // MARK: 用户自己排的主页（新的 Emby 才有）
