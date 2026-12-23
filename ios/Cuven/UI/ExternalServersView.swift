@@ -6,7 +6,8 @@ import UIKit
 // 用户要求 2026-12-22「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。
 // · 名单页：加过的服务器一张卡，下面「添加服务器」三行（WebDAV / Emby / Jellyfin），点哪行就填哪种的地址；
 // · 单台的页：名称、收哪几个媒体库（WebDAV 是文件夹）、登录信息、更新、移除；
-// · 填地址、登录、挑媒体库在同一张弹层里换步（ExternalServerSheet），和更改电子邮件那张同一个样子。
+// · 填地址、登录、挑媒体库在同一张弹层里换步（ExternalServerSheet），和更改电子邮件那张同一个样子；
+// · 「我分享的」「朋友分享的」两张卡在 ExternalShareViews.swift。
 // 里面的影片并进片库（ExternalStore）。这几页不写有多少部、多少个库（用户要求全局去掉影片计数），卡下面不放说明文字。
 // 开着的时候「报告问题」不带截图：地址、用户名是用户自己的
 
@@ -89,9 +90,12 @@ struct ExternalServersView: View {
                     .accessibilityIdentifier("servers-add-\(k.rawValue)")
                 }
             }
+            // 分享都存在 Cuven Max Cloud：挨着它的开关
+            ExternalSharesCards()
             ExternalCloudCard(asks: sheet == nil && !store.servers.isEmpty)
         }
         .animation(.easeOut(duration: 0.25), value: store.servers)
+        .modifier(ExternalSharesRefresh())
         .sheet(item: $sheet) { ExternalServerSheet(mode: $0) }
     }
 }

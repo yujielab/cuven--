@@ -36,6 +36,8 @@ struct ExternalCloudCard: View {
                         Task { await cloud.withdraw() }
                     }
                     Button(L("取消"), role: .cancel) {}
+                } message: {
+                    Text(L("已发出的分享也会停止，朋友将不能再观看。"))
                 }
                 AccountDivider()
                 Button { ExternalCloudPrompt.show() } label: {

@@ -44,7 +44,7 @@ struct CloudDataSheet: View {
                 Kind(icon: "film.fill", title: L("新加入的影片"), lines: [L("影片名称和年份")]),
             ]),
             Purpose(title: L("一起看和分享"), kinds: [
-                Kind(icon: "film.stack.fill", title: L("分享的影片"), lines: [L("影片名称、简介和海报"), L("文件名、格式和大小"), L("字幕名称")]),
+                Kind(icon: "film.stack.fill", title: L("分享的影片"), lines: [L("影片名称、简介和海报"), L("文件名、格式和大小"), L("字幕名称"), L("分享有效期")]),
                 Kind(icon: "key.fill", title: L("登录凭证"), lines: [L("分享专用的登录令牌")]),
                 Kind(icon: "person.2.fill", title: L("打开分享的人"), lines: [L("Cuven 账户名称"), L("打开时间")]),
             ]),

@@ -6,7 +6,7 @@ import UIKit
 //
 // 头部：全幅画面（竖拿用 Apple TV 的竖版全屏图，横拿 16:9：S15），往下渐暗（F34），字压在左下（F1、F2）：
 // 字标（没有字标就是 Large Title 的片名）→ 一行信息「类型 · 年份 · 片长 · ★评分」（F18）→
-// 一颗白色「播放」+ 有进度时一颗「…」系统菜单（从头播放：S17、C11、C15、C35、C45；发行版不再有站外操作）。
+// 一颗白色「播放」+ 有进度时一颗「…」系统菜单（从头播放：S17、C11、C15、C35、C45；片库里的不再有站外操作，自己服务器上的多一项「分享」）。
 // 下面照用户给的参考图（Apple「游戏」App 的详情页，DetailInfo.swift）：整页染上画面的颜色，一组一行粗体标题 + 一张半透明大圆角卡——
 // 简介（几行 + 导演）→ 分集（剧集）→ 预告片（有才有）→ 演员（圆形照片：T21）→ 影片详细信息（上映时间、时长、流量能效、推荐等级）
 // → 更多同类型的几部；往上滚过头部，顶上钉住一条：海报、片名、「播放」。
@@ -28,6 +28,9 @@ private struct MovieDetailChrome: ViewModifier {
     /// 弧形菜单的「+」摆在哪（那一行操作里「…」原来那一格）、「从头播放」（有进度才有）
     let anchor: DetailArcAnchor
     let onRestart: (() -> Void)?
+    /// 「分享」（自己服务器上的才有）
+    let onShare: (() -> Void)?
+    let sharing: ExternalSharing
     /// 弧形菜单开着：后面的页面轻微模糊、往后退一点（用户要求「展开时轻微模糊和景深下方背景和元素，类似 Vision Pro」）
     @State private var arcOpen = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -50,13 +53,14 @@ private struct MovieDetailChrome: ViewModifier {
             .overlay {
                 if arc {
                     DetailArcMenuLayer(video: video, title: title, runtime: runtime, tmdbID: tmdbID, alert: $alert,
-                                       open: $arcOpen, anchor: anchor, onRestart: onRestart)
+                                       open: $arcOpen, anchor: anchor, onRestart: onRestart, onShare: onShare, sharing: sharing.busy)
                 }
             }
             // 菜单开着时把 Duo 转成、展开成不用「+」的形态：菜单那一层没了，以前没人把它收起来，整页一直是糊的
             .onChange(of: arc) { _, on in if !on { folded() } }
             // 两边都用「+」（折起 ↔ 展开横拿，别的机型转屏）：胶囊还照旧窗口摆着，也收起来
             .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in if arcOpen { folded() } }
+            .modifier(ExternalSharingModifier(sharing: sharing))
     }
 
     /// 窗口变了：菜单直接收好，「+」马上跟到新的位置（平时收起要等 0.45 秒的动画）
@@ -122,6 +126,8 @@ struct MovieDetailView: View {
     /// 以前在 body 里直接读 playback：放片时进度每 5 秒写一次（画中画、Duo 半折、播放器盖在详情页上），整页跟着重算。
     /// nil 是第一帧还没写进来：这一帧照旧直接读一次，不先闪一下「播放」再换成「继续播放」
     @State private var hasResume: Bool?
+    /// 自己服务器上的这一部分享给朋友（ExternalShareViews.swift）
+    @State private var sharing = ExternalSharing()
 
     init(video: Video) { given = video }
 
@@ -138,6 +144,8 @@ struct MovieDetailView: View {
             playID: "detail-play",
             onPlay: { play(meta) },
             onRestart: restartAction(meta, resume: resume),
+            onShare: shareAction(meta),
+            sharing: sharing.busy,
             watchInvite: inviteAction(meta),
             watchKey: given.path,
             genres: meta?.genres ?? [],
@@ -163,7 +171,8 @@ struct MovieDetailView: View {
         // 「下载」「分享」：别的 iPhone、iPad 在右上角。iPhone Duo「侧边一列」的形态里系统把返回、下载、分享竖着排进那一列，
         // 下载 / 分享那一组压到了底下的导航胶囊上（用户截图）：这时导航栏整个收起，换成一颗展开成弧形菜单的「+」（DetailArcMenuLayer）
         .modifier(MovieDetailChrome(video: video, title: model.title(given), runtime: meta?.runtime, tmdbID: meta?.id, arc: arc,
-                                    alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta, resume: resume)))
+                                    alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta, resume: resume),
+                                    onShare: shareAction(meta), sharing: sharing))
         .background { DetailResumeWatch(path: video.path, hasResume: $hasResume) }
         .background { DownloadRefusal(path: video.path, alert: $precacheAlert) }
         .alert(precacheAlert?.title ?? "", isPresented: Binding(get: { precacheAlert != nil }, set: { if !$0 { precacheAlert = nil } }),
@@ -410,6 +419,12 @@ struct MovieDetailView: View {
                     artwork: atv?.background ?? model.backgroundArtString(given) ?? meta?.poster)
     }
 
+    /// 分享：放着的这一份在自己的 Emby / Jellyfin 上、云端连得上那台才有。片库里的、WebDAV 上的、朋友分享来的没有
+    private func shareAction(_ meta: Meta?) -> (() -> Void)? {
+        guard ExternalShare.shared.shares(video.path, series: nil) else { return nil }
+        return { sharing.begin(request(meta), model) }
+    }
+
     /// 一起看：自己服务器上的，要是 Emby / Jellyfin 上的（或者片库里也有）才出这一项
     private func inviteAction(_ meta: Meta?) -> ((String) async -> String?)? {
         guard ExternalShare.shared.invites(video, model) else { return nil }
@@ -470,6 +485,8 @@ struct SeriesDetailView: View {
     @State private var ask: CatalogTitle?
     /// 去各台服务器上找这部剧时问的是什么：页面开着时不变，两处来问的是同一次
     @State private var sought: ExternalWanted?
+    /// 自己服务器上的这一季分享给朋友（ExternalShareViews.swift）
+    @State private var sharing = ExternalSharing()
     /// 这一季在哪几处有（片库、用户的几台服务器）：两处以上，季菜单里多一段「来源」
     private var sources: [Series] { AppModel.perPlace(model.sources(of: current), keep: current.path) }
 
@@ -512,6 +529,8 @@ struct SeriesDetailView: View {
                 if let next, let i = files.firstIndex(of: next.file) { play(index: i) } else if retry { Task { await load() } }
             },
             onRestart: restartAction(next),
+            onShare: shareAction(next),
+            sharing: sharing.busy,
             watchInvite: next == nil || !ExternalShare.shared.invites(current, model) ? nil : { (to: String) async -> String? in
                 guard let next, let i = files.firstIndex(of: next.file) else { return L("无法播放这一集。") }
                 return await watchInvite(index: i, to: to)
@@ -533,6 +552,7 @@ struct SeriesDetailView: View {
         }
         .background {
             SeriesNextWatch(files: files, seriesPath: current.path, value: $nextUp)
+                .modifier(ExternalSharingModifier(sharing: sharing))
         }
         .navigationDestination(item: $ask) { t in CatalogDetailView(title: t).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
         .task { await gather() }
@@ -781,6 +801,12 @@ struct SeriesDetailView: View {
         guard let next, next.resumable,
               let i = files.firstIndex(of: next.file) else { return nil }
         return { play(index: i, fresh: true) }
+    }
+
+    /// 分享：自己的 Emby / Jellyfin 上的这一季。交出去的是一整季，拿按钮上写的那一集去问
+    private func shareAction(_ next: (file: EpisodeFile, label: String, resumable: Bool)?) -> (() -> Void)? {
+        guard let f = next?.file, ExternalShare.shared.shares(f.path, series: current.path) else { return nil }
+        return { sharing.begin(request(f), model) }
     }
 
     /// 「影片详细信息」那几块（用户要求只留四样）：首播时间（和这一季）、每集时长、流量能效（按这一季的分集平均）、推荐等级；
@@ -1161,6 +1187,9 @@ struct DetailScaffold<Episodes: View>: View {
     let onPlay: () -> Void
     /// 「从头播放」：有进度才有
     var onRestart: (() -> Void)? = nil
+    /// 「分享」：自己服务器上的才有。云端要先连一次那台服务器，得等几秒：这时「…」转圈
+    var onShare: (() -> Void)? = nil
+    var sharing = false
     /// 长按「播放」：这颗胶囊原地变成「@」输入框，输对方的用户名或电子邮件邀请一起看（WatchInvite.swift）。
     /// 发出去：成了返回 nil，不成返回原因。能直接播的电影、剧集才有；「可请求」的那种没有
     var watchInvite: ((String) async -> String?)? = nil
@@ -1586,14 +1615,14 @@ struct DetailScaffold<Episodes: View>: View {
                 } else {
                     playButton(m)
                 }
-                // 「…」里只剩「从头播放」：有进度才出现（发行版不再有「分享」「复制直链」这类站外操作）。
+                // 「…」里是「从头播放」（有进度才有）和「分享」（只有自己服务器上的；片库里的不再有「分享」「复制直链」这类站外操作）。
                 // iPhone Duo「侧边一列」时这一格让给弧形菜单的「+」（一直在；「从头播放」挪到弧上）：只占位、记下框，「+」由那一层画
                 if let arcAnchor {
                     Color.clear
                         .frame(width: 48, height: 48)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { r in arcAnchor.place(r) }
                         .accessibilityHidden(true)
-                } else if onRestart != nil {
+                } else if onRestart != nil || onShare != nil {
                     moreMenu
                 }
             }
@@ -1702,18 +1731,25 @@ struct DetailScaffold<Episodes: View>: View {
                 Button(L("从头播放"), systemImage: "arrow.counterclockwise", action: onRestart)
                     .accessibilityIdentifier("detail-restart")
             }
+            if let onShare {
+                Button(L("分享"), systemImage: "square.and.arrow.up", action: onShare)
+                    .disabled(sharing)
+                    .accessibilityIdentifier("detail-share")
+            }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.headline)
                 .foregroundStyle(.white)
+                .opacity(sharing ? 0 : 1)
                 .frame(width: 48, height: 48)
+                .overlay { if sharing { ProgressView().tint(.white) } }
                 .glassEffect(.regular.interactive(), in: Circle())
                 .environment(\.colorScheme, .dark)
                 .contentShape(Circle())
         }
         .contentShape(.hoverEffect, Circle())
         .hoverEffect(.highlight)
-        .accessibilityLabel(L("更多"))
+        .accessibilityLabel(sharing ? L("正在准备…") : L("更多"))
         .accessibilityIdentifier("detail-more")
     }
 

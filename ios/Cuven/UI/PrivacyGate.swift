@@ -286,7 +286,7 @@ struct PrivacyGateView: View {
             proseText(L("Cuven 深知保护儿童个人信息的重要性；在中国大陆，我们对儿童的定义是未满 14 周岁的个人。Cuven 将根据其隐私权政策处理儿童个人信息。Cuven 还将儿童个人信息视为敏感个人信息，依法遵守敏感个人信息的特定规则。"))
             // 只有加了自己的服务器、又点了「同意」的人才有（ExternalCloud）
             proseHeading(L("Cuven Smart Library 与 Cuven Max Cloud"))
-            proseText(L("如果你在 Cuven Smart Library 中添加了自己的服务器并同意接入 Cuven Max Cloud，服务器的地址、登录凭证、你选择的媒体库、观看进度和运行状况会加密传输并存储到 Cuven Max Cloud，仅用于多设备同步、后台监控和一起看，不会提供给第三方。你可以随时在「Cuven Smart Library」中关闭，关闭后云端存储的这些数据会被删除。"))
+            proseText(L("如果你在 Cuven Smart Library 中添加了自己的服务器并同意接入 Cuven Max Cloud，服务器的地址、登录凭证、你选择的媒体库、观看进度、运行状况，以及你分享的影片和打开过它的人，会加密传输并存储到 Cuven Max Cloud，仅用于多设备同步、后台监控、一起看和分享，不会提供给第三方。收到分享的人看不到你的服务器地址、账户和令牌。你可以随时在「Cuven Smart Library」中关闭，关闭后云端存储的这些数据会被删除，已发出的分享也会停止。"))
             proseHeading(L("数据传输安全"))
             proseText(L("您的个人信息在传输过程中全程加密。"))
         }

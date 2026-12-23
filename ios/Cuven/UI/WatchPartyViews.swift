@@ -1025,6 +1025,8 @@ struct WatchLobbyView: View {
                         inviteCard
                         LobbyPassCard(stats: passStats, film: party.media, share: party.inviteURL.map { ($0, inviteMessage) },
                                       action: (L("全部成员"), { withAnimation(.snappy) { proxy.scrollTo("members", anchor: .top) } }))
+                        // 放的是自己分享的：多久有效就在这儿改（朋友分享来的、片库里的没有）
+                        if let one = ExternalShare.shared.playing { LobbyShareTerm(one: one).padding(.horizontal, 4) }
                         if !party.invited.isEmpty { onTheWay }
                         members
                             .id("members")
@@ -1047,6 +1049,8 @@ struct WatchLobbyView: View {
             .overlay(alignment: .top) { lobbyToast }
             .animation(reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.snappy(duration: 0.32), value: party.toasts)
         }
+        // 重开 App 又回到自己的房间：还没问过我分享了哪些，不知道放着的是不是自己的
+        .task { if ExternalShare.shared.isEntered, ExternalShare.shared.sent == nil { await ExternalShare.shared.refresh() } }
     }
 
     /// 等候室底下那一行（以前大家已经开始了也写「任何人都可以开始」）
@@ -1326,6 +1330,77 @@ private struct LobbyPill: View {
         .buttonStyle(.plain)
         .animation(.snappy, value: selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// 自己分享的那一份多久有效（用户要求「默认…5天有效期允许用户调整期限5天/7天/30天/永久」）：点开换一种，从现在起重新算。
+/// 上面通行证里的「邀请有效期」是这个房间的，这里写明是分享的
+private struct LobbyShareTerm: View {
+    let one: ExternalShare.Sent
+    @State private var busy = false
+    @State private var alert: ExternalShareAlert?
+
+    var body: some View {
+        Menu {
+            ExternalShareTerms(one: one) { change($0) }
+        } label: {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                mark
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 44)
+            .background {
+                Capsule()
+                    .fill(Color(uiColor: .systemBackground))
+                    .overlay(Capsule().stroke(Color.primary.opacity(0.1), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.07), radius: 8, y: 3)
+            }
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("lobby-share-term")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(ExternalShareAlertModifier(alert: $alert))
+    }
+
+    private var title: String {
+        if one.isOver { return L("分享已过期") }
+        return one.days == 0 ? L("分享永久有效") : L("分享有效期 \(one.days) 天")
+    }
+
+    @ViewBuilder
+    private var mark: some View {
+        if busy {
+            ProgressView().controlSize(.mini)
+        } else {
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func change(_ days: Int) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            do {
+                try await ExternalShare.shared.change(one.id, days: days)
+                Haptics.success()
+            } catch {
+                Haptics.error()
+                alert = ExternalShareAlert(L("无法更改有效期"), error)
+            }
+            busy = false
+        }
     }
 }
 
