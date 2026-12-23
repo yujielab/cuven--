@@ -24,6 +24,8 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     private let duration: Double?
 
     private let lock = NSLock()
+    /// 列表里写过的地址（h/…）。只转这些：隔空播放时局域网里也连得上，拿到令牌的不能借用户的登录去问他的服务器别的事
+    private var listed = Set<String>()
     private var cues: [Int: Task<[RemuxCue], Never>] = [:]
     /// 每个 TS 分段从影片的哪一秒起（列表里看来的）
     private var starts: [String: Double] = [:]
@@ -63,7 +65,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         if rel.hasPrefix("x") { return await text(rel, reply) }
         let url: URL?
         if rel == "master.m3u8" { url = master }
-        else if rel.hasPrefix("h/") { url = URL(string: origin + rel.dropFirst(1) + (query.map { "?" + $0 } ?? "")) }
+        else if rel.hasPrefix("h/"), sync({ listed.contains(rel) }) { url = URL(string: origin + rel.dropFirst(1) + (query.map { "?" + $0 } ?? "")) }
         else { url = nil }
         guard let url else { return await refuse(404, reply) }
         var began = false
@@ -297,6 +299,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
 
     /// 列表里的每个地址：同一台服务器的换成本机的，别处的写成完整地址
     func rewrite(_ text: String, at base: URL) -> String {
+        var found = Set<String>()
         func local(_ s: String) -> String {
             guard let u = URL(string: s, relativeTo: base)?.absoluteURL else { return s }
             guard Self.origin(u) == origin else { return u.absoluteString }
@@ -306,9 +309,11 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
                 let name = p.prefix { $0 != "=" }.lowercased()
                 return name != "apikey" && name != "api_key"
             }.joined(separator: "&") ?? ""
-            return mount + (c?.percentEncodedPath ?? u.path) + (query.isEmpty ? "" : "?" + query)
+            let path = c?.percentEncodedPath ?? u.path
+            found.insert("h" + path)
+            return mount + path + (query.isEmpty ? "" : "?" + query)
         }
-        return text.components(separatedBy: "\n").map { raw -> String in
+        let out = text.components(separatedBy: "\n").map { raw -> String in
             let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
             if line.isEmpty { return line }
             guard line.hasPrefix("#") else { return local(line) }
@@ -316,5 +321,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             guard let e = line[r.upperBound...].firstIndex(of: "\"") else { return line }
             return line[..<r.upperBound] + local(String(line[r.upperBound..<e])) + line[e...]
         }.joined(separator: "\n")
+        sync { listed.formUnion(found) }
+        return out
     }
 }

@@ -22,6 +22,39 @@ export default ({ read, code, cut, ok, swift }) => {
   for (const h of ['cuven.us', 'stream.cuven.online', 'tmdb.org']) ok(plist.includes(`<key>${h}</key>`), '自己的域名照旧只走 https：' + h);
   ok(/NSLocalNetworkUsageDescription/.test(plist) && ['zh-Hans', 'en'].every(l => read(`Cuven/Resources/${l}.lproj/InfoPlist.strings`).includes('NSLocalNetworkUsageDescription')), '本地网络的权限说明，中英都有');
 
+  // ── 隔空播放：电视来取的那个监听（AirPlayServer）──
+  const air = code('Cuven/Core/AirPlayServer.swift'), show = cut(pl, 'private func show(_ s: Source'), at = s => show.indexOf(s);
+  ok(at('if proxied { p.allowsExternalPlayback = false }') > 0 && at('if proxied { p.allowsExternalPlayback = false }') < at('p.replaceCurrentItem(with: item)')
+    && at('p.replaceCurrentItem(with: item)') < at('if !proxied { p.allowsExternalPlayback = true }'), '投屏：新的地址挂上了才放开，127.0.0.1 不会交到电视手里');
+  ok(/if s\.lan \{ watchAirPlay\(item\) \} else \{ AirPlayServer\.shared\.close\(\) \}/.test(show) && /AirPlayServer\.shared\.close\(\)/.test(cut(pl, 'private func closedByUser()')), '不用局域网地址了、播放器关了：监听跟着关');
+  ok(/host: \.ipv4\(\.loopback\), port: fixed/.test(code('Cuven/Core/PrecacheServer.swift')) && /host: \.ipv4\(at\), port: again/.test(air), '平时的代理只听本机；给电视的只听局域网那一个地址');
+  ok(!/Perf\.log\([^\n]*\\\(/.test(air), '诊断里不写地址、端口、令牌');
+  swift.push([null, `
+    let on = Int32(IFF_UP) | Int32(IFF_RUNNING) | Int32(IFF_BROADCAST), line = Int32(IFF_UP) | Int32(IFF_RUNNING) | Int32(IFF_POINTOPOINT)
+    func card(_ n: String, _ ip: String, _ flags: Int32? = nil) -> AirPlayServer.Address { .init(card: n, ip: ip, flags: flags ?? on) }
+    let rest = [card("lo0", "127.0.0.1", Int32(IFF_UP) | Int32(IFF_RUNNING) | Int32(IFF_LOOPBACK)), card("pdp_ip0", "10.9.8.7", line), card("utun3", "10.8.0.2", line)]
+    let wired = card("en2", "10.0.0.3"), hotspot = card("bridge100", "172.20.10.1")
+    func pick(_ more: AirPlayServer.Address...) -> String? { AirPlayServer.pick(rest + more, wifi: ["en0"], wired: ["en2"]) }
+    same(pick(hotspot, wired, card("en0", "192.168.1.5")), "192.168.1.5", "电视连哪个地址：Wi‑Fi 在前")
+    same(pick(hotspot, wired), "10.0.0.3", "没有 Wi‑Fi：有线"); same(pick(hotspot), "172.20.10.1", "开着个人热点：那一块")
+    same(pick(card("en0", "169.254.3.4"), card("en1", "192.168.1.6", Int32(IFF_UP) | Int32(IFF_BROADCAST))), nil, "只有蜂窝、VPN，没分到地址的、没连上的：没有")
+
+    same(AirPlayServer.Place(ip: "192.168.1.5", port: 5001).url(URL(string: "http://127.0.0.1:8123/e/ab12/h/a%20b.m3u8?x=1")!)?.absoluteString, "http://192.168.1.5:5001/e/ab12/h/a%20b.m3u8?x=1", "只换主机和端口")
+    same(AirPlayServer.ask("GET /e/ab12/h/a%20b.ts?x=1 HTTP/1.1\\r\\nHost: tv\\r\\nrange: bytes=5-9"), .init(token: "ab12", rel: "h/a%20b.ts", query: "x=1", range: "bytes=5-9", headOnly: false), "片子的一截：原样交过去")
+    for bad in ["GET /", "GET /ping", "GET /c/ab12/master.m3u8", "GET /x/ab12/master.m3u8", "GET /e/ab12", "GET /e/ab12/", "GET /e/../x", "GET /e/ab12/../../c/ab/x", "GET /e/ab12/%2E%2e/x", "GET //e/ab12/x", "POST /e/ab12/x"] {
+        ok(AirPlayServer.ask(bad + " HTTP/1.1\\r\\nHost: tv") == nil, "局域网里只认片子那一条路：" + bad)
+    }
+
+    func needed(_ route: String?, tv: Bool = false, _ skip: AirPlayServer.Skip? = nil, now: Bool = false) -> Bool { AirPlayServer.needed(route: route, onTV: tv, skip: skip, now: now) }
+    let pod = AirPlayServer.Skip(route: "pod", unreachable: false), far = AirPlayServer.Skip(route: "tv", unreachable: true)
+    ok(needed("tv") && needed(nil, tv: true, now: true) && !needed(nil) && !needed(nil, now: true), "在隔空播放才用局域网地址，断开就换回来")
+    ok(!needed("pod", pod) && needed("pod", pod, now: true) && needed("tv", pod), "只有声音的：不再为它换，换过去了的也不换回来；换到电视照换")
+    ok(!needed("tv", far) && !needed("tv", tv: true, far, now: true), "连不到手机的电视：换回来，不再试")
+  `, `
+enum AirPlayServer {
+${['struct Place:', 'struct Skip:', 'static func needed(', 'struct Address:', 'static func pick(', 'struct Ask:', 'static func ask('].map(m => cut(air, m)).join('\n')}
+}`]);
+
   // ── 路径 ──
   swift.push(['Cuven/External/ExternalModels.swift', `
     let f = ExternalPath.file("1a2b3c4d", "99~2"), s = ExternalPath.season("1a2b3c4d", "77", 0)

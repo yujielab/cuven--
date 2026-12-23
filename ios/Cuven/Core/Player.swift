@@ -240,9 +240,10 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         var video: HLSVideoInfo? = nil
         /// 服务器上的 HLS 主列表（url 可能换成了本机代理的）：倒影光的关键帧从它同一层的 still.mp4 取
         var master: URL? = nil
-        /// 外接影片（用户自己加的服务器）；converted：请那台服务器转码的
+        /// 外接影片（用户自己加的服务器）；converted：请那台服务器转码的；lan：隔空播放时给电视的、局域网里的地址（AirPlayServer）
         var external = false
         var converted = false
+        var lan = false
     }
 
     /// 在后台 / 画中画盖在别的 App 上时出的错：回到前台再说
@@ -340,6 +341,22 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var external = false
     /// 外接影片：这一集本机放不了，改请那台服务器转码
     private var serverConvert = false
+    /// 外接影片隔空播放（做法见下面「外接影片隔空播放」那一节）
+    private struct AirPlay {
+        /// 试过不行的设备；断开就忘掉
+        var skip: AirPlayServer.Skip?
+        /// 用局域网地址挂了几次还没看出结果（电视来取了、只有声音，都算有结果）：三次就先不换了，免得来回换个没完
+        var tries = 0
+        /// 现在这个局域网地址是什么时候挂上的；从那以后画面去过电视没有
+        var since = Date.distantPast
+        var onTV = false
+        /// 只是电视放不了，才请服务器转码的：回手机上放时还用原来的
+        var converting = false
+    }
+    private var airPlay = AirPlay()
+    private var airPlayTask: Task<Void, Never>?
+    private var airPlayWatch: Task<Void, Never>?
+    private var airPlayObservation: NSKeyValueObservation?
     /// 这一次点播放以来媒体服务重置了几次（再多就不换播放器了）；上一次是什么时候（通知和 item 的错一起来，只处理一次）
     private var mediaResets = 0
     private var lastMediaReset: Date?
@@ -483,6 +500,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         formatRetryUsed = false
         external = ExternalPath.isExternal(req.path)
         serverConvert = false
+        airPlay.converting = false
         stallTimes = []
         lastReroute = nil
         source = nil
@@ -761,7 +779,13 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         var s = Source(url: r.url, base: APIClient.base, viaPass: false, isHLS: r.isHLS, video: r.video)
         s.external = true
         s.converted = r.converted
-        if r.isHLS, !r.converted {
+        // 取的这会儿关掉了的（beganPath 没了）：不开那个监听
+        if beganPath == req.path, wantsLAN(now: false), let u = await AirPlayServer.shared.start()?.url(r.url) {
+            // 在隔空播放：电视自己来取，给它局域网里的地址。解码的是电视，「改进兼容性」（只在本机）用不上
+            plog("source on the local network for airplay")
+            s.url = u
+            s.lan = true
+        } else if r.isHLS, !r.converted {
             let c = await compatible(r.url)
             s.url = c.url
             s.compatApplied = c.applied
@@ -884,7 +908,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         let keyframes: LightingKeyframes.Source?
         if s.isHLS {
             keyframes = s.master.map { LightingKeyframes.Source.hls(master: $0) }
-        } else if s.url.host == "127.0.0.1" || s.url.isFileURL {
+        } else if s.external || s.url.host == "127.0.0.1" || s.url.isFileURL {
             keyframes = nil
         } else {
             keyframes = LightingKeyframes.Source.file(s.url)
@@ -919,8 +943,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             configurePanel(req)
         }
         guard let p = player else { return }
-        // 本机代理的地址只在这台手机上有效：这时不投屏到别的设备（AirPlay 那头取不到 127.0.0.1）
-        p.allowsExternalPlayback = !proxied
+        // 本机代理的地址只在这台手机上有效：这时不投屏到别的设备（AirPlay 那头取不到 127.0.0.1）。能投的等下面新的挂上了再放开
+        if proxied { p.allowsExternalPlayback = false }
         // 接着外接显示器（镜像）时画面照旧在本机放（系统默认就是这样；兼容开着时走本机代理，上面已经关了隔空播放）
         p.usesExternalPlaybackWhileExternalScreenIsActive = false
         // 接着放的位置：换了版本、自动恢复时是断的那一刻（直接从播放器取的，不经「继续观看」的 30 秒 / 95% 过滤）
@@ -939,12 +963,17 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 要跳到接着放的位置、或者要停着：先停下，免得新片源从头先放一下
         if pendingSeek != nil || holdPaused { p.pause() }
         p.replaceCurrentItem(with: item)
+        // 先放开的话，电视会先去取旧的那个地址
+        if !proxied { p.allowsExternalPlayback = true }
         observe(item)
         controller?.attach(p)
         PlayerLoadingOverlay.shared.stage(.data)
         plog("attach after \(Perf.ms(since: tapAt)) ms\(s.viaPass ? ", via pass pro" : "")\(s.precached ? ", precache" : "")")
         if pendingSeek == nil && !holdPaused { p.play() }
         watch(item)
+        if s.lan { watchAirPlay(item) } else { AirPlayServer.shared.close() }
+        // 取片源的这会儿声音可能换了地方：对一遍
+        if s.external { airPlayChanged() }
         // 一起看：盯着这个播放器（同步、换集告诉大家）
         WatchParty.shared.attached(player: p, item: item, request: req)
     }
@@ -974,6 +1003,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
         playerStatusObservation = p.observe(\.status, options: [.new]) { [weak self] pl, _ in
             Task { @MainActor [weak self] in self?.playerStatusChanged(pl) }
+        }
+        airPlayObservation = p.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self] pl, _ in
+            Task { @MainActor [weak self] in self?.externalPlaybackChanged(pl) }
         }
         if timeObserver == nil {
             timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self] _ in
@@ -1113,6 +1145,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             }
             // 开播以后从在放变成等（缓冲见底）：记一次卡顿
             if startedPlaying, previous == .playing, reason == .toMinimizeStalls { noteStall() }
+            // 电视停着时锁了屏、App 挂起过：给它的那个监听可能被系统收了，接着放时看一眼
+            if source?.lan == true { airPlayChanged() }
         case .paused:
             healthySince = nil
             // 人按了暂停（不是出错时播放器自己停的、不是为了跳到接着放的位置先停的）
@@ -1181,6 +1215,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, let p = self.player, p.currentItem === item else { return }
                 if item.presentationSize.width > 0 { return }
+                // 画面在电视上：这里看不出来
+                if self.source?.lan == true, p.isExternalPlaybackActive { start = nil; continue }
                 let t = p.currentTime().seconds
                 guard t.isFinite, p.rate > 0 else { continue }
                 if start == nil { start = t }
@@ -1259,6 +1295,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         guard !gaveUp else { return }
         let kind = PlayerErrorText.kind(err, item: item)
         plog("\(why): \(kind.rawValue)\(startedPlaying ? "" : " before start")")
+        if source?.lan == true, kind != .mediaServices, airPlayFailed(err, kind: kind) { return }
         switch kind {
         case .mediaServices:
             mediaServicesReset()
@@ -1879,6 +1916,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         controlObservation = nil
         playerStatusObservation?.invalidate()
         playerStatusObservation = nil
+        airPlayObservation?.invalidate()
+        airPlayObservation = nil
         usage.flush(nil)
         old.pause()
         old.replaceCurrentItem(with: nil)
@@ -1911,6 +1950,13 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 let old = note.userInfo?["old"] as? UInt16
                 Task { @MainActor in PlayerCoordinator.shared.proxyPortChanged(old: old) }
             },
+            // 声音换了地方（开始、停了隔空播放）、给电视的地址变了
+            nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { _ in
+                Task { @MainActor in PlayerCoordinator.shared.airPlayChanged() }
+            },
+            nc.addObserver(forName: .cuvenAirPlayMoved, object: nil, queue: .main) { _ in
+                Task { @MainActor in PlayerCoordinator.shared.airPlayChanged() }
+            },
         ]
     }
 
@@ -1921,6 +1967,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     }
 
     private func enteredForeground() {
+        // 给电视的那个监听在后台也可能被系统收了：看一眼，不行就重开
+        if source?.lan == true { return airPlayChanged() }
         guard let item = player?.currentItem, item === observedItem, let port = Self.proxyPort(item) else { return }
         let id = ObjectIdentifier(item)
         Task { @MainActor [weak self] in
@@ -1945,6 +1993,162 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 这个 item 马上要换掉：它接下来报的错不再另外处理
         fallbackItem = item
         recover("proxy restarted", position: capturePosition())
+    }
+
+    // MARK: 外接影片隔空播放
+    //
+    // 隔空播放视频时，片子是电视自己按地址去取的，手机的 127.0.0.1 它连不到。所以平时外接影片不许投（show()），
+    // 声音一去隔空播放的设备，就开一个局域网里的监听（AirPlayServer），换成那个地址从当前位置重新挂上、放开投屏，画面跟着过去；断开了换回来。
+    // · 已经在隔空播放时点开的：一开始就用局域网地址，不挂两次；
+    // · HomePod、音箱也报「隔空播放」，事先分不出来：换过去、画面还在手机上的记下，断开之前不再为它换；
+    // · 电视连不到手机（不在一个网段、路由器不让设备互相连）、放不了这种格式：回手机上放，声音还在电视上。
+
+    /// 声音现在去了哪个隔空播放的设备；没有是 nil
+    private static var airPlayRoute: String? {
+        let out = AVAudioSession.sharedInstance().currentRoute.outputs.filter { $0.portType == .airPlay }
+        return out.isEmpty ? nil : out.map(\.uid).sorted().joined(separator: " ")
+    }
+
+    /// 外接影片现在该不该用局域网里的地址（now：现在用的就是）。镜像着屏幕的不用：画面照旧在手机上放，电视上也看得到
+    private func wantsLAN(now: Bool) -> Bool {
+        guard now || airPlay.tries < 3,
+              !UIApplication.shared.connectedScenes.contains(where: { $0.session.role == .windowExternalDisplayNonInteractive }) else { return false }
+        return AirPlayServer.needed(route: Self.airPlayRoute, onTV: player?.isExternalPlaybackActive == true, skip: airPlay.skip, now: now)
+    }
+
+    /// 换一次输出，系统会连着报好几回：停稳了再看。刚换上局域网地址那几秒里报断开的多等一会儿：从只送声音改成投画面的那一下也会这么报
+    private func airPlayChanged(after delay: Double? = nil) {
+        let settling = Self.airPlayRoute == nil && Date().timeIntervalSince(airPlay.since) < 10
+        airPlayTask?.cancel()
+        airPlayTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay ?? (settling ? 3 : 0.5)))
+            guard !Task.isCancelled else { return }
+            await self?.switchForAirPlay()
+        }
+    }
+
+    /// 画面去了电视，或者回到手机上
+    private func externalPlaybackChanged(_ p: AVPlayer) {
+        guard p === player, source?.external == true else { return }
+        plog("airplay: picture on \(p.isExternalPlaybackActive ? "the tv" : "this device")")
+        if p.isExternalPlaybackActive {
+            airPlay.onTV = true
+            // 当成只有声音的，原来有画面
+            if airPlay.skip?.unreachable == false { airPlay.skip = nil }
+        }
+        airPlayChanged()
+    }
+
+    /// 该用的地址和现在的不一样，就换过去：位置、放着还是停着、音轨字幕、倍速都照旧
+    private func switchForAirPlay() async {
+        if Self.airPlayRoute == nil, player?.isExternalPlaybackActive != true {
+            // 断开了：试过不行的不算了，再连上从头来
+            airPlay.skip = nil
+            if Date().timeIntervalSince(airPlay.since) >= 10 { airPlay.tries = 0 }
+        }
+        guard let req = current, let s = source, s.external, !gaveUp else { return }
+        // 正在重新接：接完了再看
+        guard reloadTask == nil else { return airPlayChanged(after: 2) }
+        guard let item = player?.currentItem, item === observedItem, fallbackItem !== item else { return }
+        let lan = wantsLAN(now: s.lan)
+        guard lan || s.lan else { return AirPlayServer.shared.close() }
+        if lan {
+            // 地址没变的不动；没有局域网的，照旧在手机上放
+            let at = await AirPlayServer.shared.start()
+            guard !Task.isCancelled, s.lan ? at?.holds(s.url) != true : at != nil else { return }
+            // 等的这会儿片源换了：重新看
+            guard !gaveUp, reloadTask == nil, player?.currentItem === item else { return airPlayChanged() }
+        } else {
+            stopConvertingForTV()
+        }
+        plog("airplay: \(lan ? "handing the picture over" : "back to this device")")
+        reloadGen += 1
+        let gen = reloadGen
+        reloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let ns = try await self.resolve(req)
+                guard gen == self.reloadGen else { return }
+                guard ns.lan || s.lan, ns.url != s.url, self.controller != nil || self.inPiP else {
+                    if !ns.lan { AirPlayServer.shared.close() }
+                    return self.reloadEnded()
+                }
+                self.reloadTask = nil
+                if let pos = self.capturePosition() { self.resumeOverride = pos }
+                self.resumePaused = self.recovering ? !self.recoverWantsPlay : self.pausedAt != nil
+                self.show(ns, req)
+            } catch {
+                guard gen == self.reloadGen else { return }
+                plog("airplay: no source: \(Self.code(error))")
+                self.reloadEnded()
+            }
+        }
+    }
+
+    /// 换成局域网地址以后看着：画面一直在手机上的，是只有声音的设备；画面去了电视、20 秒了它一次也没来取，是连不到手机，换回来
+    private func watchAirPlay(_ item: AVPlayerItem) {
+        airPlay.since = Date()
+        airPlay.tries += 1
+        airPlay.onTV = player?.isExternalPlaybackActive == true
+        airPlayWatch?.cancel()
+        let id = ObjectIdentifier(item)
+        airPlayWatch = Task { @MainActor [weak self] in
+            var here = 0, waiting = 0, last = -1.0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, let self, let p = self.player, let it = p.currentItem, ObjectIdentifier(it) == id else { return }
+                let route = Self.airPlayRoute ?? "", now = p.currentTime().seconds
+                let moved = last >= 0 && now - last > 0.5 && now - last < 5
+                last = now.isFinite ? now : -1
+                if p.isExternalPlaybackActive {
+                    if moved || AirPlayServer.shared.visited(since: self.airPlay.since) {
+                        self.airPlay.tries = 0
+                        return
+                    }
+                    if it.status == .unknown || self.seekingItem == id || p.timeControlStatus == .waitingToPlayAtSpecifiedRate { waiting += 2 }
+                    guard waiting >= 20 else { continue }
+                    plog("airplay: the tv can't reach this device, sound only")
+                    self.airPlay.skip = AirPlayServer.Skip(route: route, unreachable: true)
+                    return self.airPlayChanged()
+                }
+                if moved, !route.isEmpty { here += 2 }
+                guard here >= 10 else { continue }
+                plog("airplay: this one only plays sound")
+                self.airPlay.skip = AirPlayServer.Skip(route: route, unreachable: false)
+                self.airPlay.tries = 0
+                return
+            }
+        }
+    }
+
+    /// 用着局域网地址时出错。画面没去电视的照平常处理，只是不再用这个地址。去了电视的：来取过、只是断了一下，照平常重新接；
+    /// 放不了这种格式，那台服务器能转码就请它转一份；再不行就回手机上放，声音还在电视上
+    private func airPlayFailed(_ err: Error?, kind: PlayerErrorText.Kind) -> Bool {
+        let skip = AirPlayServer.Skip(route: Self.airPlayRoute ?? "", unreachable: true)
+        guard airPlay.onTV || player?.isExternalPlaybackActive == true else {
+            airPlay.skip = skip
+            return false
+        }
+        if AirPlayServer.shared.visited(since: airPlay.since) {
+            if kind == .transport, recoverAttempts < 2 { return false }
+            let played = (lastPlayingAt ?? .distantPast) > airPlay.since
+            if kind == .format || (kind == .other && !played), fallBackToServer(err) {
+                airPlay.converting = true
+                return true
+            }
+        }
+        plog("airplay: the tv can't play it, sound only")
+        airPlay.skip = skip
+        stopConvertingForTV()
+        recover("airplay", error: err, position: capturePosition())
+        return true
+    }
+
+    /// 为了电视才请服务器转码的：手机自己放得了，用回原来的
+    private func stopConvertingForTV() {
+        guard airPlay.converting else { return }
+        airPlay.converting = false
+        serverConvert = false
     }
 
     private func becameActive() {
@@ -2087,6 +2291,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         controlObservation = nil
         playerStatusObservation?.invalidate()
         playerStatusObservation = nil
+        airPlayObservation?.invalidate()
+        airPlayObservation = nil
         usage.flush(nil)
         player?.replaceCurrentItem(with: nil)
         player = nil
@@ -2097,6 +2303,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         current = nil
         beganPath = nil
         source = nil
+        airPlayTask?.cancel()
+        AirPlayServer.shared.close()
         ExternalPlayback.shared.closed()
         NotificationCenter.default.post(name: .cuvenPlayerClosed, object: nil)
         if let watched { askRemovePrecache(path: watched.path, title: watched.title) }
@@ -2147,6 +2355,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         observedItem = nil
         watchdog?.cancel()
         watchdog = nil
+        airPlayWatch?.cancel()
+        airPlayWatch = nil
         diagStuckSince = nil
     }
 

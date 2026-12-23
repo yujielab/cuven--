@@ -23,6 +23,7 @@ import UIKit
 //
 // 第三条 /e/<令牌>/…：外接影片库（用户自己加的 WebDAV / Emby / Jellyfin）。原文件从用户的服务器读过来，在本机换成播放器认得的样子
 // （External/ExternalReel.swift）；这里只收请求、认令牌，回应在 ReelConnection 里边算边写。
+// 隔空播放时电视自己来取，连不到 127.0.0.1：另有一个局域网里的监听，只给这一条路（AirPlayServer.swift）。
 
 extension Notification.Name {
     /// 本机代理换了端口（监听被系统收了、原来的端口又用不了）：userInfo ["old": UInt16, "new": UInt16]，在主线程发
@@ -216,6 +217,11 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
 
     func unmount(token: String) {
         q.async { self.reels[token] = nil }
+    }
+
+    /// 这个令牌是哪一部（局域网那个监听问的，AirPlayServer）：只有外接影片，别的它拿不到。done 在 q 上叫
+    func reel(_ token: String, _ done: @escaping @Sendable (ReelService?) -> Void) {
+        q.async { done(self.reels[token]) }
     }
 
     /// 开起来（已经开着、接得上就直接给端口）；最多等 3 秒左右，还没好就是 nil（这次走网上）

@@ -352,6 +352,8 @@ async function relay() {
     ok(p.n.length === 2 && p.n[0] > 800 && !p.err, `转码 ${k}：放得完`, p.n.concat(p.err.slice(0, 200)));
     ok(near(c.cues, LINES) && Math.abs(c.clock - want) <= 9000, `转码 ${k}：字幕一句不差，时间跟着画面`, [c.clock, c.cues.slice(0, 2)]);
     await watch(app, o.url, `转码 ${k}`, { subs: { zh: LINES, en: THERE } });
+    // 隔空播放时局域网里也连得上：拿到令牌的不能借用户的登录去问别的
+    ok((await get(new URL('h/Users/Me', o.url))).code === 404 && !seen.some(e => /Users/.test(e.url)), `转码 ${k}：列表里没写过的地址不转`);
   }));
   ok(seen.every(e => e.token === secret), '转码：令牌放在请求头里', seen.filter(e => e.token !== secret).slice(0, 3));
   ok(!seen.some(e => /\/fm\S*\.mp4/.test(e.url) && e.range), '转码 fm：要改时间的都整份要', seen.filter(e => e.range).slice(0, 5));
