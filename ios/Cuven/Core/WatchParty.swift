@@ -46,7 +46,7 @@ import UIKit
 @Observable
 final class WatchParty {
     static let shared = WatchParty()
-    nonisolated static let base = URL(string: "https://watch.cuven.us")!
+    nonisolated static let base = URL(string: Backend.watchBase)!
 
     struct Media: Equatable {
         var path: String

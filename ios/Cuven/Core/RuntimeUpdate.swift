@@ -36,7 +36,7 @@ struct RuntimeConfig: Codable, Equatable {
     /// App 里自带的那份（和以前写死在 PassPro / CompatHLS 里的值一样）
     static let builtIn = RuntimeConfig(
         version: 1,
-        pass: PassNodes(nodes: ["pass.cuven.us"]),
+        pass: PassNodes(nodes: [Backend.passNode]),
         compat: CompatRules(maxHevcLevel: 153, maxDvLevel: 7, maxWidth: 1920, maxBandwidth: 40_000_000, maxFrameRate: 60))
 }
 
@@ -116,7 +116,7 @@ final class RuntimeUpdate {
 
     /// Cuven Pass Pro 的节点（按顺序）：没下发用自带的；下发了空表就是不要加速节点；下发的全都不能用（写错了）也用自带的
     var passNodes: [String] {
-        let builtIn = RuntimeConfig.builtIn.pass?.nodes ?? ["pass.cuven.us"]
+        let builtIn = RuntimeConfig.builtIn.pass?.nodes ?? [Backend.passNode]
         guard let sent = config.pass?.nodes else { return builtIn }
         if sent.isEmpty { return [] }
         let nodes = sent.map { $0.lowercased() }.filter(Self.allowedHost)

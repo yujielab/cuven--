@@ -16,8 +16,8 @@ import UIKit
 // 演示数据（-CuvenDemo YES）一律不连网：每个请求在发出去之前就当作连不上。
 
 enum SecurityAPI {
-    static let host = "security.cuven.us"
-    static let base = "https://security.cuven.us"
+    static let host = Backend.securityHost
+    static let base = Backend.securityBase
 
     /// 账户（后端的 publicUser）。avatar：自己的照片在 R2 里的 etag，没传过是 nil
     struct User: Codable, Equatable, Sendable {
@@ -93,7 +93,8 @@ enum SecurityAPI {
     /// 一次请求：状态码（0 = 没连上）和回来的字节
     static func send(_ method: String, _ path: String, body: Data? = nil, type: String = "application/json",
                      token: String? = nil, timeout: TimeInterval = 20) async -> (Int, Data) {
-        guard !DemoData.enabled, let url = URL(string: base + path) else { return (0, Data()) }
+        // 被注入 / 挂钩（破解 / 拆包）时当作连不上（Hardening.swift）：status 0 走 Failure.network，界面照常提示「无法连接」
+        guard !DemoData.enabled, !Hardening.blocksNetwork, let url = URL(string: base + path) else { return (0, Data()) }
         var r = URLRequest(url: url, timeoutInterval: timeout)
         r.httpMethod = method
         r.setValue("application/json", forHTTPHeaderField: "Accept")

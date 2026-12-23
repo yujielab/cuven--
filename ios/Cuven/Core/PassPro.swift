@@ -38,7 +38,7 @@ final class PassPro {
     var origin: String { "https://" + host }
     private static let bestKey = "cuven_pass_best"
     /// 还没优选过时用的：普通线路（Worker 直连）——不先把影片送去一个没测过的节点
-    nonisolated static let defaultHost = URL(string: APIClient.base)?.host?.lowercased() ?? "stream.cuven.online"
+    nonisolated static let defaultHost = URL(string: APIClient.base)?.host?.lowercased() ?? Backend.streamHost
 
     enum State: Equatable {
         case off
