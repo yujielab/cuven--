@@ -413,12 +413,13 @@ console.log('\n■ OpenSubtitles 自动补字幕（模拟接口）');
   ];
   H.os.files = { 1001: { text: srt(SIMP, 12) }, 1002: { text: srt(['错的那一份'.repeat(2)], 12) }, 1003: { text: srt(['机翻'], 12) } };
   await info('/Movies/dv81.mkv'); await settle();
-  const sc = calls('/subtitles'), dl = calls('/download');
+  // 不带 languages 的是问「都有哪些语言」（v25.17 的目录），另算
+  const sc = calls('/subtitles').filter(c => c.q.languages), dl = calls('/download');
   ok(sc.some(c => c.q.moviehash === h81) && sc.some(c => c.q.query === 'dv81'), `先按文件哈希（${h81}）再按片名搜`);
   const keys = c => c.search.split('&').map(kv => kv.split('=')[0]);
   ok(sc.every(c => keys(c).join() === keys(c).sort().join() && Object.values(c.q).every(v => v === v.toLowerCase())) && sc.every(c => c.q.languages === 'en,ze,zh-cn,zh-tw'),
     `查询参数按名字排好、全小写；一条字幕都没有 → 也要英文兜底（${sc[0] && sc[0].q.languages}）`);
-  ok(calls('/login').length === 1 && sc.every(c => c.key === 'test-key' && c.auth === 'Bearer tok-os' && /^CuvenStream v25$/.test(c.ua)), '带 Api-Key / User-Agent，登录一次后带 token');
+  ok(calls('/login').length <= 2 && sc.every(c => c.key === 'test-key' && c.auth === 'Bearer tok-os' && /^CuvenStream v25$/.test(c.ua)), '带 Api-Key / User-Agent，登录后带 token（找字幕、问目录同时起，各登录一次）');
   ok(dl.length === 1 && dl[0].body.file_id === 1001 && dl[0].body.sub_format === 'srt' && dl[0].body.in_fps === 25 && dl[0].body.out_fps === 23.976,
     `挑中哈希命中的那条（不是下载量 9 万的、也不是机翻的），帧率 25 → 23.976 换算：${JSON.stringify(dl[0] && dl[0].body)}`);
   m = await master('/Movies/dv81.mkv');
@@ -439,7 +440,7 @@ console.log('\n■ OpenSubtitles 自动补字幕（模拟接口）');
   ];
   H.os.files = { 1010: { text: srt(TRAD, 25) } };
   await info('/Movies/subscan.mkv'); await settle();
-  ok(calls('/subtitles').every(c => c.q.languages === 'ze,zh-cn,zh-tw'), '已有英文字幕：只找中文');
+  ok(calls('/subtitles').filter(c => c.q.languages).every(c => c.q.languages === 'ze,zh-cn,zh-tw'), '已有英文字幕：只找中文');
   m = await master('/Movies/subscan.mkv');
   const v1 = await vtt('/Movies/subscan.mkv', m, 0);
   ok(/NAME="简体中文-\(智能\)"/.test(subLine(m, /o0/)) && v1.includes('这个问题很简单') && !v1.includes('這個'), `只有繁体：转成简体再给（${(v1.split('\n').find(l => /问题/.test(l)) || '').slice(0, 20)}）`);
@@ -486,7 +487,7 @@ console.log('\n■ OpenSubtitles 自动补字幕（模拟接口）');
   await info('/Movies/av1_hdr.mkv'); await settle();
   m = await master('/Movies/av1_hdr.mkv');
   const x0 = subLine(m, /x0\.m3u8/), o0 = subLine(m, /o0\.m3u8/);
-  ok(/LANGUAGE="zh-Hant"/.test(x0) && /NAME="繁体中文"/.test(x0) && /DEFAULT=NO/.test(x0) && /DEFAULT=YES/.test(o0),
+  ok(/LANGUAGE="zh-Hant"/.test(x0) && /NAME="繁体中文（备用）"/.test(x0) && /DEFAULT=NO/.test(x0) && /DEFAULT=YES/.test(o0),
     '「中文」外挂抽样认出是繁体：改标繁体中文，在线简体默认打开');
   fs.unlinkSync(S('av1_hdr.zh.srt'));
 
