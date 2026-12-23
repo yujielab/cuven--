@@ -58,6 +58,10 @@ struct WatchEntry: Codable, Hashable, Identifiable {
     var updated: Date
     var seriesPath: String?
     var episode: Int?
+    /// 外接服务器排好的下一集，还没开始放
+    var queued: Bool?
+    /// 从「继续观看」里拿掉了：位置留着，详情页还能接着放
+    var hidden: Bool?
     var id: String { path }
 
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 }

@@ -11,8 +11,10 @@ V=swift-6.4.4-RELEASE; SW=${SWIFTC:-$(command -v swiftc || true)}
 if [ -z "$SW" ]; then
   SW=$TOOLS/$V-ubuntu24.04/usr/bin/swiftc
   if [ ! -x "$SW" ]; then
-    echo "下 Swift（$V）……"; mkdir -p "$TOOLS"
-    curl -fsSL "https://download.swift.org/swift-6.4.4-release/ubuntu2404/$V/$V-ubuntu24.04.tar.gz" | tar xz -C "$TOOLS" || exit 1
+    # 半路断了的接着下；解在一边，全了才挪过去，不会留下半份
+    echo "下 Swift（$V）……"; mkdir -p "$TOOLS/part"
+    curl -fsSL --retry 5 --retry-all-errors -C - -o "$TOOLS/swift.tgz" "https://download.swift.org/swift-6.4.4-release/ubuntu2404/$V/$V-ubuntu24.04.tar.gz" &&
+      tar xzf "$TOOLS/swift.tgz" -C "$TOOLS/part" && mv "$TOOLS/part/$V-ubuntu24.04" "$TOOLS/" && rm -f "$TOOLS/swift.tgz" || { echo "没下成，再跑一次会接着下"; exit 1; }
   fi
 fi
 echo "SWIFTC=$SW"

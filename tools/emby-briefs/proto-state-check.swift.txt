@@ -1,0 +1,243 @@
+import Foundation
+import Observation
+
+@MainActor final class T {
+    static var pass = 0, fail = 0
+    static func ok(_ c: Bool, _ n: String, _ x: Any? = nil) { print(c ? "  ✓" : "  ✗", n, c ? "" : x.map { "\($0)".prefix(700) } ?? ""); if c { pass += 1 } else { fail += 1 } }
+    static func wait(_ s: Double, _ done: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(s)
+        while !done() { if Date() > end { return false }; try? await Task.sleep(nanoseconds: 50_000_000) }
+        return true
+    }
+    static func rest(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+}
+
+/// 电视上的那个客户端：同一个账号、另一台设备
+@MainActor struct TV {
+    var c: EmbyClient
+    init(_ base: String, _ user: String, _ pass: String, id: String = "gap-tv") async throws {
+        let s = ExternalServer(id: "tv", kind: .emby, name: "tv", base: base, username: user)
+        let plain = EmbyClient(kind: .emby, base: base, transport: ExternalHTTP(server: s, secret: ExternalSecret()), device: ExternalDevice(name: "TV", id: id, version: "1"))
+        let r = try await plain.signIn(username: user, password: pass)
+        c = plain; c.userId = r.userId; c.token = r.token
+    }
+    func get(_ p: String, _ q: [(String, String)] = []) async throws -> [String: Any] { try JSONSerialization.jsonObject(with: try await c.call("GET", p, q)) as? [String: Any] ?? [:] }
+    func items(_ types: String) async throws -> [[String: Any]] {
+        try await get("/Users/\(c.userId!)/Items", [("Recursive", "true"), ("IncludeItemTypes", types), ("Fields", "Path,MediaSources"), ("Limit", "300")])["Items"] as? [[String: Any]] ?? []
+    }
+    func id(_ name: String, _ lib: String, _ types: String = "Movie,Series,Episode") async throws -> String {
+        try await items(types).first { ($0["Name"] as? String) == name && (($0["Path"] as? String) ?? "").contains("/\(lib)/") }?["Id"] as? String ?? "?"
+    }
+    func state(_ id: String) async throws -> [String: Any] { try await get("/Users/\(c.userId!)/Items/\(id)", [("Fields", "UserDataLastPlayedDate,UserDataPlayCount")])["UserData"] as? [String: Any] ?? [:] }
+    func pos(_ id: String) async throws -> Double { ((try await state(id))["PlaybackPositionTicks"] as? NSNumber)?.doubleValue ?? -1 }
+    func watch(_ id: String, to sec: Double) async {
+        let st = ExternalStream(url: URL(string: "http://x/x")!, headers: [:], container: "mkv", size: nil, transcode: nil, subtitles: [], playSession: "tv-\(id)", item: id, source: nil, duration: nil)
+        await c.report(.started, stream: st, position: 0, paused: false); await c.report(.progress, stream: st, position: sec, paused: false); await c.report(.stopped, stream: st, position: sec, paused: false)
+    }
+    func reset() async throws {
+        for f in ["IsPlayed", "IsResumable"] {
+            let l = try await get("/Users/\(c.userId!)/Items", [("Recursive", "true"), ("IncludeItemTypes", "Movie,Episode"), ("Filters", f), ("Limit", "300")])["Items"] as? [[String: Any]] ?? []
+            for i in l { try await c.call("DELETE", "/Users/\(c.userId!)/PlayedItems/\(i["Id"] as! String)") }
+        }
+    }
+}
+
+@main struct Main {
+    @MainActor static func main() async {
+        let env = ProcessInfo.processInfo.environment, base = env["BASE"]!, user = env["VIEWER_USER"]!, pass = env["VIEWER_PASS"]!
+        for d in UserDefaults.standard.dictionaryRepresentation().keys where d.hasPrefix("cuven") { UserDefaults.standard.removeObject(forKey: d) }
+        if env["DUP"] != nil { do { try await dup(base, user, pass) } catch { T.ok(false, "出错", error) }; print("run:", T.pass, "passed,", T.fail, "failed"); exit(0) }
+        if env["BIG"] != nil { do { try await big(base, user, pass) } catch { T.ok(false, "出错", error) }; print("run:", T.pass, "passed,", T.fail, "failed"); exit(0) }
+        do { try await go(base, user, pass, env["OTHER_USER"]!, env["OTHER_PASS"]!) } catch { T.ok(false, "出错", error) }
+        print("run:", T.pass, "passed,", T.fail, "failed"); exit(T.fail == 0 ? 0 : 1)
+    }
+
+    @MainActor static func add(_ store: ExternalStore, _ base: String, _ u: String, _ p: String) async throws -> ExternalServer {
+        let f = try await ExternalConnect.find(.emby, address: base, device: ExternalStore.device)
+        let d = try await ExternalConnect.signIn(f, username: u, password: p, device: ExternalStore.device)
+        store.add(d.server, secret: d.secret)
+        T.ok(await T.wait(15) { store.status[d.server.id] == .idle }, "连上、取到清单", store.status[d.server.id] as Any)
+        return store.server(d.server.id)!
+    }
+
+    @MainActor static func dup(_ base: String, _ user: String, _ pass: String) async throws {
+        let model = AppModel(), store = ExternalStore.shared, play = model.playback
+        store.attach(model, user: "t\(Int.random(in: 0..<1 << 40))"); let tv = try await TV(base, user, pass); try await tv.reset()
+        let s = try await add(store, base, user, pass); protoOn = true
+        let e1 = try await tv.id("Dup S01E01", "tvA", "Episode"), all = try await tv.items("Episode").filter { ($0["Path"] as? String ?? "").contains("/Dup ") }
+        let show = try await tv.id("Dup", "tvA", "Series"), sp = ExternalPath.season(s.id, show, 1)
+        await tv.watch(e1 == "?" ? all.first { ($0["IndexNumber"] as? Int) == 1 }!["Id"] as! String : e1, to: 2690)
+        _ = try await store.pull(s, late: [:], shown: [])
+        let files = try await store.episodeFiles(sp), last = play.lastEpisode(of: sp)
+        print("   分集列表：", files.map { "\($0.ep ?? 0) \(ExternalPath.split($0.path)?.rest ?? "")" }, " 拉回来的：", last.map { "\($0.episode ?? 0) \(ExternalPath.split($0.path)?.rest ?? "")" } ?? "没有")
+        let hit = files.firstIndex { $0.path == last?.path }, byNumber = files.firstIndex { $0.ep == last?.episode }
+        print("   按路径找：", hit as Any, " 按集号找：", byNumber as Any)
+        T.ok(byNumber == 1, "按集号对得上第 2 集")
+        // App 自己放过的那一条（清楚的那一份），服务器回来的是条目编号：不能变成两条
+        play.update(WatchEntry(path: files[1].path, name: files[1].name, title: "Dup", subtitle: "第 2 集", artwork: nil, position: 500, duration: 2700, updated: Date(), seriesPath: sp, episode: 2))
+        if let l = last, l.path != files[1].path { play.absorb([], dropping: [l.path]) }
+        await T.rest(1.1); let e2 = all.first { ($0["IndexNumber"] as? Int) == 2 }!["Id"] as! String; await tv.watch(e2, to: 900)
+        _ = try await store.pull(s, late: [:], shown: [])
+        let two = play.entries.values.filter { $0.seriesPath == sp && $0.episode == 2 }
+        T.ok(two.count == 1 && two.first?.path == files[1].path && Int(two.first?.position ?? 0) == 900, "本机放的是清楚的那一份、服务器记的是条目：并成一条", two.map { ($0.path, $0.position) })
+        try await tv.reset()
+    }
+
+    @MainActor static func big(_ base: String, _ user: String, _ pass: String) async throws {
+        let model = AppModel(), store = ExternalStore.shared
+        store.attach(model, user: "t\(Int.random(in: 0..<1 << 40))"); let s = try await add(store, base, user, pass); protoOn = true
+        var shown = Set<String>()
+        for n in 1...3 {
+            let t = Date(), r = try await store.pull(s, late: [:], shown: shown); shown = r.shown
+            print("  第 \(n) 次：请求 \(r.asked) 个，\(Int(Date().timeIntervalSince(t) * 1000)) ms，本机记录 \(model.playback.entries.count) 条，继续观看 \(model.continueWatching.count) 张")
+        }
+        for (n, e) in model.continueWatching.prefix(6).enumerated() { print("   ", n + 1, e.title, e.subtitle ?? "", Int(e.position), e.updated) }
+        let pins = store.pins(s.id), lack = (store.catalogs[s.id] ?? ExternalCatalog()).missing(pins)
+        T.ok(lack.isEmpty, "下一轮更新清单时没有要一部一部补的剧（不会为每部剧各问一次有哪几季）", lack.count)
+    }
+
+    @MainActor static func go(_ base: String, _ user: String, _ pass: String, _ user2: String, _ pass2: String) async throws {
+        let model = AppModel(), store = ExternalStore.shared, play = model.playback
+        store.attach(model, user: "t\(Int.random(in: 0..<1 << 40))")
+        let tv = try await TV(base, user, pass); try await tv.reset()
+        let film = try await tv.id("Long One", "movA"), film2 = try await tv.id("Long One", "movB"), plain = try await tv.id("Plain", "movA"), mid = try await tv.id("Mid", "movA")
+        let show = try await tv.id("Show", "tvA", "Series")
+        var eps: [String] = []; for n in 1...5 { eps.append(try await tv.id("Show S01E0\(n)", "tvA", "Episode")) }
+        func path(_ i: String, _ s: ExternalServer) -> String { ExternalPath.file(s.id, i) }
+
+        print("— 现在的样子 —")
+        await tv.watch(film, to: 1200); await T.rest(1.1); await tv.watch(eps[0], to: 2690); await T.rest(1.1)
+        let s = try await add(store, base, user, pass)
+        store.refresh(force: true); await T.rest(2)
+        T.ok(play.entries.isEmpty && model.continueWatching.isEmpty, "电视上看到 20% 的片、看完一集的剧，App 更新一遍以后一条记录都没有", play.entries.count)
+        let sp = ExternalPath.season(s.id, show, 1)
+        print("   片库里这部剧：", model.season(path: ExternalPath.show(s.id, show)).map { "\($0.path) 整部=\($0.isWhole)" } ?? "没有", "这一季：", model.season(path: sp)?.path ?? "nil")
+        let next = WatchEntry(path: path(eps[1], s), name: "", title: "Show", subtitle: "第 2 集", artwork: nil, position: 0, duration: 2700, updated: Date(), seriesPath: sp, episode: 2)
+        play.update(next)
+        T.ok(play.entry(next.path) != nil && play.continueWatching.isEmpty, "只有一条位置是 0 的「下一集」：记进去了，「继续观看」里不列（Stores.swift 的筛选）", play.continueWatching.count)
+        play.update(WatchEntry(path: path(eps[1], s), name: "", title: "Show", subtitle: "第 2 集", artwork: nil, position: 600, duration: 2700, updated: Date(), seriesPath: sp, episode: 2))
+        T.ok(play.continueWatching.count == 1 && model.continueWatching.isEmpty, "这部剧没点开过（清单里只有整部剧）：就是有进度，主页也不列", (play.continueWatching.count, model.continueWatching.count))
+        play.finish(next.path)
+
+        // 没有片长的 .strm：App 自己报的那几条
+        let strm = try await tv.id("Strm Fresh \(ProcessInfo.processInfo.environment["FRESH"] ?? "1")", "movA", "Movie")
+        if strm != "?" {
+            let o = try await store.open(path(strm, s), name: "x.strm"), c = o.client!
+            print("   .strm：PlaybackInfo 里的片长", o.stream.duration as Any)
+            await c.report(.started, stream: o.stream, position: 0, paused: false); await c.report(.progress, stream: o.stream, position: 600, paused: false)
+            let u = try await tv.state(strm)
+            T.ok(u["Played"] as? Bool == true, "没有片长的 .strm 放到第 10 分钟，App 报一次进度就被标成已看", u)
+        } else { print("   （没有新的 .strm）") }
+
+        // 令牌作废：放片时用的是打开那一刻的客户端
+        let o = try await store.open(path(mid, s), name: "Mid.mkv"), c = o.client!
+        await c.report(.started, stream: o.stream, position: 0, paused: false); await c.report(.progress, stream: o.stream, position: 200, paused: false)
+        let before = try await tv.pos(mid) / 1e7
+        await c.signOut()
+        await c.report(.progress, stream: o.stream, position: 400, paused: false); await c.report(.stopped, stream: o.stream, position: 420, paused: false)
+        let after = try await tv.pos(mid) / 1e7
+        let alive = try await store.media(s) { try await $0.titles([mid]).count }
+        T.ok(before == 200 && after == 200 && alive == 1, "令牌作废以后：读片库会自己重新登录，放片报的进度全丢了、不报错", (before, after, alive))
+        try await tv.reset()
+
+        print("— 草稿：两边互通 —")
+        protoOn = true
+        for p in play.entries.keys { play.finish(p) }
+        var late: [String: ExternalLate] = [:], shown = Set<String>()
+        func pull(_ n: String) async throws { let r = try await store.pull(s, late: late, shown: shown); late = r.late; shown = r.shown; print("  ·", n, "请求", r.asked, "个；继续观看：", model.continueWatching.map { "\($0.title) \($0.subtitle ?? "") \(Int($0.position))s" }) }
+        await tv.watch(film, to: 1200); await T.rest(1.1); await tv.watch(eps[0], to: 2690)
+        try await pull("第一次")
+        T.ok(model.continueWatching.filter { $0.title == "Long One" && Int($0.position) == 1200 }.count == 1, "电视上看到 20 分钟的片出现了，两个库里都有也只有一张卡", model.continueWatching.map { ($0.title, $0.path) })
+        T.ok(model.continueWatching.filter { $0.title == "Show" }.count == 1, "剧也只有一张卡", model.continueWatching.map { ($0.title, $0.path) })
+        T.ok(play.lastEpisode(of: sp)?.episode == 2 && play.lastEpisode(of: sp)?.fraction == 0, "看完第 1 集：排上的是第 2 集", play.lastEpisode(of: sp) as Any)
+        T.ok(model.continueWatching.first?.seriesPath != nil, "先后对：后看的剧在前", model.continueWatching.map(\.title))
+        try await pull("没有变化"); 
+        await T.rest(1.1); await tv.watch(film, to: 3000); try await pull("电视上接着看")
+        T.ok(model.continueWatching.first.map { $0.title == "Long One" && Int($0.position) == 3000 } == true, "片子的位置跟过来，排到最前", model.continueWatching)
+        // 本机没有网时看的（后来的）
+        let mine = play.entries.values.first { $0.title == "Long One" }!
+        await T.rest(1.1); let began = Date().timeIntervalSince1970
+        play.update(WatchEntry(path: mine.path, name: mine.name, title: mine.title, subtitle: nil, artwork: nil, position: 4000, duration: 6000, updated: Date()))
+        late[mine.path] = ExternalLate(item: film, began: began, position: 4000)
+        try await pull("补一条没有网时看的"); let p1 = try await tv.pos(film) / 1e7
+        T.ok(p1 == 4000 && Int(play.entry(mine.path)?.position ?? 0) == 4000 && late.isEmpty, "本机更新的：补上去了，没被旧位置盖掉", (p1, play.entry(mine.path)?.position as Any))
+        // 早的不许盖掉晚的
+        late[mine.path] = ExternalLate(item: film, began: began - 5000, position: 500); play.update(WatchEntry(path: mine.path, name: mine.name, title: mine.title, subtitle: nil, artwork: nil, position: 500, duration: 6000, updated: Date(timeIntervalSince1970: began - 4000)))
+        try await pull("补一条很早以前的"); let p2 = try await tv.pos(film) / 1e7
+        T.ok(p2 == 4000 && Int(play.entry(mine.path)?.position ?? 0) == 4000 && late.isEmpty, "服务器上更新的：不补，本机跟着它", (p2, play.entry(mine.path)?.position as Any))
+        await T.rest(1.1); await tv.watch(film, to: 5900); try await pull("电视上看完")
+        T.ok(!model.continueWatching.contains { $0.title == "Long One" }, "在别处看完的片不再列", model.continueWatching.map(\.title))
+        await tv.watch(plain, to: 3000); try await pull("又看了一部")
+        T.ok(model.continueWatching.contains { $0.title == "Plain" }, "列出来了")
+        try await tv.c.hide(plain); try await pull("在别处从「继续观看」拿掉")
+        T.ok(!model.continueWatching.contains { $0.title == "Plain" }, "拿掉了", model.continueWatching.map(\.title))
+        T.ok(play.entries.values.first { $0.title == "Plain" }.flatMap { play.resumePosition($0.path) } == 3000, "拿掉以后位置还在：点进详情页还能接着放", play.entries.values.filter { $0.title == "Plain" })
+        await T.rest(1.1); await tv.watch(plain, to: 3000); try await pull("拿掉以后又在别处放（位置没变）")
+        T.ok(model.continueWatching.contains { $0.title == "Plain" }, "又放过的：回到列表里", model.continueWatching.map(\.title)); try await tv.c.hide(plain); try await pull("再拿掉")
+        await T.rest(1.1); for n in 1..<5 { await tv.watch(eps[n], to: 2690) }; try await pull("一季看完")
+        T.ok(model.continueWatching.first?.seriesPath == ExternalPath.season(s.id, show, 2) && model.continueWatching.first?.episode == 1, "接到下一季第 1 集", model.continueWatching.map { ($0.seriesPath, $0.episode) })
+        T.ok(model.continueWatching.filter { $0.title == "Show" }.count == 1, "这部剧只有一张卡（两个库里各有一份）", model.continueWatching.map { ($0.title, $0.path) })
+
+        // 本机看到 92% 关掉的：服务器过了 90% 就算看完，App 自己的线是 95%
+        await T.rest(1.1); await tv.watch(plain, to: 5520)
+        play.update(WatchEntry(path: path(plain, s), name: "Plain.mkv", title: "Plain", subtitle: nil, artwork: nil, position: 5520, duration: 6000, updated: Date()))
+        T.ok(play.continueWatching.contains { $0.title == "Plain" }, "看到 92%：App 自己的规矩还列着")
+        try await pull("看到 92% 的"); T.ok(!model.continueWatching.contains { $0.title == "Plain" }, "跟着服务器算看完了", model.continueWatching.map(\.title))
+        // 没有片长的 .strm：带上播放器读出来的片长
+        let k = Int(ProcessInfo.processInfo.environment["FRESH"] ?? "1") ?? 1, st1 = try await tv.id("Strm Fresh \(k + 1)", "movA", "Movie"), st2 = try await tv.id("Strm Fresh \(k + 2)", "movA", "Movie")
+        if st1 != "?", st2 != "?" {
+            let o = try await store.open(path(st1, s), name: "x.strm"), c = o.client!
+            await c.report(.started, stream: o.stream, position: 0, paused: false, length: 6000); await c.report(.progress, stream: o.stream, position: 600, paused: false, length: 6000)
+            let u = try await tv.state(st1)
+            T.ok(u["Played"] as? Bool == false && (u["PlaybackPositionTicks"] as? NSNumber)?.doubleValue == 6e9, "带上片长：位置记对了，没有变成已看", u)
+            let q = path(st2, s), b0 = Date().timeIntervalSince1970
+            play.absorb([WatchEntry(path: q, name: "x.strm", title: "补的", subtitle: nil, artwork: nil, position: 700, duration: 6000, updated: Date())], dropping: [])
+            late[q] = ExternalLate(item: st2, began: b0, position: 700); try await pull("补一条没有片长的")
+            let u2 = try await tv.state(st2)
+            T.ok(u2["Played"] as? Bool == false && (u2["PlaybackPositionTicks"] as? NSNumber)?.doubleValue == 7e9, "没有片长的补上去：也没有变成已看", u2)
+            try await tv.c.call("DELETE", "/Users/\(tv.c.userId!)/PlayedItems/\(st1)"); try await tv.c.call("DELETE", "/Users/\(tv.c.userId!)/PlayedItems/\(st2)"); play.finish(q)
+        } else { print("   （没有新的 .strm 了）") }
+        // 令牌作废：报不上去的那一条，借 store.media 重新登录再报
+        do {
+            let o = try await store.open(path(mid, s), name: "Mid.mkv"), c = o.client!
+            await c.report(.started, stream: o.stream, position: 0, paused: false); await c.report(.progress, stream: o.stream, position: 200, paused: false)
+            await c.signOut()
+            let bad = await c.report(.progress, stream: o.stream, position: 420, paused: false)
+            if bad != nil { try await store.media(s) { c in if let e = await c.report(.progress, stream: o.stream, position: 420, paused: false) { throw e } } }
+            let p = try await tv.pos(mid) / 1e7
+            T.ok(bad != nil && p == 420, "令牌作废：重新登录以后把这一条补报上去", (bad as Any, p)); try await tv.c.call("DELETE", "/Users/\(tv.c.userId!)/PlayedItems/\(mid)")
+        }
+        // 清除继续观看
+        await T.rest(1.1); await tv.watch(mid, to: 300); try await pull("再看一部")
+        let was = model.continueWatching.count; play.clearAll(); try await pull("「清除」以后再拉，什么都不记")
+        T.ok(was > 0 && model.continueWatching.count == was, "只清本机的：下一轮全回来了", (was, model.continueWatching.count))
+        play.clearAll(); let when = Date().timeIntervalSince1970 + 1
+        let r = try await store.pull(s, late: [:], shown: shown, gone: Dictionary(uniqueKeysWithValues: shown.map { ($0, when) }))
+        T.ok(model.continueWatching.isEmpty, "记一笔「这几条清掉了」：不回来", model.continueWatching.map(\.title)); _ = r
+        await T.rest(2.2); await tv.watch(mid, to: 400)
+        _ = try await store.pull(s, late: [:], shown: shown, gone: Dictionary(uniqueKeysWithValues: shown.map { ($0, when) }))
+        T.ok(model.continueWatching.map(\.title) == ["Mid"], "清掉以后又在别处看的：照样出现", model.continueWatching.map(\.title))
+
+        // 服务器上把「电影」设成不在首页显示：Resume 里没有它，本机刚看的那部不能跟着消失
+        do {
+            let views = try await tv.get("/Users/\(tv.c.userId!)/Views")["Items"] as? [[String: Any]] ?? [], cfg = try await tv.get("/Users/\(tv.c.userId!)")["Configuration"] as? [String: Any] ?? [:]
+            var off = cfg; off["LatestItemsExcludes"] = [views.first { ($0["Name"] as? String) == "电影" }?["Guid"] as? String ?? ""]
+            try await tv.c.call("POST", "/Users/\(tv.c.userId!)/Configuration", body: off)
+            for p in play.entries.keys { play.finish(p) }
+            shown = []; let o = try await store.open(path(mid, s), name: "Mid.mkv"), c = o.client!
+            await c.report(.started, stream: o.stream, position: 0, paused: false); await c.report(.progress, stream: o.stream, position: 500, paused: false); await c.report(.stopped, stream: o.stream, position: 500, paused: false)
+            play.update(WatchEntry(path: path(mid, s), name: "Mid.mkv", title: "Mid", subtitle: nil, artwork: nil, position: 500, duration: 6000, updated: Date()))
+            let inResume = (try await tv.get("/Users/\(tv.c.userId!)/Items/Resume", [("MediaTypes", "Video")])["Items"] as? [[String: Any]] ?? []).contains { $0["Id"] as? String == mid }
+            try await pull("那个库不在首页显示时"); try await pull("再来一次")
+            T.ok(!inResume && model.continueWatching.contains { $0.title == "Mid" }, "服务器的列表里没有它，本机刚看的照样列着", (inResume, model.continueWatching.map(\.title)))
+            try await tv.c.call("POST", "/Users/\(tv.c.userId!)/Configuration", body: cfg)
+        }
+
+        print("— 同一台服务器换成另一个用户 —")
+        let n = play.entries.count
+        let b = try await add(store, base, user2, pass2)
+        T.ok(b.id == s.id && b.userId != s.userId && n > 0 && play.entries.count == n, "编号一样、用户不一样：前一个用户的观看记录原样留着", (b.id == s.id, play.entries.count, n))
+        try await tv.reset()
+        _ = film2
+    }
+}

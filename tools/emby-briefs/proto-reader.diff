@@ -1,0 +1,217 @@
+diff -ru ios/Cuven/External/EmbyClient+Stream.swift ios/Cuven/External/EmbyClient+Stream.swift
+--- ios/Cuven/External/EmbyClient+Stream.swift
++++ ios/Cuven/External/EmbyClient+Stream.swift
+@@ -44,9 +44,17 @@
+            ["http", "https"].contains(there.scheme?.lowercased() ?? ""), await !ranged(u, headers), await ranged(there, [:]) { url = there }
+         // 直接给了别处的地址（网盘直链）：令牌不能带过去
+         let mine = url.map { Self.origin($0) == URL(string: base).map(Self.origin) } ?? true
+-        return ExternalStream(url: url, headers: mine ? headers : [:], access: headers, container: container, size: Self.size(s), transcode: converted,
++        var out = ExternalStream(url: url, headers: mine ? headers : [:], access: headers, container: container, size: Self.size(s), transcode: converted,
+                               subtitles: subtitles(s, own), playSession: plain.session, item: own, source: s.id ?? wanted,
+                               duration: s.ticks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil })
++        if !mine {
++            let me = self
++            out.renew = { () async throws -> URL? in
++                let p = try await me.playback(item, wanted, converted: false)
++                return me.join(try me.pick(p, item, wanted).direct)
++            }
++        }
++        return out
+     }
+ 
+     private func playback(_ item: String, _ source: String?, converted: Bool) async throws -> EmbyPlayback {
+@@ -59,7 +67,7 @@
+         ]
+         body["MediaSourceId"] = source
+         do {
+-            return try Self.decode(try await call("POST", "/Items/\(Self.escape(item))/PlaybackInfo", body: body, timeout: 60))
++            return try Self.decode(try await call("POST", "/Items/\(Self.escape(item))/PlaybackInfo", body: body, timeout: 61, turns: 2))
+         } catch let e as ExternalError where e == .server(500) || e == .badResponse {
+             // 条目已经没了的：Emby 回 500，Jellyfin 10.8 回 400。按编号找一遍，找不到才是没了
+             if (try Self.decode(try await call("GET", try items(), user([("Ids", item)]))) as EmbyPage).count == 0 { throw ExternalError.notFound }
+diff -ru ios/Cuven/External/EmbyClient+Wire.swift ios/Cuven/External/EmbyClient+Wire.swift
+--- ios/Cuven/External/EmbyClient+Wire.swift
++++ ios/Cuven/External/EmbyClient+Wire.swift
+@@ -219,7 +219,7 @@
+         isDisc = ["bluray", "dvd", "iso", "hddvd"].contains((f.text("VideoType") ?? "").lowercased()) || ["bluray", "dvd", "iso"].contains(container ?? "")
+         isPlaceholder = f.text("Type") == "Placeholder"
+         streams = f.list("MediaStreams", most: 200)
+-        direct = f.text("DirectStreamUrl"); transcode = f.text("TranscodingUrl")
++        direct = f.text("DirectStreamUrl"); transcode = f.flag("SupportsTranscoding") ? f.text("TranscodingUrl") : nil
+         canDirect = f.flag("SupportsDirectPlay") || f.flag("SupportsDirectStream")
+     }
+ }
+diff -ru ios/Cuven/External/ExternalFilm.swift ios/Cuven/External/ExternalFilm.swift
+--- ios/Cuven/External/ExternalFilm.swift
++++ ios/Cuven/External/ExternalFilm.swift
+@@ -22,7 +22,7 @@
+     static func open(_ path: String, _ stream: ExternalStream, files: Bool, http: ExternalHTTP, transcoding: Bool,
+                      index: (ExternalFileReader) async throws -> RemuxIndex, decodes: (Bool, Bool) throws -> Void) async throws -> ExternalFilm {
+         guard let url = stream.url else { throw ExternalError.unsupported(stream.container) }
+-        let file = try await ExternalFileReader.open(http: http, url: url, headers: stream.headers)
++        let file = try await ExternalFileReader.open(http: http, url: url, headers: stream.headers, renew: stream.renew)
+         let head = [UInt8](try await file.read(0..<16))
+         // 一条能出声的音轨都没有：服务器能转码就请它转，不能就没有声音地放
+         func hears(_ ok: Bool) throws { if !ok, stream.transcode != nil { throw ExternalError.unsupported("sound") } }
+diff -ru ios/Cuven/External/ExternalModels.swift ios/Cuven/External/ExternalModels.swift
+--- ios/Cuven/External/ExternalModels.swift
++++ ios/Cuven/External/ExternalModels.swift
+@@ -375,6 +375,8 @@
+     var url: URL?
+     /// 取它要带的请求头（只发给这台服务器：跳到别的主机时去掉）
+     var headers: [String: String] = [:]
++    /// url 本身就是别处的直链时：过期了再要一个
++    var renew: (@Sendable () async throws -> URL?)?
+     /// 服务器自己的那几个地址（转码出来的、字幕）要带的。原文件指到别处（网盘直链）时，上面那份是空的，这一份照样有
+     var access: [String: String] = [:]
+     var container: String
+diff -ru ios/Cuven/External/ExternalReader.swift ios/Cuven/External/ExternalReader.swift
+--- ios/Cuven/External/ExternalReader.swift
++++ ios/Cuven/External/ExternalReader.swift
+@@ -17,32 +17,51 @@
+     /// 文件开头那一截：打开时就读回来了（顺便知道文件多大），认格式、建索引都从它开始
+     private var head = Data()
+     private var direct: (url: URL, at: Date)?
++    /// 给的地址本身就是直链时：作废了就问服务器再要一个
++    private let renew: (@Sendable () async throws -> URL?)?
++    private var newer: URL?
++    private var renewed = Date.distantPast
++    /// 直链连着被拒了几回；取到一次就清零。拒得多了就不再一遍遍问（反代记着旧的、网盘账户被限了）
++    private var refusals = 0
+ 
+     private static let headSize: Int64 = 512 << 10
+     private static let directLife: TimeInterval = 240
+ 
+     var size: Int64 { lock.lock(); defer { lock.unlock() }; return total }
+ 
+-    private init(http: ExternalHTTP, url: URL, headers: [String: String], copy: ExternalCopy? = nil) {
++    private init(http: ExternalHTTP, url: URL, headers: [String: String], copy: ExternalCopy? = nil, renew: (@Sendable () async throws -> URL?)? = nil) {
+         self.http = http
++        self.renew = renew
+         self.url = url
+         self.headers = headers
+         self.copy = copy
+     }
+ 
+     /// url 是本机的文件时，它是下载好的那一份的清单（film.json）
+-    static func open(http: ExternalHTTP, url: URL, headers: [String: String]) async throws -> ExternalFileReader {
++    static func open(http: ExternalHTTP, url: URL, headers: [String: String], renew: (@Sendable () async throws -> URL?)? = nil) async throws -> ExternalFileReader {
+         if url.isFileURL {
+             guard let c = ExternalCopy.load(in: url.deletingLastPathComponent()) else { throw ExternalError.notFound }
+             let r = ExternalFileReader(http: http, url: url, headers: [:], copy: c)
+             r.settle(try c.read(0..<headSize, in: r.folder), c.size)
+             return r
+         }
+-        let r = ExternalFileReader(http: http, url: url, headers: headers)
+-        let (body, whole) = try await r.request(0..<headSize)
+-        var d = Data()
+-        while Int64(d.count) < headSize, let c = try await body.next() { d.append(c) }
+-        body.cancel()
++        let r = ExternalFileReader(http: http, url: url, headers: headers, renew: renew)
++        var d = Data(), failures = 0
++        var got: (body: ExternalBody, whole: Int64?)?
++        while got == nil {
++            do {
++                let (body, whole) = try await r.request(0..<headSize)
++                d = Data()
++                while Int64(d.count) < headSize, let c = try await body.next() { d.append(c) }
++                body.cancel()
++                got = (body, whole)
++            } catch {
++                guard failures < 2, worthRetry(error) else { throw error }
++                failures += 1
++                try await Task.sleep(nanoseconds: [1_000, 2_500][failures - 1] * 1_000_000)
++            }
++        }
++        let body = got!.body, whole = got!.whole
+         r.settle(Data(d.prefix(Int(headSize))), whole ?? Int64(d.count))
+         guard r.size > 0 else { throw ExternalError.notFound }
+         // 只肯从头给整份的服务器：拖不了进度，索引也读不到
+@@ -101,7 +120,27 @@
+             try Task.checkCancellation()
+             forget()
+         }
+-        return try await attempt(url, range, headers: headers)
++        let at = target
++        do {
++            return try await attempt(at, range, headers: headers)
++        } catch let e as ExternalError where e == .unreachable && renew != nil {
++            guard let u = try await again(instead: at) else { throw e }
++            return try await attempt(u, range, headers: headers)
++        }
++    }
++
++    private var target: URL { lock.lock(); defer { lock.unlock() }; return newer ?? url }
++
++    /// 一分钟最多问一次
++    private func again(instead old: URL) async throws -> URL? {
++        let go: Bool = {
++            lock.lock(); defer { lock.unlock() }
++            guard Date().timeIntervalSince(renewed) > 60 else { return false }
++            renewed = Date()
++            return true
++        }()
++        guard go, let u = try await renew?() else { let t = target; return t == old ? nil : t }
++        return { lock.lock(); defer { lock.unlock() }; newer = u; return u }()
+     }
+ 
+     private func attempt(_ target: URL, _ range: Range<Int64>, headers: [String: String]) async throws -> (ExternalBody, Int64?) {
+@@ -115,6 +154,7 @@
+         if code == 206 {
+             guard let c = Self.contentRange(body.response), c.start == range.lowerBound else { body.cancel(); throw ExternalError.badResponse }
+             if let u = body.url, u != target { remember(u) }
++            lock.lock(); refusals = 0; lock.unlock()
+             return (body, c.total)
+         }
+         if code == 200, range.lowerBound == 0 {
+@@ -123,7 +163,12 @@
+             return (body, n > 0 ? n : nil)
+         }
+         body.cancel()
+-        throw ExternalHTTP.problem(code) ?? ExternalError.badResponse
++        let e = ExternalHTTP.problem(code) ?? ExternalError.badResponse
++        if case .server = e { throw e }
++        // 网盘那头不给：直链的事，再要一个。用户自己的服务器说没有、没权限，才是真的没有
++        guard !http.mine(body.url ?? target) else { throw e }
++        lock.lock(); refusals += 1; let many = refusals > 3; lock.unlock()
++        throw many ? ExternalError.server(code) : ExternalError.unreachable
+     }
+ 
+     private func fresh() -> URL? {
+@@ -147,6 +192,11 @@
+         return (s, parts.count > 1 ? Int64(parts[1].trimmingCharacters(in: .whitespaces)) : nil)
+     }
+ 
++    static func contentEnd(_ r: HTTPURLResponse) -> Int64? {
++        guard let v = r.value(forHTTPHeaderField: "Content-Range"), let s = v.split(separator: "/").first?.split(separator: "-").last else { return nil }
++        return Int64(s.trimmingCharacters(in: .whitespaces)).map { $0 + 1 }
++    }
++
+     static func worthRetry(_ e: Error) -> Bool {
+         switch e as? ExternalError {
+         case .unreachable, .badResponse: return true
+@@ -162,6 +212,8 @@
+ actor ExternalFeed {
+     private let file: ExternalFileReader
+     private var body: ExternalBody?
++    /// 这条连接说好给到哪儿（不含）
++    private var end: Int64?
+     /// 连接上下一个要到的字节在文件里的位置
+     private var position: Int64 = 0
+     /// 留着的：一块接一块，最后一块的末尾就是 position
+@@ -193,12 +245,15 @@
+                     // 等连接的这一会儿里有人跳到别处读去了：这条不要了
+                     guard turn == round else { b.cancel(); throw ExternalError.cancelled }
+                     body = b
++                    end = ExternalFileReader.contentEnd(b.response)
+                 }
+                 mine = b
+                 guard let d = try await b.next() else {
+                     // 说到头了、其实还没到文件尾：连接被提前掐了，接着要
+                     if body === b { body = nil }
+                     if position >= file.size { return Data() }
++                    // 说好就给到这儿（一次最多给多少的服务器）：马上接着要
++                    if position == end { continue }
+                     throw ExternalError.unreachable
+                 }
+                 guard body === b else { throw ExternalError.cancelled }

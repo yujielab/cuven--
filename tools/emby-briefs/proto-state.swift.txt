@@ -1,0 +1,241 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking        // 只有 Linux 上测的时候要
+#endif
+
+/// 服务器上记着的一条：放到哪儿、看完没有（UserData）
+struct ExternalMark: Codable, Equatable, Sendable {
+    var item: String
+    var movie: Bool
+    /// 秒
+    var position: Double = 0
+    var duration: Double?
+    var played = false
+    /// 上一次**开始放**是什么时候（LastPlayedDate；放的时候、停的时候都不变）。「下一集」没有
+    var at: Double?
+    var show: String?, season: Int?, episode: Int?, name: String?
+}
+
+private struct EmbyState: Decodable {
+    var item: EmbyItem, mark: ExternalMark
+    struct Data: Decodable {
+        var ticks: Int64, played: Bool, at: String?
+        init(from d: Decoder) throws { let f = try EmbyFields(d); ticks = f.long("PlaybackPositionTicks") ?? 0; played = f.flag("Played"); at = f.text("LastPlayedDate") }
+    }
+    init(from d: Decoder) throws {
+        let f = try EmbyFields(d)
+        item = try EmbyItem(from: d)
+        guard item.type == "Movie" || item.type == "Episode" else { throw ExternalError.badResponse }
+        let u: Data? = f.one("UserData")
+        mark = ExternalMark(item: item.id, movie: item.type == "Movie", position: Double(max(u?.ticks ?? 0, 0)) / 1e7, duration: item.ticks.flatMap { $0 > 0 ? Double($0) / 1e7 : nil },
+                            played: u?.played ?? false, at: EmbyClient.date(u?.at).flatMap { ISO8601DateFormatter().date(from: $0)?.timeIntervalSince1970 },
+                            show: item.series, season: item.parentNumber, episode: item.number, name: item.name)
+    }
+}
+
+private struct EmbyStates: Decodable {
+    var marks: [ExternalMark], count: Int
+    private struct Slot: Decodable { var s: EmbyState?; init(from d: Decoder) throws { s = try? EmbyState(from: d) } }
+    init(from d: Decoder) throws {
+        let f = try EmbyFields(d)
+        guard f.has("Items") else { throw ExternalError.badResponse }
+        let all: [Slot] = f.list("Items")
+        marks = all.compactMap { $0.s?.mark }; count = all.count
+    }
+}
+
+extension EmbyClient {
+    /// 要 LastPlayedDate 得点名（4.8 起；4.7 不认识这个名字，本来就给）
+    private static let dated = "UserDataLastPlayedDate"
+
+    private func ask(_ path: String, _ q: [(String, String)]) async throws -> (list: EmbyStates, skew: Double) {
+        let (d, r) = try await reply("GET", path, q)
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(secondsFromGMT: 0); f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        let off = r.value(forHTTPHeaderField: "Date").flatMap { f.date(from: $0) }.map { $0.timeIntervalSinceNow } ?? 0
+        var l: EmbyStates = try Self.decode(d)
+        // 两边的钟差得多的：服务器的时间换成本机的
+        if abs(off) > 5 { for i in l.marks.indices { l.marks[i].at = l.marks[i].at.map { $0 - off } } }
+        return (l, off)
+    }
+
+    /// 「继续观看」：放到一半的，和看完一集以后的下一集。一个请求
+    func resuming(in root: String?, limit: Int) async throws -> (marks: [ExternalMark], whole: Bool) {
+        let l = try await ask("/Users/\(try account())/Items/Resume", [("MediaTypes", "Video"), ("IncludeItemTypes", "Movie,Episode"), ("Limit", String(limit)), ("EnableTotalRecordCount", "false"),
+                                                                       ("Fields", Self.dated), ("EnableImages", "false")] + (root.map { [("ParentId", $0)] } ?? [])).list
+        return (l.marks, l.count < limit)
+    }
+
+    /// 每部剧最近看完一集是什么时候：「下一集」那几条自己没有时间
+    func lately(_ limit: Int) async throws -> [String: Double] {
+        let l = try await ask("/Users/\(try account())/Items", [("Recursive", "true"), ("IncludeItemTypes", "Episode"), ("Filters", "IsPlayed"), ("SortBy", "DatePlayed"), ("SortOrder", "Descending"),
+                                                                ("Limit", String(limit)), ("Fields", Self.dated), ("EnableImages", "false"), ("EnableTotalRecordCount", "false")]).list
+        return Dictionary(l.marks.compactMap { m in m.show.flatMap { s in m.at.map { (s, $0) } } }) { max($0, $1) }
+    }
+
+    /// 这几条在服务器上记着的（一次最多 100 个编号）
+    func marks(of ids: [String]) async throws -> [ExternalMark] {
+        try await ask("/Users/\(try account())/Items", [("Recursive", "true"), ("Ids", ids.prefix(100).joined(separator: ",")), ("IncludeItemTypes", "Movie,Episode"), ("Fields", Self.dated),
+                                                        ("EnableImages", "false"), ("EnableTotalRecordCount", "false"), ("GroupItemsIntoCollections", "false")]).list.marks
+    }
+
+    /// 没报上去的补上：一个请求最多 20 条。过没过「看完」的线由服务器自己算
+    func late(_ list: [ExternalLate], server: String) async throws {
+        let f = ISO8601DateFormatter()
+        for i in stride(from: 0, to: list.count, by: 20) {
+            let some = list[i..<min(i + 20, list.count)].map { l in ["ServerId": server, "UserId": userId ?? "", "ItemId": l.item, "Type": "PlayedItem", "Date": f.string(from: Date(timeIntervalSince1970: l.began)),
+                                                                     "PositionTicks": Int64(l.position * 1e7)] as [String: Any] }
+            // 这一条的正文是个数组，call 只收字典：这里自己拼
+            _ = try await post("/Sync/OfflineActions", JSONSerialization.data(withJSONObject: some))
+        }
+    }
+
+    private func post(_ path: String, _ body: Data) async throws -> Data {
+        guard let u = URL(string: base + path) else { throw ExternalError.badAddress }
+        var r = URLRequest(url: u, timeoutInterval: 30)
+        r.httpMethod = "POST"; r.httpBody = body
+        for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (d, res) = try await transport.send(r, limit: 1 << 20)
+        if let e = Self.problem(res.statusCode) { throw e }
+        return d
+    }
+
+    /// 服务器不知道多长的那几条：直接写位置和时间
+    func place(_ l: ExternalLate) async throws {
+        try await call("POST", "/Users/\(try account())/Items/\(Self.escape(l.item))/UserData", body: ["PlaybackPositionTicks": Int64(l.position * 1e7), "LastPlayedDate": ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: l.began))])
+    }
+
+    func hide(_ item: String) async throws { try await call("POST", "/Users/\(try account())/Items/\(Self.escape(item))/HideFromResume", [("Hide", "true")]) }
+}
+
+/// 没报上去的一条（没有网、放的是下载好的、令牌作废了）
+struct ExternalLate: Codable, Equatable, Sendable {
+    var item: String
+    /// 这一次是什么时候开始放的：和服务器的 LastPlayedDate 比的是它
+    var began: Double
+    var position: Double
+}
+
+/// 一台服务器的一轮怎么并。纯逻辑
+struct ExternalMerge: Equatable {
+    var put: [WatchEntry] = []
+    var drop: [String] = []
+    /// 还得问问服务器记着什么的（本机有、列表里没有）
+    var doubt: [String: String] = [:]          // 条目 → 路径
+    /// 服务器上更新的：这几条不用补了
+    var stale: [String] = []
+
+    /// have：本机这台服务器的；late：还没补上去的（路径 →）；path：条目 → 本机的路径；shown：上一轮列表里有的条目
+    static func rows(_ rows: [ExternalMark], whole: Bool, have: [WatchEntry], late: [String: ExternalLate], shown: Set<String>, dates: [String: Double], gone: [String: Double] = [:],
+                     make: (ExternalMark) -> WatchEntry?) -> ExternalMerge {
+        var out = ExternalMerge(), seen = Set<String>()
+        let mine = Dictionary(have.map { ($0.path, $0) }) { a, _ in a }
+        var above = Date().timeIntervalSince1970
+        for r in rows {
+            if let a = r.at { above = min(above, a) }
+            guard var e = make(r), seen.insert(e.path).inserted else { continue }
+            // 同一季的同一集、同一部片的别的版本，本机已经有一条的：沿用它的路径（make 里换好）
+            if gone[r.item].map({ (r.at ?? r.show.flatMap { dates[$0] } ?? above) <= $0 }) == true { continue }
+            let old = mine[e.path]
+            // 已经排着的下一集不用再问时间
+            if r.at == nil, r.position == 0, let old, old.position == 0, late[e.path] == nil { continue }
+            let at: Double? = r.at ?? r.show.flatMap { dates[$0] }.map { $0 + 0.001 } ?? above - 0.001
+            if let l = late[e.path] {
+                guard let at, at > l.began + 5 else { continue }      // 本机更新、或者就是这一次：等着补
+                out.stale.append(e.path)
+            }
+            guard let at else { continue }                             // 说不出时间的下一集：下一轮问到时间再说
+            // 位置一样的不动：本机记的是停下来的时间，服务器记的是开始的时间，换过去先后会变
+            if let old, old.hidden != true, abs(old.position - e.position) < 15, (old.duration > 0) == (e.duration > 0) || e.position == 0 { continue }
+            e.updated = Date(timeIntervalSince1970: at)
+            out.put.append(e)
+        }
+        // 本机有、列表里没有的
+        for e in have where !seen.contains(e.path) && late[e.path] == nil {
+            guard let (_, key) = ExternalPath.split(e.path) else { continue }
+            let item = String(key.prefix { $0 != "~" })
+            if e.seriesPath != nil, e.fraction >= 0.95 { continue }    // 看完的集留着：详情页要用
+            if whole || shown.contains(item) { out.doubt[item] = e.path }
+        }
+        return out
+    }
+
+    /// 问回来的：看完了的、清掉了的
+    static func answers(_ marks: [ExternalMark], doubt: [String: String], have: [String: WatchEntry], shown: Set<String>) -> ExternalMerge {
+        var out = ExternalMerge()
+        let got = Dictionary(marks.map { ($0.item, $0) }) { a, _ in a }
+        for (item, path) in doubt {
+            guard var e = have[path], let m = got[item] else { continue }          // 没回来的不动
+            if m.played, m.position == 0 {
+                if e.seriesPath == nil { out.drop.append(path) } else {
+                    e.position = max(e.duration, 1); e.duration = e.position; e.updated = Date(timeIntervalSince1970: m.at ?? e.updated.timeIntervalSince1970); out.put.append(e)
+                }
+            } else if m.position == 0, e.fraction >= 0.05 {
+                out.drop.append(path)                                               // 在别处标成没看了
+            } else if m.position > 0, e.hidden != true, shown.contains(item) {
+                e.hidden = true; e.position = m.position; out.put.append(e)         // 位置还在、不在列表里：从「继续观看」里拿掉了。位置留着，详情页还要接着放
+            }
+        }
+        return out
+    }
+}
+
+extension ExternalStore {
+    /// 拉一轮。平时一个请求；有新的剧、新的「下一集」、对不上的，各多一个
+    func pull(_ s: ExternalServer, late: [String: ExternalLate], shown: Set<String>, gone: [String: Double] = [:]) async throws -> (asked: Int, late: [String: ExternalLate], shown: Set<String>) {
+        guard let model, let serverId = s.serverId else { return (0, late, shown) }
+        var asked = 0, late = late
+        let roots = try await room(s), places: [String?] = roots.isEmpty ? [nil] : roots.map(\.id)
+        var rows: [ExternalMark] = [], whole = true
+        for p in places { let r = try await media(s) { try await $0.resuming(in: p, limit: 30) }; asked += 1; rows += r.marks; whole = whole && r.whole }
+        // 不认识的片子、剧：一次问回来（只要画卡片的那几样）
+        let c = catalogs[s.id] ?? ExternalCatalog()
+        let lack = Set(rows.compactMap { r in r.movie ? (c.movie(r.item) == nil ? r.item : nil) : r.show.flatMap { c.show($0) == nil ? $0 : nil } })
+        if !lack.isEmpty {
+            let l = try await media(s) { try await $0.titles(Array(lack), brief: true) }; asked += 1
+            for t in l { catalogs[s.id, default: ExternalCatalog()].put(t, now: 0) }
+            changed(s.id); await shelve()
+        }
+        let have = model.playback.entries.values.filter { ExternalPath.server(of: $0.path) == s.id }
+        // 新的「下一集」：看完上一集是什么时候
+        var dates: [String: Double] = [:]
+        if rows.contains(where: { r in r.at == nil && !r.movie && !have.contains { ExternalPath.split($0.path)?.rest.prefix { $0 != "~" } ?? "" == r.item } }) {
+            dates = try await media(s) { try await $0.lately(30) }; asked += 1
+        }
+        let cat = catalogs[s.id] ?? ExternalCatalog()
+        func make(_ r: ExternalMark) -> WatchEntry? {
+            if r.movie {
+                guard let m = cat.movie(r.item) else { return nil }
+                let paths = m.files.map { ExternalPath.file(s.id, $0.key) }
+                let mine = paths.compactMap { model.playback.entry($0) }.max { $0.updated < $1.updated }?.path
+                return WatchEntry(path: mine ?? paths.first ?? ExternalPath.file(s.id, m.key), name: m.files.first?.name ?? m.title, title: m.title, subtitle: m.year.map(String.init), artwork: m.images?.backdrop,
+                                  position: r.position, duration: r.duration ?? 0, updated: .distantPast)
+            }
+            guard let show = r.show, let n = r.season, let t = cat.show(show) else { return nil }
+            let sp = ExternalPath.season(s.id, show, n)
+            let mine = have.first { $0.seriesPath == sp && r.episode != nil && $0.episode == r.episode }?.path
+            var e = WatchEntry(path: mine ?? ExternalPath.file(s.id, r.item), name: r.name ?? "", title: t.title, subtitle: r.episode.map { "第 \($0) 集" }, artwork: t.images?.backdrop,
+                               position: r.position, duration: r.duration ?? 0, updated: .distantPast, seriesPath: sp, episode: r.episode)
+            if r.position == 0 { e.queued = true }
+            return e
+        }
+        var m = ExternalMerge.rows(rows, whole: whole, have: Array(have), late: late, shown: shown, dates: dates, gone: gone, make: make)
+        if !m.doubt.isEmpty {
+            let ids = Array(m.doubt.keys), l = try await media(s) { try await $0.marks(of: ids) }; asked += 1
+            let a = ExternalMerge.answers(l, doubt: m.doubt, have: model.playback.entries, shown: shown)
+            m.put += a.put; m.drop += a.drop
+        }
+        model.playback.absorb(m.put, dropping: m.drop)
+        for p in m.stale { late[p] = nil }
+        if !late.isEmpty {
+            let list = Array(late.values)
+            // 先看过服务器上的再补：早的那一条会盖掉晚的（OfflineActions 不比时间）
+            let now = Dictionary(try await media(s) { try await $0.marks(of: list.map(\.item)) }.map { ($0.item, $0) }) { a, _ in a }; asked += 1
+            let fresh = list.filter { l in (now[l.item]?.at ?? 0) <= l.began + 5 }, send = fresh.filter { now[$0.item]?.duration != nil }
+            for l in fresh where now[l.item] != nil && now[l.item]?.duration == nil { try await media(s) { try await $0.place(l) }; asked += 1 }
+            if !send.isEmpty { try await media(s) { try await $0.late(send, server: serverId) }; asked += (send.count + 19) / 20 }
+            late = [:]
+        }
+        return (asked, late, Set(rows.map(\.item)))
+    }
+}

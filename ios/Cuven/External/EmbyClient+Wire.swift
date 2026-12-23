@@ -263,6 +263,7 @@ struct EmbySource: Decodable {
     var isDisc: Bool
     var isPlaceholder: Bool
     var streams: [EmbyTrack]
+    var chapters: [EmbyChapter]
     var direct: String?, transcode: String?, canDirect: Bool
 
     init(from d: Decoder) throws {
@@ -273,8 +274,26 @@ struct EmbySource: Decodable {
         isDisc = ["bluray", "dvd", "iso", "hddvd"].contains((f.text("VideoType") ?? "").lowercased()) || ["bluray", "dvd", "iso"].contains(container ?? "")
         isPlaceholder = f.text("Type") == "Placeholder"
         streams = f.list("MediaStreams", most: 200)
+        chapters = f.list("Chapters", most: 500)
         direct = f.text("DirectStreamUrl"); transcode = f.text("TranscodingUrl")
         canDirect = f.flag("SupportsDirectPlay") || f.flag("SupportsDirectStream")
+    }
+}
+
+/// 时间线上的一处（Emby 4.10 在取流时给；4.7、4.8 要单独问那一条；Jellyfin 的片头片尾在 MediaSegments）
+struct EmbyChapter: Decodable {
+    var ticks: Int64?, name: String?, marker: String?
+
+    init(from d: Decoder) throws {
+        let f = try EmbyFields(d)
+        ticks = f.long("StartPositionTicks"); name = f.text("Name"); marker = f.text("MarkerType")
+    }
+
+    /// 没写是哪一种的就是章节
+    var chapter: ExternalChapter? {
+        guard let t = ticks, t >= 0 else { return nil }
+        let kinds: [String: ExternalChapter.Kind] = ["IntroStart": .introStart, "IntroEnd": .introEnd, "CreditsStart": .credits]
+        return ExternalChapter(kind: marker.flatMap { kinds[$0] } ?? .chapter, start: Double(t) / 10_000_000, name: name)
     }
 }
 

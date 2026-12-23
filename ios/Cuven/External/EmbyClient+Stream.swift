@@ -46,7 +46,8 @@ extension EmbyClient {
         let mine = url.map { Self.origin($0) == URL(string: base).map(Self.origin) } ?? true
         return ExternalStream(url: url, headers: mine ? headers : [:], access: headers, container: container, size: Self.size(s), transcode: converted,
                               subtitles: subtitles(s, own), playSession: plain.session, item: own, source: s.id ?? wanted,
-                              duration: s.ticks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil })
+                              duration: s.ticks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil },
+                              chapters: s.chapters.compactMap(\.chapter).sorted { $0.start < $1.start })
     }
 
     private func playback(_ item: String, _ source: String?, converted: Bool) async throws -> EmbyPlayback {

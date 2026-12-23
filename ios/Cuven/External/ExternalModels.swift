@@ -55,6 +55,17 @@ struct ExternalPolicy: Codable, Hashable, Sendable {
     var converts: Bool?
 }
 
+/// 同一台服务器的一条线路：一个地址（人多的服务器常给好几条，哪条快用哪条）
+struct ExternalLine: Codable, Hashable, Identifiable, Sendable {
+    /// 和 ExternalServer.base 一样整理过的
+    var base: String
+    /// 服务器给它起的名字；没有的写主机名
+    var name: String?
+    /// 用户在这条上点过「信任」的自签证书
+    var trusted: String?
+    var id: String { base }
+}
+
 struct ExternalServer: Codable, Hashable, Identifiable, Sendable {
     /// 路径里用的编号（8 位十六进制，见 ExternalPath.serverID）。同一台服务器删掉再加，编号不变：看到哪儿了还对得上
     var id: String
@@ -75,6 +86,8 @@ struct ExternalServer: Codable, Hashable, Identifiable, Sendable {
     var added: Date
     /// Emby / Jellyfin：这个账户能做什么
     var policy: ExternalPolicy?
+    /// Emby / Jellyfin：有几条线路的全在这儿（base 是正在用的那条，也在里面）；只有一条的是 nil
+    var lines: [ExternalLine]?
 
     init(id: String, kind: ExternalKind, name: String, base: String, username: String, userId: String? = nil, serverId: String? = nil,
          version: String? = nil, roots: [ExternalRoot] = [], trusted: String? = nil, added: Date = Date()) {
@@ -456,6 +469,15 @@ struct ExternalDevice: Sendable {
     var version: String
 }
 
+/// 服务器标在时间线上的一处：章节，片头从哪儿到哪儿，片尾字幕从哪儿起
+struct ExternalChapter: Codable, Hashable, Sendable {
+    enum Kind: String, Codable, Sendable { case chapter, introStart, introEnd, credits }
+    var kind: Kind
+    /// 第几秒
+    var start: Double
+    var name: String?
+}
+
 /// 要放的那份文件从哪儿取
 struct ExternalStream: Sendable {
     /// 原文件的地址（能按 Range 取）；服务器只肯转码时是 nil
@@ -476,6 +498,8 @@ struct ExternalStream: Sendable {
     var source: String?
     /// 整部的时长（秒）
     var duration: Double?
+    /// 片头、片尾、章节，按先后。有的服务器打开时不给，放起来以后再问
+    var chapters: [ExternalChapter] = []
 }
 
 struct ExternalStreamSubtitle: Hashable, Sendable {
