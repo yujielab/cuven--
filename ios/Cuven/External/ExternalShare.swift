@@ -254,7 +254,13 @@ final class ExternalShare {
             var login: EmbyClient?, need = what == nil
             defer { (login?.transport as? ExternalHTTP)?.shutdown() }
             while true {
-                if need, login == nil { login = try await signedIn(s, line) }
+                if need, login == nil {
+                    do { login = try await signedIn(s, line) } catch let e as ExternalError where ExternalStore.isLineDown(e) {
+                        // 名单里有几条线路的：这条手机也连不上，换下一条
+                        why = Trouble(text: e.playbackMessage)
+                        continue lines
+                    }
+                }
                 var server: [String: Any] = ["id": s.id, "kind": s.kind.rawValue, "base": line.base]
                 server["serverId"] = s.serverId
                 server["userId"] = login?.userId ?? s.userId
