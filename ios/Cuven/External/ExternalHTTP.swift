@@ -109,8 +109,9 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private static func path(_ u: URL) -> String { URLComponents(url: u, resolvingAgainstBaseURL: true)?.percentEncodedPath ?? u.path }
 
     /// 跳过去以后路径没变的才算（基本地址换了，别的照旧）；跳去登录页、网盘直链的不算
-    private func landed(_ from: URL?, _ to: URL?, _ status: Int) {
-        guard let from, let to, mine(from), var c = URLComponents(url: to, resolvingAgainstBaseURL: true), let there = c.host?.lowercased(), !there.isEmpty else { return }
+    private func landed(_ asked: URLRequest?, _ to: URL?, _ status: Int) {
+        // 一截一截读影片的（带 Range）被指到别处，是网盘直链的事
+        guard let asked, asked.value(forHTTPHeaderField: "Range") == nil, let from = asked.url, let to, mine(from), var c = URLComponents(url: to, resolvingAgainstBaseURL: true), let there = c.host?.lowercased(), !there.isEmpty else { return }
         let up = there == host && !https && to.scheme?.lowercased() == "https" && (200..<300).contains(status)
         guard up || there != host && (status == 401 || (300..<400).contains(status)) else { return }
         let whole = Self.path(from), tail = whole.dropFirst(folder.count)
@@ -255,7 +256,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         if response.statusCode != 303, let m = old?.httpMethod, m != "GET", m != "HEAD" {
             // 登录的密码在 POST 的正文里：不跟着送到别的主机去，拿这个回应交差
             guard m != "POST" || mine(r.url) else {
-                landed(old?.url, r.url, response.statusCode)
+                landed(old, r.url, response.statusCode)
                 return completionHandler(nil)
             }
             r.httpMethod = m
@@ -275,7 +276,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let job = jobs[dataTask.taskIdentifier], let http = response as? HTTPURLResponse else { return completionHandler(.cancel) }
-        landed(dataTask.originalRequest?.url, http.url, http.statusCode)
+        landed(dataTask.originalRequest, http.url, http.statusCode)
         let body = ExternalBody(response: http, url: dataTask.currentRequest?.url ?? http.url, task: dataTask, bare: job.bare)
         job.body = body
         let w = job.waiting
@@ -315,7 +316,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
             // 密码错一次就算了两次，有的服务器错几次就锁。回应的头这里就有，拿它交差，这个请求到此为止
             guard !space.isProxy(), let job = jobs[task.taskIdentifier], let t = job.task, let w = job.waiting,
                   let http = challenge.failureResponse as? HTTPURLResponse else { break }
-            landed(task.originalRequest?.url, http.url, http.statusCode)
+            landed(task.originalRequest, http.url, http.statusCode)
             let body = ExternalBody(response: http, url: task.currentRequest?.url ?? http.url, task: t, bare: job.bare)
             body.end(nil)
             job.body = body
