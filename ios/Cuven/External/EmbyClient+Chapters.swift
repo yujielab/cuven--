@@ -1,0 +1,228 @@
+import Foundation
+
+/// 片头、片尾、章节（取流时没给的，放起来以后补问），和分成几个文件的影片（CD1、CD2）有哪几段
+extension EmbyClient {
+    // MARK: 片头、片尾、章节
+
+    /// 这一份文件时间线上的标记，按先后。Emby 4.10 取流时就给了（ExternalStream.chapters），不用再问；4.7、4.8 写在条目上。
+    /// Jellyfin 的章节写在条目上，片头片尾在另一处（10.10 起），说有才去问
+    func chapters(of item: String, source: String?) async throws -> [ExternalChapter] {
+        let u = try account(), id = Self.escape(item)
+        let d = kind == .jellyfin ? try await call("GET", "/Items/\(id)", [("userId", userId ?? "")], timeout: 20)
+            : try await call("GET", "/Users/\(u)/Items/\(id)", [("Fields", "Chapters,MediaSources")], timeout: 20)
+        let one: EmbyTimeline = try Self.decode(d)
+        // 几个版本的片长、章节不一样：写在那一份上的先用。条目上的只是它自己打头那份的
+        let own = one.sources.first { $0.id == source }
+        var out = own?.chapters ?? []
+        if out.isEmpty, own.map({ one.sources.count < 2 || $0.item == item || $0.id == item || $0.path != nil && $0.path == one.path }) ?? true { out = one.chapters }
+        if kind == .jellyfin, own?.hasSegments ?? one.sources.contains(where: \.hasSegments) {
+            // 片头片尾按那一份自己的编号记。没问成的，章节照样有
+            let marks: EmbySegments? = try? Self.decode(try await call("GET", "/MediaSegments/\(Self.escape(source ?? item))", timeout: 20))
+            out = out.filter { $0.kind == .chapter } + (marks?.chapters ?? [])
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+
+    // MARK: 分成几个文件的影片
+
+    /// 其中一段。length：几秒；服务器没说的是 nil
+    struct Part: Sendable, Equatable {
+        var file: ExternalFile
+        var length: Double?
+    }
+
+    /// 按先后排好的几段，自己也在里面。只有自己的（没分段）是一段
+    func parts(of item: String) async throws -> [Part] {
+        let u = try account(), id = Self.escape(item)
+        async let rest = call("GET", "/Videos/\(id)/AdditionalParts", [("UserId", userId ?? ""), ("Fields", "MediaSources,Path")], timeout: 20)
+        async let own = kind == .jellyfin ? call("GET", "/Items/\(id)", [("userId", userId ?? "")], timeout: 20) : call("GET", "/Users/\(u)/Items/\(id)", timeout: 20)
+        let all = [try Self.decode(try await own) as EmbyItem] + (try Self.decode(try await rest) as EmbyPage).items
+        var seen = Set<String>()
+        // 打头的不一定是第一段（Emby 4.8 上三段的，打头的是第二段）：照文件名排
+        return all.filter { seen.insert($0.id).inserted && !$0.isVirtual }.map { i -> (name: String, part: Part) in
+            let s = i.sources.first { ($0.item ?? $0.id) == i.id } ?? i.sources.first ?? i.own
+            let stem = EmbyNaming.stem(s?.path ?? i.path), name = stem.isEmpty ? s?.name ?? i.name ?? "" : stem
+            let ticks = i.ticks ?? s?.ticks, container = s.map(EmbyNaming.container) ?? "mkv"
+            return (name, Part(file: ExternalFile(key: i.id, name: name + "." + container, size: s.flatMap(Self.size), container: container, item: s?.item ?? i.id, source: s?.id),
+                               length: ticks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil }))
+        }.sorted { ExternalParts.before($0.name, $1.name) }.map(\.part)
+    }
+}
+
+/// 只要时间线的那几样
+private struct EmbyTimeline: Decodable {
+    struct Source: Decodable {
+        var id: String?, item: String?, path: String?, chapters: [ExternalChapter], hasSegments: Bool
+        init(from d: Decoder) throws {
+            let f = try EmbyFields(d)
+            id = f.text("Id"); item = f.text("ItemId"); path = f.text("Path")
+            chapters = (f.list("Chapters", most: 500) as [EmbyChapter]).compactMap(\.chapter)
+            hasSegments = f.flag("HasSegments")
+        }
+    }
+    var path: String?, chapters: [ExternalChapter], sources: [Source]
+
+    init(from d: Decoder) throws {
+        let f = try EmbyFields(d)
+        guard f.has("Id") else { throw ExternalError.badResponse }
+        path = f.text("Path")
+        chapters = (f.list("Chapters", most: 500) as [EmbyChapter]).compactMap(\.chapter)
+        sources = f.list("MediaSources", most: 40)
+    }
+}
+
+/// Jellyfin 的 /MediaSegments：片头（Intro）、片尾（Outro）；前情提要、预告、广告不管
+private struct EmbySegments: Decodable {
+    private struct One: Decodable {
+        var type: String?, from: Int64?, to: Int64?
+        init(from d: Decoder) throws {
+            let f = try EmbyFields(d)
+            type = f.text("Type"); from = f.long("StartTicks"); to = f.long("EndTicks")
+        }
+    }
+    var chapters: [ExternalChapter]
+
+    init(from d: Decoder) throws {
+        chapters = (try EmbyFields(d).list("Items", most: 200) as [One]).flatMap { s -> [ExternalChapter] in
+            guard let a = s.from, a >= 0 else { return [] }
+            let start = Double(a) / 10_000_000
+            switch s.type {
+            case "Intro": return s.to.map { [ExternalChapter(kind: .introStart, start: start), ExternalChapter(kind: .introEnd, start: Double($0) / 10_000_000)] } ?? []
+            case "Outro": return [ExternalChapter(kind: .credits, start: start)]
+            default: return []
+            }
+        }
+    }
+}
+
+// MARK: - 什么时候出「跳过片头」「跳过片尾」
+
+/// 一部片的标记理好以后的样子：片头从哪儿到哪儿、片尾从哪儿起、有哪几章。标记是服务器猜的，也有人手写：离谱的当没有
+struct ExternalMarks: Equatable, Sendable {
+    enum Prompt: Equatable, Sendable {
+        /// 点了跳到第几秒
+        case intro(Double)
+        case credits
+    }
+
+    struct Chapter: Equatable, Sendable {
+        var start: Double
+        /// 没起名字的是 nil（给人看「第 n 章」）
+        var name: String?
+    }
+
+    /// 到终点前这么多秒就收起来：这时候再点，跳不跳都一样
+    static let lead = 2.0
+    /// 片头最长五分钟：再长的多半是认错了
+    static let longest = 300.0
+
+    private(set) var intros: [ClosedRange<Double>] = []
+    private(set) var credits: Double?
+    private(set) var chapters: [Chapter] = []
+    private(set) var duration: Double
+
+    /// duration：播放器量出来的片长（秒）
+    init(_ list: [ExternalChapter], duration: Double) {
+        self.duration = duration.isFinite ? duration : 0
+        guard self.duration > 0 else { return }
+        let all = list.filter { $0.start.isFinite && $0.start >= 0 && $0.start < self.duration + 1 }.sorted { $0.start < $1.start }
+        // 一个起点配它后面最近的终点；中间又来一个起点的，前面那个作废
+        var from: Double?
+        for c in all {
+            switch c.kind {
+            case .introStart: from = c.start
+            case .introEnd:
+                if let a = from, c.start - a > Self.lead * 2, c.start - a <= Self.longest, c.start < self.duration - Self.lead { intros.append(a...c.start) }
+                from = nil
+            case .credits, .chapter: break
+            }
+        }
+        // 前半部就开始的不是片尾；离结束只剩几秒的不值得跳
+        credits = all.first { $0.kind == .credits && $0.start > self.duration / 2 && $0.start < self.duration - Self.lead * 2 }?.start
+        var last = -1.0
+        for c in all where c.kind == .chapter && c.start < self.duration - 1 && c.start - last >= 1 {
+            chapters.append(Chapter(start: c.start, name: Self.name(c.name)))
+            last = c.start
+        }
+        // 只有一章的不成其为章节
+        if chapters.count < 2 { chapters = [] }
+    }
+
+    /// 放到这儿该出哪个按钮
+    func prompt(at t: Double) -> Prompt? {
+        guard t.isFinite else { return nil }
+        // 按时刻叫醒的，早到一点点也算到了
+        let t = t + 0.05
+        if let i = intros.first(where: { t >= $0.lowerBound && t < $0.upperBound - Self.lead }) { return .intro(i.upperBound) }
+        if let c = credits, t >= c, t < duration - Self.lead { return .credits }
+        return nil
+    }
+
+    /// 正在放第几章
+    func chapter(at t: Double) -> Int? {
+        guard t.isFinite else { return nil }
+        return chapters.lastIndex { $0.start <= t + 0.05 }
+    }
+
+    /// 放到这几处时要重新看一眼
+    var edges: [Double] {
+        var out = intros.flatMap { [$0.lowerBound, $0.upperBound - Self.lead] } + chapters.map(\.start)
+        if let c = credits { out += [c, duration - Self.lead] }
+        return Set(out.filter { $0 > 0 }).sorted()
+    }
+
+    /// 「Chapter 3」「第 3 章」和写成时刻的（蓝光上常见）不是名字：照界面语言另写
+    private static func name(_ raw: String?) -> String? {
+        guard let n = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty else { return nil }
+        for p in ["^(chapter|chap|kapitel|chapitre|scene)?[ ._-]*[0-9]+$", "^第 *[0-9]+ *章$", "^[0-9]+(:[0-9]+)+([.,][0-9]+)?$"]
+        where n.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil { return nil }
+        return n
+    }
+}
+
+// MARK: - 分成几个文件的影片：几段连起来算
+
+/// 几段排成一条长的时间线：进度记在整部上（在第二段的第 10 分钟 = 第一段的长度 + 10 分钟），接着放时再换算回是哪一段
+struct ExternalParts: Equatable, Sendable {
+    struct Part: Equatable, Sendable {
+        var path: String
+        var name: String
+        var length: Double
+        /// 前面几段一共多长
+        var before: Double
+    }
+
+    /// 片库里那张卡的路径（打头的那一份）：进度记在它上面
+    let film: String
+    private(set) var parts: [Part] = []
+    let total: Double
+
+    /// 不知道多长的当一小时：只影响显示的剩余时间
+    init(film: String, _ list: [(path: String, name: String, length: Double?)]) {
+        self.film = film
+        var at = 0.0
+        for p in list {
+            let l = p.length.flatMap { $0.isFinite && $0 > 1 ? $0 : nil } ?? 3600
+            parts.append(Part(path: p.path, name: p.name, length: l, before: at))
+            at += l
+        }
+        total = at
+    }
+
+    /// 整部的第几秒在哪一段的第几秒
+    func place(_ position: Double) -> (index: Int, at: Double) {
+        let p = position.isFinite ? max(0, position) : 0
+        let i = parts.lastIndex { $0.before <= p + 0.5 } ?? 0
+        return (i, parts.isEmpty ? 0 : max(0, p - parts[i].before))
+    }
+
+    /// 文件名里的数按大小排：cd2 在 cd10 前面
+    static func before(_ a: String, _ b: String) -> Bool { a.compare(b, options: [.numeric, .caseInsensitive]) == .orderedAscending }
+
+    /// 片名结尾的「- cd1」「part 2」「(disc 1)」去掉。只用在服务器说分了几段的片子上
+    static func title(_ t: String) -> String {
+        guard let r = t.range(of: "[ ._-]*[(\\[]?(cd|dvd|part|pt|disc|disk)[ ._-]*([0-9]+|[a-d])[)\\]]?$", options: [.regularExpression, .caseInsensitive]),
+              r.lowerBound > t.startIndex else { return t }
+        return String(t[..<r.lowerBound])
+    }
+}

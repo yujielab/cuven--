@@ -63,6 +63,15 @@ struct CuvenPlayerView: View {
                         .frame(width: parts.video.width, height: parts.video.height)
                         .offset(x: parts.video.minX, y: parts.video.minY)
                         .accessibilityHidden(true)
+                    // 「跳过片头」「下一集」：画面右下，字幕上面一点
+                    if PlayerSkip.shared.kind != nil {
+                        PlayerSkipButton()
+                            .padding(.trailing, max(16, insets.trailing + 8))
+                            .padding(.bottom, max(16, parts.video.height * 0.16))
+                            .frame(width: parts.video.width, height: parts.video.height, alignment: .bottomTrailing)
+                            .offset(x: parts.video.minX, y: parts.video.minY)
+                            .transition(.opacity)
+                    }
                     PlayerControlPanel(model: model, player: player, geometry: parts.lighting, content: parts.content,
                                        options: options, onDiagnostics: onDiagnostics, onPalette: onPalette)
                         .frame(width: parts.panel.width, height: parts.panel.height)
@@ -70,6 +79,7 @@ struct CuvenPlayerView: View {
                 }
                 .frame(width: full.size.width, height: full.size.height, alignment: .topLeading)
                 .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.88), value: parts)
+                .animation(.easeInOut(duration: 0.25), value: PlayerSkip.shared.kind)
             }
             .ignoresSafeArea()
         }

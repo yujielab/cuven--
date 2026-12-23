@@ -219,10 +219,20 @@ ${cut(st, 'func replaced(_ req: PlayRequest)')}
     // 混在一起的队列（不是同一部剧）不当下一集
     s.log = []; p.current = PlayRequest(path: "E5", seriesPath: "S", episode: 5, queue: [PlayRequest(path: "别的", seriesPath: "T")]); p.player = AV(2700, 2700); p.finished()
     same(s.log, ["看完 E5 接 -"], "队列里是别的剧：不排")
+    // 播放器那一块（会话 3）：分成几个文件的影片（CD1 一小时、CD2 四十分钟），进度记在整部上
+    func disc(_ n: Int) -> PlayRequest {
+        PlayRequest(path: "CD\\(n)", name: "cd\\(n).mkv", queue: n == 1 ? [disc(2)] : [], part: FilmPart(film: "片", name: "片.mkv", before: n == 1 ? 0 : 3600, length: n == 1 ? 3600 : 2400, total: 6000))
+    }
+    p.autoplayNext = false; p.begun = nil; p.savedAt = nil
+    s.log = []; p.current = disc(1); p.player = AV(3500, 3600); p.saveProgress(); same(s.log, ["片 3500"], "第一段快放完：整部还没看完")
+    s.log = []; p.player = AV(3600, 3600); p.finished(); same(s.log, ["片 3600"], "第一段放完：停在第二段开头"); same(p.begun, "CD2", "没开自动播放也接着放下一段")
+    s.log = []; p.begun = nil; p.current = disc(2); p.player = AV(600, 2400); p.saveProgress(); same(s.log, ["片 4200"], "第二段的第 10 分钟")
+    s.log = []; p.player = AV(2400, 2400); p.finished(); same(s.log, ["清掉 片"], "最后一段放完：整部看完"); same(p.begun, nil, "后面没有了")
   `, `
 struct WatchEntry { var path: String, name: String, title: String, subtitle: String?, artwork: String?, position: Double, duration: Double, updated: Date, seriesPath: String?, episode: Int?
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 } }
-struct PlayRequest { var path: String, name = "", title = "", subtitle: String? = nil, artwork: String? = nil, seriesPath: String? = nil, episode: Int? = nil, queue: [PlayRequest] = [] }
+${cut(pl, 'struct FilmPart')}
+struct PlayRequest { var path: String, name = "", title = "", subtitle: String? = nil, artwork: String? = nil, seriesPath: String? = nil, episode: Int? = nil, queue: [PlayRequest] = [], part: FilmPart? = nil }
 struct Sec { var seconds: Double }
 struct Item { var duration: Sec, isPlaybackLikelyToKeepUp = true }
 struct AV { var t: Double, d: Double, rate: Float = 0; init(_ t: Double, _ d: Double) { self.t = t; self.d = d }

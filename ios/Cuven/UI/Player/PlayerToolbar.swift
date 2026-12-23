@@ -5,7 +5,7 @@ import UIKit
 // MARK: - 面板最上面那一条：液态玻璃的 Touch Bar（照用户的设计图）
 //
 // 一排液态玻璃胶囊，左右滑动（这一条比屏宽，两头的胶囊伸出屏外；一开始让中间那颗播放的大胶囊居中）：
-//   锁定（圆）| 全屏 | 亮度 | 声音 | 后退 · 播放 / 暂停 · 前进（一颗大胶囊，上面一条可以拖的进度条）| 字幕 | 音轨 | 光效（宽）
+//   锁定（圆）| 全屏 | 亮度 | 声音 | 后退 · 播放 / 暂停 · 前进（一颗大胶囊，上面一条可以拖的进度条）| 字幕 | 音轨 | 章节（有才出）| 光效（宽）
 // 交互（用户要求）：点按 → 形变 → 点按或滑动选择 → 还原。只用点按展开，不再长按滑动展开（用户要求）。
 //   · 点一下亮度 / 声音：这颗胶囊长成一条滑杆；再点滑杆上的某一处（或按住拖）就调到那儿，手指抬起来收回；
 //   · 点一下字幕 / 音轨 / 光效：长成一排选项（字幕：关 + 各条字幕；音轨：各条音轨；光效：标准 / 影院 / 沉浸），
@@ -20,7 +20,7 @@ import UIKit
 
 /// Touch Bar 上的每一颗
 enum TouchBarKey: String, Hashable, CaseIterable {
-    case lock, fullscreen, brightness, volume, transport, subtitles, audio, effects
+    case lock, fullscreen, brightness, volume, transport, subtitles, audio, chapters, effects
 
     var morphs: Bool {
         switch self {
@@ -32,15 +32,17 @@ enum TouchBarKey: String, Hashable, CaseIterable {
 
 /// 一排胶囊在「内容坐标」里的位置（x 从第一颗的左边算起）
 struct TouchBarGeometry {
-    static let order: [TouchBarKey] = [.lock, .fullscreen, .brightness, .volume, .transport, .subtitles, .audio, .effects]
+    private static let order: [TouchBarKey] = [.lock, .fullscreen, .brightness, .volume, .transport, .subtitles, .audio, .chapters, .effects]
+    /// 片子没有章节就没有「章节」那一颗
+    static func keys(chapters: Bool) -> [TouchBarKey] { chapters ? order : order.filter { $0 != .chapters } }
     static let gap: CGFloat = 8
 
     private(set) var frames: [TouchBarKey: CGRect] = [:]
     private(set) var contentWidth: CGFloat = 0
 
-    init(height h: CGFloat, morph: TouchBarKey?, morphWidth: CGFloat) {
+    init(keys: [TouchBarKey], height h: CGFloat, morph: TouchBarKey?, morphWidth: CGFloat) {
         var x: CGFloat = 0
-        for k in Self.order {
+        for k in keys {
             let w = k == morph ? morphWidth : Self.restWidth(k, height: h)
             frames[k] = CGRect(x: x, y: 0, width: w, height: h)
             x += w + Self.gap
@@ -112,8 +114,9 @@ struct PlayerTouchBar: View {
         GeometryReader { geo in
             let W = geo.size.width
             let h = pillHeight
-            let rest = TouchBarGeometry(height: h, morph: nil, morphWidth: 0)
-            let lay = TouchBarGeometry(height: h, morph: morph, morphWidth: morph.map { morphWidth($0, visible: W) } ?? 0)
+            let keys = TouchBarGeometry.keys(chapters: !PlayerSkip.shared.chapters.isEmpty)
+            let rest = TouchBarGeometry(keys: keys, height: h, morph: nil, morphWidth: 0)
+            let lay = TouchBarGeometry(keys: keys, height: h, morph: morph, morphWidth: morph.map { morphWidth($0, visible: W) } ?? 0)
             let restOffset = clamp(offset ?? centered(rest, W), content: rest.contentWidth, W)
             // 展开时整条挪到让那一颗居中；收回时回到原来停的地方
             let shown = morph.flatMap { lay.frames[$0] }.map { clamp(W / 2 - $0.midX, content: lay.contentWidth, W) } ?? restOffset
@@ -131,7 +134,7 @@ struct PlayerTouchBar: View {
                 }
                 GlassEffectContainer(spacing: 6) {
                     ZStack(alignment: .topLeading) {
-                        ForEach(TouchBarGeometry.order, id: \.self) { k in
+                        ForEach(keys, id: \.self) { k in
                             let f = lay.frames[k] ?? .zero
                             pill(k, visible: W, frame: CGRect(x: f.minX + shown, y: top, width: f.width, height: h))
                                 .frame(width: f.width, height: h)
@@ -384,6 +387,8 @@ struct PlayerTouchBar: View {
             .accessibilityIdentifier("player-fullscreen")
         case .transport:
             transport
+        case .chapters:
+            chapterMenu
         case .brightness, .volume:
             level(k)
                 .contentShape(Capsule())
@@ -393,6 +398,31 @@ struct PlayerTouchBar: View {
                 .contentShape(Capsule())
                 .gesture(pillGesture(k, frame: frame))
         }
+    }
+
+    /// 章节：一部片常有二三十章，一排放不下，用系统的菜单。名字和时间，正在放的那一章打勾，点了跳过去
+    private var chapterMenu: some View {
+        let skip = PlayerSkip.shared
+        return Menu {
+            ForEach(skip.chapters.indices, id: \.self) { i in
+                Toggle(isOn: Binding(get: { skip.chapter == i }, set: { _ in
+                    skip.go(toChapter: i)
+                    model.poke()
+                })) {
+                    Text(skip.title(ofChapter: i))
+                    Text(Format.clock(skip.chapters[i].start))
+                }
+            }
+        } label: {
+            PlayerIcon("list.bullet", size: 19)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Capsule())
+        }
+        .menuOrder(.fixed)
+        .buttonStyle(.plain)
+        .accessibilityLabel(L("章节"))
+        .accessibilityValue(skip.chapter.map { skip.title(ofChapter: $0) } ?? "")
+        .accessibilityIdentifier("player-chapters")
     }
 
     /// 后退 · 播放 / 暂停 · 前进

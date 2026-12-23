@@ -105,8 +105,10 @@ final class TabletopPlayerHost {
         // 副标题是数据（中文的「第 N 集」，存进观看记录、发给一起看的人也是它）：给人看的时候换成界面语言
         model.subtitle = L10n.t(req.subtitle)
         model.artwork = req.artwork
-        model.hasNext = !req.queue.isEmpty
-        model.nextLabel = req.queue.first.map { L10n.t($0.subtitle) ?? $0.title }
+        // 后面是同一部片的下一段（CD2）：不当下一集
+        let next = req.queue.first.flatMap { $0.part == nil ? $0 : nil }
+        model.hasNext = next != nil
+        model.nextLabel = next.map { L10n.t($0.subtitle) ?? $0.title }
         // 文件名先给一个判断（「杜比视界」「HDR」）；拿到服务器的 info.json 以后 PlayerCoordinator 再更新
         model.sourceRange = Self.range(fromName: req.name)
         model.hdrFormat = nil

@@ -23,6 +23,18 @@ struct PlayRequest {
     var seriesPath: String? = nil
     var episode: Int? = nil
     var queue: [PlayRequest] = []
+    /// 一部片分成几个文件的（CD1、CD2）：这是其中一段。放完接着放下一段，进度记在整部上
+    var part: FilmPart? = nil
+}
+
+struct FilmPart {
+    /// 片库里那张卡的路径、文件名
+    var film: String
+    var name: String
+    /// 前面几段、这一段、整部各多长（秒）
+    var before: Double
+    var length: Double
+    var total: Double
 }
 
 enum PlayError: LocalizedError {
@@ -63,6 +75,8 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     let videoNotice = PlayerVideoNotice()
     /// 与好友一起看：系统控件那一排里、3D 按钮旁边的「一起看」按钮（用户要求做成系统播放控件；WatchPartyViews.swift）
     let watchButton = WatchChromeButton()
+    /// 「跳过片头」「下一集」：画面右下、系统控件上方（UI/Player/PlayerSkip.swift）
+    let skipButton = PlayerSkipChrome()
     /// 半折面板、3D 光学重建接手画面时，耳机和控制中心的播放键由它接着（Core/PlayerRemote.swift）
     private let remote = PlayerRemote()
 
@@ -100,6 +114,7 @@ final class CuvenPlayerViewController: AVPlayerViewController {
             plog("tabletop \(on ? "on" : "off")")
             self?.interpolation.setSuspended(on)
             self?.diagnosticsHUD.setSuspended(on)
+            self?.skipButton.setSuspended(on)
             // 半折面板接手画面时关掉视差（播放器已经交给面板，不还给系统播放器）；收起时按钮回来
             self?.parallax.setBlocked(on)
         }
@@ -112,10 +127,15 @@ final class CuvenPlayerViewController: AVPlayerViewController {
             let suspend = on || self.tabletop.model.active
             self.interpolation.setSuspended(suspend)
             self.diagnosticsHUD.setSuspended(suspend)
+            self.skipButton.setSuspended(suspend)
         }
         parallax.install(in: self)
         watchButton.install(in: self)
-        parallax.companion = { [weak self] slot, visibility in self?.watchButton.place(slot, visibility: visibility) }
+        skipButton.install(in: self)
+        parallax.companion = { [weak self] slot, visibility in
+            self?.watchButton.place(slot, visibility: visibility)
+            self?.skipButton.controls(visibility)
+        }
         parallax.companionView = { [weak self] in self?.watchButton.view }
         if let overlay = contentOverlayView {
             interpolation.install(in: overlay)
@@ -147,6 +167,7 @@ final class CuvenPlayerViewController: AVPlayerViewController {
         super.viewDidLayoutSubviews()
         tabletop.keepOnTop()
         watchButton.keepOnTop()
+        skipButton.keepOnTop()
         parallax.keepOnTop()
     }
 
@@ -331,6 +352,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     var onScreen: PlayRequest? { inPiP || controller?.isBeingDismissed == true ? nil : current }
     /// 一起看：换上片源后自己的第一次跳转（跳到接着放的位置）还没做完——这时候一起看别去动播放器（两边的跳转会互相打断）
     var isPreparingStart: Bool { pendingSeek != nil || seekingItem != nil }
+    /// 在小窗里放着
+    var isInPictureInPicture: Bool { inPiP }
+    /// 分成几段的片子：点开以后先放的是哪一段、从第几秒（begin 之后 start 里定）
+    private var partStart: (path: String, at: Double)?
+    /// 外接的剧放到一季最后一集：已经去问过下一季的那一集
+    private var seasonAsked: String?
     /// 有视频轨、放了几秒还没有画面：画面下面说一声（PlayerVideoNotice）
     private var videoWatch: Task<Void, Never>?
     /// 本机预先缓存的那份坏了（开播以后解码出错）：这一集剩下的从网上取
@@ -483,6 +510,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             WatchParty.shared.holdForSystem()
             p.pause()
         }
+        PlayerSkip.shared.clear()
         pendingReroute = nil
         signedPath = nil
         prefetchTried = nil
@@ -510,7 +538,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         originRefresh = nil
         if TrackPrefs.audio == .natural, let model {
             // 外接影片的资料按路径记（文件名可能重）
-            let name = external ? req.path : req.name
+            let name = external ? req.part?.film ?? req.path : req.name
             let o = model.audioOrigin(name: name, seriesPath: req.seriesPath)
             audioOrigin = o.origin
             if !o.settled {
@@ -527,7 +555,10 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     }
 
     /// 半折面板下面那块的内容和按钮（PlayerPanelData）：简介、演员、继续观看、推荐；剧集的分集标题和简介晚一点补上
-    private func configurePanel(_ req: PlayRequest) {
+    private func configurePanel(_ asked: PlayRequest) {
+        // 分成几段的：简介、推荐都是整部的
+        var req = asked
+        if let p = asked.part { req.path = p.film; req.name = p.name }
         guard let vm = controller?.tabletop.model, let model else { return }
         let info = PlayerPanelData.info(for: req, model: model)
         vm.info = info
@@ -609,12 +640,19 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             // 只改「下一集」那两项（tabletop.show 会把片源的 HDR 判断改回按文件名猜的）
             controller?.tabletop.model.hasNext = true
             controller?.tabletop.model.nextLabel = queue.first.map { L10n.t($0.subtitle) ?? $0.title }
+            PlayerSkip.shared.check()                // 片尾那颗：「跳过片尾」换成「下一集」
         } else {
             lateQueue = (path, queue)
         }
     }
 
-    private func start(_ req: PlayRequest, token: Int) async {
+    private func start(_ asked: PlayRequest, token: Int) async {
+        let req = await spread(asked)
+        guard token == loadToken else { return }
+        if asked.part == nil, req.part != nil {
+            beganPath = req.path
+            controller?.tabletop.show(req)
+        }
         do {
             let s = try await resolve(req, usePrecache: !bypassPrecache)
             guard token == loadToken, controller != nil || inPiP else { plog("source ready after close, dropped"); return }
@@ -623,6 +661,33 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             guard token == loadToken else { return }
             resolveFailed(error, req: req)
         }
+    }
+
+    /// 外接影片分成几个文件的（CD1、CD2）：换成该放的那一段，后面几段排进队列。看到一半的从那一段的那一秒接着。
+    /// 一起看不拆：别人那边不知道有几段
+    private func spread(_ req: PlayRequest) async -> PlayRequest {
+        guard external, req.part == nil, req.seriesPath == nil, req.queue.isEmpty, WatchParty.shared.phase != .watching,
+              let all = await ExternalStore.shared.parts(of: req.path) else { return req }
+        let each = all.parts.map { p in
+            var r = req
+            r.path = p.path
+            r.name = p.path == req.path ? req.name : p.name
+            r.part = FilmPart(film: req.path, name: req.name, before: p.before, length: p.length, total: all.total)
+            return r
+        }
+        let from = all.place(model?.playback.resumePosition(req.path) ?? 0)
+        guard each.indices.contains(from.index) else { return req }
+        var out = each[from.index]
+        out.queue = Array(each[(from.index + 1)...])
+        partStart = (out.path, from.at)
+        plog("film in \(each.count) parts, starting with part \(from.index + 1)")
+        return out
+    }
+
+    /// 从哪儿接着放
+    private func startPosition(_ req: PlayRequest) -> Double? {
+        guard req.part != nil else { return model?.playback.resumePosition(req.path) }
+        return partStart.flatMap { $0.path == req.path && $0.at > 1 ? $0.at : nil }
     }
 
     /// 取片源失败：Worker 明说这个文件转不了才报「格式不受支持」；网络的问题（签名没取到、断网）走恢复——等网、换线路再试
@@ -877,6 +942,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
         vc.tabletop.model.player = p
         vc.tabletop.model.onNext = { [weak self] in self?.playNext() }
+        PlayerSkip.shared.after = { [weak self] in
+            guard let next = self?.current?.queue.first else { return .nothing }
+            return next.part == nil ? .episode : .part
+        }
+        PlayerSkip.shared.onNext = { [weak self] in self?.nextFromCredits() }
         controller = vc
         plog("present")
         NotificationCenter.default.post(name: .cuvenPlayerPresented, object: nil)
@@ -951,7 +1021,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 接着放的位置：换了版本、自动恢复时是断的那一刻（直接从播放器取的，不经「继续观看」的 30 秒 / 95% 过滤）
         // 一起看：新开的这一集从房间的位置开始，大家还在准备时先停着（WatchParty.startPoint；自动恢复、换版本照上面的位置）
         let party = resumeOverride == nil ? WatchParty.shared.startPoint(for: req) : nil
-        pendingSeek = resumeOverride ?? party?.pos ?? model?.playback.resumePosition(req.path)
+        pendingSeek = resumeOverride ?? party?.pos ?? startPosition(req)
         resumeOverride = nil
         savedAt = pendingSeek.map { (req.path, $0) }
         // 自动恢复前人是停着的：新片源准备好就停在原处，不自己放
@@ -977,6 +1047,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         if s.external { airPlayChanged() }
         // 一起看：盯着这个播放器（同步、换集告诉大家）
         WatchParty.shared.attached(player: p, item: item, request: req)
+        PlayerSkip.shared.follow(p, item: item, path: req.path)
     }
 
     private func coverTitle(_ req: PlayRequest) -> String {
@@ -1030,9 +1101,15 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         Telemetry.shared.count(.playSeconds, by: 5)
         // 连续剧放到最后一分钟：下一集的签名、入口、资料先问好（自动接下一集时少等几个来回；本来接下一集时也要问这几次）
         let dur = item.duration.seconds
-        if autoplayNext, let next = current?.queue.first, prefetchTried != next.path, prefetchTask == nil,
+        if let next = current?.queue.first, autoplayNext || next.part != nil, prefetchTried != next.path, prefetchTask == nil,
            dur.isFinite, dur > 0, t.isFinite, dur - t < 60 {
             prefetchNext(next)
+        }
+        // 外接的剧放到这一季最后几分钟：看看后面还有没有一季
+        if autoplayNext, external, let cur = current, let sp = cur.seriesPath, cur.queue.isEmpty, seasonAsked != cur.path,
+           dur.isFinite, dur > 0, t.isFinite, dur - t < 240, WatchParty.shared.phase != .watching {
+            seasonAsked = cur.path
+            queueNextSeason(after: sp, cur)
         }
         if let h = healthySince, Date().timeIntervalSince(h) >= 60, recoverAttempts > 0 {
             recoverAttempts = 0
@@ -1040,6 +1117,22 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             plog("playing fine for a minute, recovery budget reset")
         }
         if dropped >= 12 { noteDrops(dropped, player: p) }
+    }
+
+    /// 这一季放完了，服务器上还有下一季的：把它排在后面（从第一集起）
+    private func queueNextSeason(after series: String, _ cur: PlayRequest) {
+        guard let next = ExternalStore.shared.season(after: series) else { return }
+        Task { [weak self] in
+            let files = (try? await APIClient.shared.episodes(seriesPath: next)) ?? []
+            guard let self, let model = self.model, !files.isEmpty else { return }
+            let title = model.displayTitle(path: cur.path, seriesPath: next, fallback: cur.title)
+            let queue = files.sorted { ($0.ep ?? 0) < ($1.ep ?? 0) }.map { f in
+                PlayRequest(path: f.path, name: f.name, title: title, subtitle: f.text, artwork: model.seriesMetas[next]?.backdrop ?? cur.artwork,
+                            seriesPath: next, episode: f.ep)
+            }
+            plog("next season queued")
+            self.attachQueue(queue, to: cur.path)
+        }
     }
 
     /// 下一集先问好签名、入口、资料（失败了就算了：接下一集时照常问）
@@ -1238,6 +1331,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             plog("ready after \(Perf.ms(since: tapAt)) ms, duration \(d.isFinite ? Int(d) : -1)")
             PlayerLoadingOverlay.shared.stage(.ready)
             reassertTracks(item, at: "ready")
+            PlayerSkip.shared.ready()
             watchVideo(item)
             let hold = holdPaused
             holdPaused = false
@@ -1273,6 +1367,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 跳到接着放的位置了：照原来的状态放，或者停着（人原来停着）
     private func seeked(_ id: ObjectIdentifier, hold: Bool) {
         if seekingItem == id { seekingItem = nil }
+        PlayerSkip.shared.check()
         guard let p = player, let item = p.currentItem, ObjectIdentifier(item) == id else { return }
         // 落到的地方差一点点也算没动过（见 saveProgress）
         if let r = current, p.currentTime().seconds.isFinite { savedAt = (r.path, p.currentTime().seconds) }
@@ -2030,6 +2125,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     /// 画面去了电视，或者回到手机上
     private func externalPlaybackChanged(_ p: AVPlayer) {
+        PlayerSkip.shared.check()
         guard p === player, source?.external == true else { return }
         plog("airplay: picture on \(p.isExternalPlaybackActive ? "the tv" : "this device")")
         if p.isExternalPlaybackActive {
@@ -2194,6 +2290,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 记进度的一条。存的片名一律是中文名（和界面语言无关；副标题本来就是中文的「第 N 集」）：这一份会同步到别的设备，老版本也照着显示。
     /// 给人看的时候再按界面语言换（AppModel.displayTitle、L10n.t）
     private func entry(_ req: PlayRequest, position: Double, duration: Double) -> WatchEntry {
+        // 分成几段的记在整部上：第二段的第 10 分钟 = 第一段的长度 + 10 分钟
+        if let p = req.part {
+            var film = req
+            (film.path, film.name, film.part) = (p.film, p.name, nil)
+            return entry(film, position: p.before + min(position, p.length), duration: p.total)
+        }
         let stored = model?.storedTitle(path: req.path, seriesPath: req.seriesPath, fallback: req.title) ?? req.title
         return WatchEntry(path: req.path, name: req.name, title: stored, subtitle: req.subtitle, artwork: req.artwork,
                           position: position, duration: duration, updated: Date(), seriesPath: req.seriesPath, episode: req.episode)
@@ -2215,10 +2317,15 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             let d = player?.currentItem?.duration.seconds ?? 0, length = d.isFinite && d > 0 ? d : 1
             model?.playback.watched(entry(req, position: length, duration: length), next: nextEntry(after: req))
             savedAt = (req.path, length)
+        } else if let p = req.part, req.queue.first?.part != nil {
+            // 后面还有一段：整部没看完，停在下一段的开头
+            model?.playback.update(entry(req, position: p.length, duration: p.length))
+            savedAt = (req.path, player?.currentTime().seconds ?? p.length)
         } else {
-            model?.playback.finish(req.path)
+            model?.playback.finish(req.part?.film ?? req.path)
         }
-        if autoplayNext, var next = req.queue.first {
+        // 同一部片的下一段一定接着放，不看「自动播放下一集」
+        if var next = req.queue.first, autoplayNext || next.part != nil {
             next.queue = Array(req.queue.dropFirst())
             // 恢复时记下的位置是这一集的：下一集照常从「继续观看」的位置开始
             resumeOverride = nil
@@ -2230,6 +2337,23 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             endedPath = req.path
             controller?.dismiss(animated: true)
         }
+    }
+
+    /// 片尾点了「下一集」：这一集算看完，接着放下一集（不管「自动播放下一集」开没开）
+    private func nextFromCredits() {
+        guard let req = current, var next = req.queue.first else { return }
+        plog("next from credits")
+        usage.flush(player?.currentItem)
+        let d = player?.currentItem?.duration.seconds ?? 0, length = d.isFinite && d > 0 ? d : 1
+        ExternalPlayback.shared.finished(req.path, position: length)
+        model?.playback.watched(entry(req, position: length, duration: length), next: nextEntry(after: req))
+        // 这一集撤下来：换上下一集之前还会记一次进度，停在片尾的位置会把刚报的「看完」盖掉
+        WatchParty.shared.holdForSystem()
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        next.queue = Array(req.queue.dropFirst())
+        resumeOverride = nil
+        begin(next)
     }
 
     /// 一起看：房间这一集已经放完了，这边却停在片尾前面一点（在后台、被系统停过时没放到头）——照放完处理
@@ -2285,6 +2409,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         saveProgress()
         CloudSync.shared.progressSettled()
         player?.pause()
+        PlayerSkip.shared.clear()
         detachItem()
         if let t = timeObserver { player?.removeTimeObserver(t) }
         timeObserver = nil
@@ -2314,12 +2439,14 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 这一部算不算看完了：播到了片尾，或者真的放起来以后、看过 97% 才自己关掉。
     /// 出错被关掉的（closing）不算：那时候已经有一个出错的提示要弹
     private func watchedThrough() -> (path: String, title: String)? {
-        guard let req = current, !closing else { return nil }
-        if endedPath == req.path { return (req.path, req.title) }
+        // 分成几段的，后面还有一段就没看完
+        guard let req = current, !closing, req.queue.first?.part == nil else { return nil }
+        let path = req.part?.film ?? req.path
+        if endedPath == req.path { return (path, req.title) }
         guard startedPlaying, let p = player, let item = p.currentItem else { return nil }
         let pos = p.currentTime().seconds, dur = item.duration.seconds
         guard pos.isFinite, dur.isFinite, dur > 0, pos / dur > 0.97 else { return nil }
-        return (req.path, req.title)
+        return (path, req.title)
     }
 
     /// 用户要求：看完以后，这一部有预处理数据（弱网预先缓存、下载）就问要不要移除，腾出空间。
@@ -2402,6 +2529,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 开始：收起播放器回到 App，画面在画中画里接着放（收起时不当作「关掉」）
     func panelPictureInPictureWillStart() {
         inPiP = true
+        PlayerSkip.shared.check()
         // 一起看：画中画里照样同步（以前半折面板自己的画中画没告诉一起看：一起看那一层留在 App 上面，画中画也不跟着房间放 / 停）
         WatchParty.shared.pictureInPicture(true)
         plog("panel pip start")
@@ -2414,6 +2542,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         inPiP = false
         WatchParty.shared.pictureInPicture(false)
         plog("panel pip stop")
+        PlayerSkip.shared.check()
         if controller?.presentingViewController == nil { closedByUser() }
     }
 
@@ -2431,6 +2560,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     nonisolated func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
         Task { @MainActor in
             self.inPiP = true
+            PlayerSkip.shared.check()
             WatchParty.shared.pictureInPicture(true)
             self.controller?.interpolation.setPictureInPicture(true)
             self.controller?.diagnosticsHUD.setPictureInPicture(true)
@@ -2444,6 +2574,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             WatchParty.shared.pictureInPicture(false)
             self.controller?.interpolation.setPictureInPicture(false)
             self.controller?.diagnosticsHUD.setPictureInPicture(false)
+            PlayerSkip.shared.check()
             if self.controller?.presentingViewController == nil { self.closedByUser() }
         }
     }
