@@ -294,6 +294,10 @@ struct ExternalServerSheet: View {
     @State private var done = false
     /// 密码留空，可是换了服务器或用户：存着的那个用不上
     @State private var missing = false
+    /// 「从 Cuven Max Cloud 快速添加」（用户要求 2026-12-23）：别人接入过同一台的，影片列表、封面和标志直接拉来，不用挑媒体库
+    @State private var quick = false
+    /// 照这个地址问过云端：有没有这台。地址改了重问；nil 是还没问
+    @State private var known: (address: String, has: Bool)?
     /// App 被系统的提示挡住过几次（头一次连家里的服务器会问「本地网络」）
     @State private var interruptions = 0
     @FocusState private var focus: Field?
@@ -433,6 +437,18 @@ struct ExternalServerSheet: View {
                 .modifier(ProfileFieldStyle(focused: focus == .password, error: problem == .signIn || missing))
                 .accessibilityLabel(L("密码"))
                 .accessibilityIdentifier("server-password")
+            if offersQuick {
+                AccountCard {
+                    AccountRow(icon: "icloud.and.arrow.down", title: L("从 Cuven Max Cloud 快速添加"), subtitle: asked == false ? L("还没有人接入过这台服务器") : nil) {
+                        Toggle(L("从 Cuven Max Cloud 快速添加"), isOn: Binding(get: { quick }, set: { switchQuick($0) }))
+                            .labelsHidden()
+                            .tint(.green)
+                            .disabled(asked == false)
+                            .accessibilityIdentifier("server-quick")
+                    }
+                }
+                .transition(.opacity)
+            }
             ProfileStatusLine(status: status)
                 .padding(.horizontal, 4)
             ProfilePrimaryButton(title: L("连接"), enabled: ready && !done, busy: work != nil) { connect() }
@@ -458,6 +474,55 @@ struct ExternalServerSheet: View {
         }
         // 正在连的时候不让改；关掉弹层就是取消
         .disabled(work != nil)
+        .animation(DSMotion.fade, value: offersQuick)
+        // 地址填完（光标挪走了）才问，不拿填到一半的域名到处试。没接入云端的不问：地址不发出去
+        .task(id: focus == .address ? nil : place) {
+            guard let place, ExternalCloud.shared.agreed, known?.address != place else { return }
+            await look(place)
+            if known?.has == true { quick = true }
+        }
+    }
+
+    // MARK: 从 Cuven Max Cloud 快速添加
+
+    /// 填着的地址，去掉空白。只有新加 Emby、Jellyfin、又是外网域名的才有
+    private var place: String? {
+        let a = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        return isNew && kind.isMediaServer && ExternalPool.isPublic(a) ? a : nil
+    }
+
+    /// 照现在的地址问过的：有没有
+    private var asked: Bool? { known.flatMap { $0.address == place ? $0.has : nil } }
+
+    /// 接入了的：云端有这台才出现。没接入的：填了地址就出现，打开时先看数据单子
+    private var offersQuick: Bool {
+        guard place != nil, ExternalCloud.shared.user != nil, !done else { return false }
+        return ExternalCloud.shared.agreed ? asked == true || asked == false && quickAsked : focus != .address
+    }
+    /// 是人打开了开关、才去问的：没有的话要说一声，不能悄悄不见了
+    @State private var quickAsked = false
+
+    private func switchQuick(_ on: Bool) {
+        guard on else { return quick = false }
+        guard let place else { return }
+        quick = true
+        guard asked == nil else { return }
+        quickAsked = true
+        Task {
+            if !ExternalCloud.shared.agreed { await ExternalCloud.shared.turnOn() }
+            guard ExternalCloud.shared.agreed else { quick = false; quickAsked = false; return }
+            await look(place)
+            quick = asked == true
+        }
+    }
+
+    private func look(_ a: String) async {
+        let found = try? await ExternalConnect.find(kind, address: a, trusted: nil, device: ExternalStore.device)
+        guard !Task.isCancelled else { return }
+        var has = false
+        if let found { has = await ExternalPool.shared.has(found) }
+        guard !Task.isCancelled, place == a else { return }
+        known = (a, has)
     }
 
     private func prompt(_ s: String) -> Text { Text(s).foregroundStyle(DSInk.tertiary) }
@@ -570,6 +635,11 @@ struct ExternalServerSheet: View {
             } else {
                 ExternalStore.shared.remove(old.id)
             }
+            return finish(d)
+        }
+        // 云端有现成的：媒体库、影片列表、封面和标志都拉来了，不用挑。没拉成就照旧
+        if quick, asked == true, await ExternalPool.shared.pull(d) != nil {
+            guard !Task.isCancelled else { return d.discard() }
             return finish(d)
         }
         // 只有一个库的不用挑
