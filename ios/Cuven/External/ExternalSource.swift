@@ -20,13 +20,16 @@ struct ExternalSource: Sendable {
     private let texts: [String: URL]
     private let access: [String: String]
 
+    /// door：媒体服务器专门给下载的那个地址（EmbyClient.door）：每次先去敲一下，它（和前面的反代）说不行就停。
+    /// 几截的内容还是从播放的地址取（同一个文件，记号也一样）：下载的地址每来一个请求，管理员的活动记录里就多一条「正在下载」，一部片会刷出上千条
     /// was：下到一半的那一份。还是同一份的，接着用它（编号、切法都不变）；换过了的给新的，从头下。
     /// doubt：有一截下来时记号对不上，现在问又对得上。piece：一截多大（测试用）
-    static func find(_ stream: ExternalStream, http: ExternalHTTP, was: ExternalCopy? = nil, doubt: Bool = false, piece: Int64? = nil) async throws -> ExternalSource {
+    static func find(_ stream: ExternalStream, http: ExternalHTTP, door: URL? = nil, was: ExternalCopy? = nil, doubt: Bool = false, piece: Int64? = nil) async throws -> ExternalSource {
         // 光盘、只肯转码的没有原文件可下
         guard let from = stream.url else { throw ExternalError.unsupported(stream.container) }
         // 列表不是影片：下下来也放不了
         guard !stream.isList else { throw ExternalError.noDownload }
+        if let door { try await knock(door, stream.access, http) }
         let p = try await probe(from, stream.headers, http)
         var film = ExternalCopy(size: p.size, etag: p.etag, modified: p.modified, container: stream.container, piece: piece)
         // 不认 Range 的服务器：一截装得下整部的才行
@@ -70,6 +73,20 @@ struct ExternalSource: Sendable {
     }
 
     // MARK: 问一下
+
+    /// 让不让下载。跳到别处（网盘直链）去了就是让，那边怎么说不管
+    private static func knock(_ url: URL, _ headers: [String: String], _ http: ExternalHTTP) async throws {
+        var r = URLRequest(url: url)
+        for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
+        r.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        r.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let body = try await http.open(r)
+        defer { body.cancel() }
+        let code = body.response.statusCode
+        guard http.mine(body.url ?? url), let e = ExternalHTTP.problem(code) else { return }
+        // 刚刚还拿着同一个令牌问到了地址，这里却不让：是不许下载，不是登录的事（老版本回 401，新的回 403）
+        throw code == 401 || code == 403 ? .noDownload : e
+    }
 
     private struct Probe {
         var url: URL

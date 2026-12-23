@@ -58,8 +58,11 @@ struct DetailDownloadButton: View {
                 .accessibilityIdentifier("detail-download")
             case .paused, .failed, .noSpace:
                 Menu {
-                    Button(L("继续下载"), systemImage: "arrow.down") { Precache.shared.resume(path: video.path) }
-                    Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: video.path) }
+                    if it.refused == true {
+                        Section(ExternalError.noDownload.message) { againButtons }
+                    } else {
+                        againButtons
+                    }
                 } label: {
                     DownloadRing(progress: it.progress, running: false)
                 }
@@ -77,6 +80,13 @@ struct DetailDownloadButton: View {
             .accessibilityHint(L("下载整部影片，没有网络时也能看"))
             .accessibilityIdentifier("detail-download")
         }
+    }
+
+    @ViewBuilder private var againButtons: some View {
+        if Precache.shared.canResume(video.path) {
+            Button(L("继续下载"), systemImage: "arrow.down") { Precache.shared.resume(path: video.path) }
+        }
+        Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: video.path) }
     }
 
     private var deleteButton: some View {
@@ -142,7 +152,9 @@ struct EpisodeDownloadItems: View {
                 Button(L("暂停下载"), systemImage: "pause") { Precache.shared.pause(path: file.path) }
                 Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: file.path) }
             case .paused, .failed, .noSpace:
-                Button(L("继续下载"), systemImage: "arrow.down") { Precache.shared.resume(path: file.path) }
+                if Precache.shared.canResume(file.path) {
+                    Button(L("继续下载"), systemImage: "arrow.down") { Precache.shared.resume(path: file.path) }
+                }
                 Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: file.path) }
             }
         } else if Precache.shared.offersDownload(file.path) {
@@ -161,6 +173,7 @@ struct EpisodeDownloadQuestions: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .background { DownloadRefusal(path: path, alert: $alert) }
             .confirmationDialog(L("删除下载？"), isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button(L("删除下载"), role: .destructive) { Precache.shared.delete(path: path) }
                 Button(L("取消"), role: .cancel) {}
@@ -172,6 +185,21 @@ struct EpisodeDownloadQuestions: ViewModifier {
             } message: { a in
                 Text(a.message)
             }
+    }
+}
+
+/// 点了下载，那台服务器说不许：弹一句。单独一小块看着（卡顿）：下载进度一变只有它重算
+struct DownloadRefusal: View {
+    let path: String
+    @Binding var alert: PrecacheAlert?
+
+    var body: some View {
+        let refused = ExternalPath.isExternal(path) && Precache.shared.item(path: path)?.refused == true
+        Color.clear
+            .onChange(of: refused) { _, on in
+                if on { alert = PrecacheAlert(title: L("无法下载"), message: ExternalError.noDownload.message) }
+            }
+            .accessibilityHidden(true)
     }
 }
 
@@ -271,7 +299,11 @@ struct GoneDownloads: View {
     }
 
     private func play(_ it: Precache.Item) {
-        PlayerCoordinator.shared.play(PlayRequest(path: it.path, name: it.name, title: Self.title(it), seriesPath: it.series, episode: it.episode), model: model)
+        // 下载时记的名字是「剧名 · 第 1 集」：是哪一集放到副标题里（没写集号的是日期、它自己的名字）
+        var title = Self.title(it)
+        let sub = it.series == nil ? nil : EpisodeFile(ep: it.episode, path: it.path, name: it.name, last: it.last, label: it.label).text
+        for s in [sub, sub.map { L10n.t($0) }].compactMap({ $0 }) where title.hasSuffix(" · " + s) { title = String(title.dropLast(s.count + 3)) }
+        PlayerCoordinator.shared.play(PlayRequest(path: it.path, name: it.name, title: title, subtitle: sub, seriesPath: it.series, episode: it.episode), model: model)
     }
 }
 

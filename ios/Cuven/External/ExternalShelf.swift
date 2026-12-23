@@ -58,7 +58,7 @@ struct ExternalShelf: Codable, Equatable, Sendable {
                     continue
                 }
                 let id = known(m.tmdb) ?? book.id(.movie, m.title, m.year) ?? same.id(.movie, m.title, m.original, m.year)
-                let meta = Self.meta(m, id: id, book: book, english: english)
+                let meta = Self.meta(m, id: id, book: book, english: english, on: server.id)
                 let files = m.files.map { f in
                     Video(name: f.name, path: ExternalPath.file(server.id, f.key), size: book.size(f, server.id), modified: f.modified, added: m.added ?? f.modified)
                 }
@@ -68,7 +68,7 @@ struct ExternalShelf: Codable, Equatable, Sendable {
             }
             for s in catalog.shows {
                 let id = known(s.tmdb) ?? book.id(.tv, s.title, s.year) ?? same.id(.tv, s.title, s.original, s.year)
-                let meta = Self.meta(s, id: id, book: book, english: english), seasons = s.seasons.filter { $0.count > 0 }
+                let meta = Self.meta(s, id: id, book: book, english: english, on: server.id), seasons = s.seasons.filter { $0.count > 0 }
                 for n in seasons {
                     let path = ExternalPath.season(server.id, s.key, n.number)
                     var one = Series(id: path, path: path, title: s.title, en: s.original, season: n.number,
@@ -132,32 +132,34 @@ struct ExternalShelf: Codable, Equatable, Sendable {
 
     // MARK: 资料
 
-    static func meta(_ m: ExternalMovie, id: Int?, book: ExternalBook, english: Bool) -> Meta {
+    static func meta(_ m: ExternalMovie, id: Int?, book: ExternalBook, english: Bool, on server: String? = nil) -> Meta {
         var own = Meta(id: id, title: m.title, en: m.original, year: m.year.map(String.init), poster: m.images?.poster,
                        backdrop: m.images?.backdrop, logo: m.images?.logo, overview: m.overview, rating: m.rating, type: "movie",
                        runtime: m.runtime, genres: ExternalGenre.chinese(m.genres))
         own.originalTitle = m.original
         own.director = m.director
-        own.cast = people(m.people)
+        own.cast = people(m.people, server)
+        own.stills = m.images?.stills?.map { Still(url: $0) }
         return merge(own, id.flatMap { book.meta(.movie, $0, english: english) })
     }
 
-    static func meta(_ s: ExternalShow, id: Int?, book: ExternalBook, english: Bool) -> Meta {
+    static func meta(_ s: ExternalShow, id: Int?, book: ExternalBook, english: Bool, on server: String? = nil) -> Meta {
         var own = Meta(id: id, title: s.title, en: s.original, year: s.year.map(String.init), poster: s.images?.poster,
                        backdrop: s.images?.backdrop, logo: s.images?.logo, overview: s.overview, rating: s.rating, type: "tv",
                        genres: ExternalGenre.chinese(s.genres))
         own.originalTitle = s.original
-        own.cast = people(s.people)
+        own.cast = people(s.people, server)
+        own.stills = s.images?.stills?.map { Still(url: $0) }
         return merge(own, id.flatMap { book.meta(.tv, $0, english: english) })
     }
 
     /// 有的服务器没有编号时写 0：当没有，不然它们全都成了「同一部」
     static func known(_ id: Int?) -> Int? { id.flatMap { $0 > 0 ? $0 : nil } }
 
-    private static func people(_ list: [ExternalPerson]?) -> [CastMember]? {
+    private static func people(_ list: [ExternalPerson]?, _ server: String?) -> [CastMember]? {
         guard let list, !list.isEmpty else { return nil }
-        // 不给编号：编号是 TMDB 的，演员页拿它去问作品
-        return list.map { CastMember(name: $0.name, character: $0.role, profilePath: $0.image) }
+        // 不给编号：编号是 TMDB 的，演员页拿它去问作品。在那台服务器上的编号另外记着
+        return list.map { p in CastMember(name: p.name, character: p.role, profilePath: p.image, place: p.id.flatMap { i in server.map { ExternalPath.file($0, "person/" + i) } }) }
     }
 
     /// TMDB 有的用 TMDB 的（片名、简介跟着界面语言，和片库里别的一致），没有的拿服务器自己的补
@@ -178,6 +180,7 @@ struct ExternalShelf: Codable, Equatable, Sendable {
         if (m.runtime ?? 0) == 0 { m.runtime = own.runtime }
         if (m.genreNames ?? []).isEmpty { m.genreNames = own.genreNames }
         if (m.cast ?? []).isEmpty { m.cast = own.cast }
+        if (m.stills ?? []).isEmpty { m.stills = own.stills }
         return m
     }
 }
@@ -322,6 +325,9 @@ enum ExternalGenre {
         "soap": "肥皂剧", "talk": "脱口秀", "talk show": "脱口秀", "war & politics": "战争政治",
         "纪录片": "纪录", "传记": "历史", "科学幻想": "科幻", "记录": "纪录",
     ]
+
+    /// 去服务器上按类型找时用的：它的类型名跟着它自己的语言走，几种叫法都给
+    static func names(_ chinese: String) -> [String] { [chinese] + table.filter { $0.value == chinese && $0.key != chinese }.keys.sorted().map(\.capitalized) }
 
     static func chinese(_ list: [String]?) -> [String]? {
         guard let list, !list.isEmpty else { return nil }

@@ -108,6 +108,7 @@ enum Offline {
         states()
         await talks()
         await errors()
+        await more()
         print("offline: \(passed) passed, \(failed) failed")
     }
 
@@ -133,6 +134,55 @@ enum Offline {
     private static func page(_ items: [Any], _ total: Int? = nil) -> Fake.Reply { Fake.Reply(["Items": items, "TotalRecordCount": total ?? items.count]) }
 
     private static func decoded<T: Decodable>(_ v: Any) -> T? { (try? JSONSerialization.data(withJSONObject: v)).flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
+
+    // MARK: 预告片、花絮、演员、剧照、下载的门（会话 7）
+
+    private static func more() async {
+        for (name, stereo) in [("Gravity.2013.1080p.3D.HSBS.BluRay.x264.mkv", true), ("Avatar (2009).3D.mkv", true), ("Avatar (2009) [3D] 1080p.mkv", true), ("Hugo.2011.Half-OU.1080p.mkv", true), ("Hugo.H-SBS.mkv", true),
+                               ("Step.Up.3D.2010.1080p.mkv", false), ("Gravity.2013.1080p.BluRay.x264.mkv", false), ("Tab.Hunter.2015.720p.mkv", false), ("Vivre.ou.Mourir.2015.mkv", false), ("某剧.2013.SBS.720p.mkv", false)] { same(MediaSpec(name: name).isStereo, stereo, "3D：" + name) }
+        ok(MediaSpec(name: "a.2013.2160p.3D.mkv").rank < MediaSpec(name: "a.2013.720p.mkv").rank, "3D 的排在 2D 后面")
+        for kind in [ExternalKind.jellyfin, .emby] {
+            let jf = kind == .jellyfin, n = { (s: String) in "\(kind) \(s)" }
+            // 取全资料时带回来的：几张剧照、几段、几条预告片和花絮、演员的编号
+            let raw = item("Movie", "7", "某片", 1, ["MediaSources": [["Id": "7", "Path": "/a.mkv"]], "BackdropImageTags": ["a", "b", "c"], "PartCount": 2, "LocalTrailerCount": 1, "SpecialFeatureCount": 3,
+                                                 "People": [["Name": "甲", "Id": "p1", "Type": "Actor"]]])
+            let f = Fake { _ in page([raw]) }, whole = (try? await client(kind, f).titles(["7"]))?.first?.movie, brief = (try? await client(kind, f).titles(["7"], brief: true))?.first?.movie
+            ok(whole?.images?.stills?.map { $0.contains("/Images/Backdrop/1?tag=b") || $0.contains("/Images/Backdrop/2?tag=c") } == [true, true] && whole?.images?.backdrop?.contains("Backdrop/0?tag=a") == true, n("头一张背景图给头部，其余的是剧照"), whole?.images as Any)
+            ok(whole?.parts == 2 && whole?.trailers == 1 && whole?.extras == 3 && whole?.people?.first?.id == "p1", n("几段、几条预告片和花絮、演员的编号"), whole as Any)
+            same(f.asks.map { $0["ImageTypeLimit"] }.prefix(2).map { $0 }, ["10", "1"], n("取全的才要几张背景图"))
+            ok(brief?.images?.stills == nil, n("列表里的没有剧照"))
+
+            // 预告片直接是一个列表；Jellyfin 新的没有老的那条路，10.8 没有新的那条
+            for old in jf ? [false, true] : [true] {
+                let t = Fake { a in
+                    guard a.line.contains("/Users/USER/Items/7/") == old else { return nil }
+                    return .init([["Id": "t1", "Name": "Official", "Type": "Trailer", "RunTimeTicks": 900_000_000, "ImageTags": ["Primary": "x"]], ["Name": "坏的"], ["Id": "t1", "Name": "重的"]])
+                }
+                let l = (try? await client(kind, t).extras(of: "7", trailers: true)) ?? []
+                ok(l.count == 1 && l.first?.key == "t1" && l.first?.duration == 90 && l.first?.isTrailer == true && l.first?.image?.contains("/Items/t1/Images/Primary?tag=x") == true, n("预告片（\(old ? "老" : "新")的那条路）"), (l, t.asks.map(\.line)))
+            }
+            let empty = Fake { a in a.line.hasSuffix("/SpecialFeatures") ? .init([Any]()) : nil }
+            same((try? await client(kind, empty).extras(of: "7", trailers: false))?.count, 0, n("一条花絮都没有"))
+
+            // 演员：按编号找，回来的再对一遍
+            let who: [JSON] = [["Id": "p9", "Name": "同名", "Type": "Person", "ProviderIds": ["Tmdb": "5"]], ["Id": "p1", "Name": "甲", "Type": "Person", "ProviderIds": ["Tmdb": "77"], "Overview": "演员", "PremiereDate": "1975-02-22T00:00:00.0000000Z"]]
+            let p = Fake { _ in page(who) }, c = client(kind, p), one = try? await c.artist(tmdb: 77, name: "甲")
+            ok(one == ExternalArtist(key: "p1", name: "甲", tmdb: 77, overview: "演员", birthday: "1975-02-22"), n("按编号找到这个人"), one as Any)
+            ok(p.asks.count == 1 && p.asks[0]["IncludeItemTypes"] == "Person" && (jf ? p.asks[0]["SearchTerm"] == "甲" : p.asks[0]["AnyProviderIdEquals"] == "tmdb.77"), n("怎么找的"), p.asks.map(\.url))
+            ok((try? await c.artist(tmdb: 6, name: "甲")) == .some(nil), n("编号对不上的不要"))
+            same((try? await c.artist("p9"))??.tmdb, 5, n("按服务器上的编号取，带着 TMDB 编号"))
+            let w = Fake { _ in page([item("Movie", "1", "某片", 1), item("Series", "2", "某剧", 1), item("Person", "3", "甲", 1)]) }
+            ok((try? await client(kind, w).works(of: "p1"))?.map(\.key) == ["1", "2"] && w.asks.first?["PersonIds"] == "p1", n("他的作品"), w.asks.map(\.url))
+
+            // 同类的：老版本会乱给别的种类、把自己也给回来
+            let s = (try? await client(kind, w).similar(to: "1", movie: false)) ?? []
+            ok(s.map(\.key) == ["2"] && w.asks.last?.line.hasSuffix("/Items/1/Similar") == true, n("同类的只要同一种"), s)
+
+            // 下载前敲的那扇门：版本靠什么分
+            let st = ExternalStream(url: nil, container: "mkv", item: "7", source: "v 2")
+            same(client(kind, f).door(st)?.absoluteString, jf ? "http://nas.local:8096/Items/v%202/Download" : "http://nas.local:8096/emby/Items/7/Download?mediaSourceId=v%202", n("下载的地址"))
+        }
+    }
 
     // MARK: 地址
 
@@ -407,7 +457,7 @@ enum Offline {
             for l in films { ok(got.map(bare).contains(bare(l)), n("电影 " + l.prefix { $0 != "/" }), got.filter { $0.hasPrefix(l.prefix(3)) }) }
             same(movies.count, 11, n("几部电影"))
             let dune = movies.first { $0.title == "沙丘" }
-            ok(dune?.imdb == "tt1160419" && dune?.rating == 7.8 && dune?.genres == ["科幻", "冒险"] && dune?.people?.first == ExternalPerson(name: "Timothée Chalamet", role: "Paul Atreides", image: dune?.people?.first?.image), n("沙丘的资料"), dune as Any)
+            ok(dune?.imdb == "tt1160419" && dune?.rating == 7.8 && dune?.genres == ["科幻", "冒险"] && dune?.people?.first == ExternalPerson(name: "Timothée Chalamet", role: "Paul Atreides", image: dune?.people?.first?.image, id: dune?.people?.first?.id), n("沙丘的资料"), dune as Any)
             ok(dune?.images?.poster?.hasPrefix(i.base + "/Items/") == true && dune?.images?.poster?.hasSuffix("&maxWidth=780&quality=90") == true && dune?.images?.backdrop?.contains("/Images/Backdrop/0?tag=") == true, n("图的地址"), dune?.images as Any)
             ok(movies.allSatisfy { m in m.files.first?.key == m.key && m.files.dropFirst().allSatisfy { $0.key.hasPrefix(m.key + "~") } && m.files.allSatisfy { $0.item != nil && $0.source != nil } }, n("编号"), movies.map { $0.files.map(\.key) })
             var shows = whole.compactMap(\.show)
@@ -671,7 +721,7 @@ enum Offline {
     private static func stereo() {
         for (name, want) in [("Avatar (2009).3D.HSBS.mkv", true), ("Gravity.2013.1080p.3D.Half-SBS.x264.mkv", true), ("Gravity (2013) 3D.mkv", true), ("Gravity.2013.H-OU.mkv", true), ("Dredd [2012] [3D].mkv", true),
                              ("Saw 3D (2010) 1080p.mkv", false), ("Step Up 3D.mkv", false), ("沙丘.2021.2160p.DTS-HD.mkv", false), ("Couples.Retreat.2009.mkv", false)] {
-            same(MediaSpec(name: name).stereo, want, "立体片 \(name)")
+            same(MediaSpec(name: name).isStereo, want, "立体片 \(name)")
         }
         ok(MediaSpec(name: "a.2013.2160p.3D.HSBS.mkv").rank < MediaSpec(name: "a.2013.720p.mkv").rank, "立体片排在平面版后面")
         func name(_ path: String, _ depth: String) -> String { (decoded(["Id": "1", "Path": path, "Container": "mkv", "Video3DFormat": depth]) as EmbySource?).map { EmbyNaming.file($0, label: "x", year: nil) } ?? "-" }

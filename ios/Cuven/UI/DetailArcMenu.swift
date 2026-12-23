@@ -352,7 +352,9 @@ struct DetailArcMenuLayer: View {
                 Button(L("暂停下载")) { Precache.shared.pause(path: video.path) }
                 Button(L("取消下载"), role: .destructive) { Precache.shared.delete(path: video.path) }
             case .paused, .failed, .noSpace:
-                Button(L("继续下载")) { Precache.shared.resume(path: video.path) }
+                if Precache.shared.canResume(video.path) {
+                    Button(L("继续下载")) { Precache.shared.resume(path: video.path) }
+                }
                 Button(L("取消下载"), role: .destructive) { Precache.shared.delete(path: video.path) }
             }
         }

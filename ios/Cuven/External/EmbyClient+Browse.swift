@@ -381,9 +381,10 @@ extension EmbyClient {
         q + (kind == .jellyfin ? [("userId", userId ?? ""), ("isMissing", "false"), ("collapseBoxSetItems", "false")] : [("GroupItemsIntoCollections", "false")])
     }
 
-    private static let light = "ProviderIds,Genres,OriginalTitle,DateCreated,DateLastMediaAdded,Path"
+    static let light = "ProviderIds,Genres,OriginalTitle,DateCreated,DateLastMediaAdded,Path"
         + ",ProductionYear,PremiereDate,CommunityRating,Container,Width,Height"          // 这一行 Emby 要点名才给，Jellyfin 的几个本来就给
-    private static let whole = light + ",Overview,People,MediaSources,AlternateMediaSources,UserDataLastPlayedDate,PartCount"
+    private static let whole = light + ",Overview,People,MediaSources,AlternateMediaSources,UserDataLastPlayedDate"
+        + ",PartCount,LocalTrailerCount,SpecialFeatureCount"          // 分成几段、有没有预告片和花絮
 
     private static func within(_ root: String?) -> [(String, String)] { root.map { [("ParentId", $0)] } ?? [] }
 
@@ -401,7 +402,7 @@ extension EmbyClient {
     /// 不数一共多少（EnableTotalRecordCount=false）：几十万部的库，数一遍比取这一页还慢
     /// patient：可以慢慢等、断了再试一次的；搜索时人在看着，连不上就快点说
     /// whole：不管放在哪一层、只要这几种；一个合集里的不这样问（page）
-    private func list(_ asked: [(String, String)], _ types: String, whole: Bool = true, at: Int = 0, limit: Int, full: Bool = false, patient: Bool = true) async throws -> ExternalPage {
+    func list(_ asked: [(String, String)], _ types: String, whole: Bool = true, at: Int = 0, limit: Int, full: Bool = false, patient: Bool = true) async throws -> ExternalPage {
         let p = try await ask(asked + (whole ? [("Recursive", "true"), ("IncludeItemTypes", types)] : []), at: at, limit: limit, full: full, patient: patient)
         let wanted = types.split(separator: ",").map(String.init), clips = full ? try await clips(p.items) : nil
         return ExternalPage(titles: p.items.compactMap { title($0, wanted, full, clips: clips) },
@@ -410,7 +411,7 @@ extension EmbyClient {
 
     private func ask(_ asked: [(String, String)], at: Int, limit: Int, full: Bool = false, patient: Bool = true) async throws -> EmbyPage {
         var q = asked + [("Limit", String(limit)), ("Fields", full ? Self.whole : Self.light),
-                         ("EnableUserData", full ? "true" : "false"), ("EnableTotalRecordCount", "false"), ("EnableImageTypes", "Primary,Backdrop,Logo"), ("ImageTypeLimit", "1")]
+                         ("EnableUserData", full ? "true" : "false"), ("EnableTotalRecordCount", "false"), ("EnableImageTypes", "Primary,Backdrop,Logo"), ("ImageTypeLimit", full ? "10" : "1")]
         if at > 0 { q.append(("StartIndex", String(at))) }
         return try Self.decode(try await call("GET", try items(), user(q), limit: Self.large, timeout: patient ? 40 : 20, turns: patient ? 2 : 1))
     }
@@ -419,7 +420,7 @@ extension EmbyClient {
     private static let every = "Movie,Series,Video,MusicVideo"
 
     /// clips：写着 Video 的里面哪几个真是自己拍的（nil = 都是）
-    private func title(_ i: EmbyItem, _ wanted: [String], _ full: Bool, clips: Set<String>? = nil) -> ExternalTitle? {
+    func title(_ i: EmbyItem, _ wanted: [String], _ full: Bool, clips: Set<String>? = nil) -> ExternalTitle? {
         guard i.type.map(wanted.contains) ?? (wanted.count == 1) else { return nil }
         let type = i.type ?? wanted[0]
         if type == "Series" { return show(i, full).map { .show($0) } }
@@ -499,7 +500,8 @@ extension EmbyClient {
         out.director = i.people.first { $0.type == "Director" }?.name
         out.people = people(i, 12)
         out.state = i.state
-        out.parts = parts
+        (out.parts, out.trailers, out.extras) = (parts, i.trailers, i.extras)
+        out.images?.stills = stills(i)
         // Jellyfin 10.8 上不当头的那个版本只说得出它自己：别的几份还有没有，不知道
         if i.type == "Video", !clip { out.brief = true }
         return out
@@ -534,15 +536,17 @@ extension EmbyClient {
     private func show(_ i: EmbyItem, _ full: Bool) -> ExternalShow? {
         let (title, year) = EmbyNaming.title(i.name ?? EmbyNaming.last(i.path), year: i.year ?? Self.year(i.premiere) ?? EmbyNaming.year(in: i.path))
         guard !title.isEmpty else { return nil }
+        var art = images(i)
+        if full { art?.stills = stills(i) }
         return ExternalShow(key: i.id, title: title, original: i.original == title ? nil : i.original, year: year, tmdb: Self.tmdb(i), imdb: Self.imdb(i),
-                            overview: i.overview, rating: Self.rating(i), genres: i.genres.isEmpty ? nil : i.genres, people: people(i, 12), images: images(i),
-                            added: Self.date(i.updated) ?? Self.date(i.created), seasons: [], brief: full ? nil : true, state: i.state)
+                            overview: i.overview, rating: Self.rating(i), genres: i.genres.isEmpty ? nil : i.genres, people: people(i, 12), images: art,
+                            added: Self.date(i.updated) ?? Self.date(i.created), seasons: [], brief: full ? nil : true, trailers: i.trailers, extras: i.extras, state: i.state)
     }
 
     // MARK: 零碎
 
     /// 图不用登录就能取，地址里不放令牌。要多宽的由用的地方改（ExternalImages.sized）
-    private func image(_ id: String, _ type: String, _ tag: String?, _ width: Int) -> String? {
+    func image(_ id: String, _ type: String, _ tag: String?, _ width: Int) -> String? {
         tag.map { "\(base)/Items/\(Self.escape(id))/Images/\(type)?tag=\(Self.escape($0))&maxWidth=\(width)&quality=90" }
     }
 
@@ -551,8 +555,14 @@ extension EmbyClient {
         return m.poster == nil && m.backdrop == nil && m.logo == nil ? nil : m
     }
 
+    /// 头部用的是第一张，其余的当剧照
+    private func stills(_ i: EmbyItem) -> [String]? {
+        let l = i.backdrops.indices.dropFirst().compactMap { image(i.id, "Backdrop/\($0)", i.backdrops[$0], 1280) }
+        return l.isEmpty ? nil : l
+    }
+
     private func people(_ i: EmbyItem, _ most: Int) -> [ExternalPerson]? {
-        let l = i.people.filter { $0.type == "Actor" }.prefix(most).map { p in ExternalPerson(name: p.name, role: p.role, image: p.id.flatMap { image($0, "Primary", p.tag, 300) }) }
+        let l = i.people.filter { $0.type == "Actor" }.prefix(most).map { p in ExternalPerson(name: p.name, role: p.role, image: p.id.flatMap { image($0, "Primary", p.tag, 300) }, id: p.id) }
         return l.isEmpty ? nil : Array(l)
     }
 
