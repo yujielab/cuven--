@@ -1,7 +1,7 @@
 import Foundation
 
 /// 翻一个库时只看哪些。类型名、年份都是能叠着选的几个里有一个就算
-struct ExternalFilter: Hashable, Sendable {
+struct ExternalFilter: Codable, Hashable, Sendable {
     /// 没看过、收藏了、4K
     var unplayed = false
     var favorite = false
@@ -33,7 +33,7 @@ extension ExternalRoot {
     static let favorites = ExternalRoot(id: "", name: "", type: "favorites")
     var isFavorites: Bool { type == "favorites" }
     /// 放合集的那个库；一个合集
-    var isSets: Bool { type == "boxsets" }
+    var isSets: Bool { type == "boxsets" || isPlaylists }
     var isSet: Bool { type == "set" }
 
     /// 里面装的是哪几种条目
@@ -48,14 +48,27 @@ extension ExternalRoot {
         }
     }
 
-    /// 能怎么排。自己拍的没有上映日期、评分；合集里的照服务器排好的先后
-    var sorts: [ExternalSort] {
+    /// 能怎么排。自己拍的没有上映日期、评分；合集、播放列表里的照服务器排好的先后
+    func sorts(on s: ExternalServer?) -> [ExternalSort] {
+        // 仿的那种不认的次序当没看见
+        let real = s.map { $0.loose != true } ?? false
         switch type {
         case "homevideos": return [.added, .name]
         case "musicvideos": return [.added, .released, .name]
-        case "boxsets", "set": return []
-        default: return ExternalSort.allCases
+        case "boxsets", "set", "playlists", "playlist", "section": return []
+        case "movies" where real: return [.added, .released, .rating, .name, .played, .runtime]
+        case "tvshows" where real && s?.ranksShowsByPlay == true: return [.added, .released, .rating, .name, .played]
+        default: return [.added, .released, .rating, .name]
         }
+    }
+}
+
+extension ExternalServer {
+    /// 剧能不能照上次看的排：Emby 4.9、Jellyfin 12 起才对（10.11 排出来是片名的先后，2026-12-23 实测）
+    var ranksShowsByPlay: Bool {
+        let v = (version ?? "").split(separator: ".").compactMap { Int($0) }
+        guard let a = v.first else { return false }
+        return kind == .jellyfin ? a >= 12 : a > 4 || a == 4 && v.count > 1 && v[1] >= 9
     }
 }
 

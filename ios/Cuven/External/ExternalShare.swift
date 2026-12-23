@@ -321,9 +321,20 @@ final class ExternalShare {
 
     /// 在用户的服务器上另外登录一次，给云端用。密码不对的记着，换过以前不再拿它去试：错几次账户会被锁住
     private func signedIn(_ s: ExternalServer, _ line: ExternalLine) async throws -> EmbyClient {
-        guard let user = store.user, let secret = ExternalVault.load(user, s.id), let password = secret.password, secret.stale != true,
-              ExternalVault.lent(user, s.id)?.refused != password else { throw ExternalError.signIn }
+        guard let user = store.user, let secret = ExternalVault.load(user, s.id), secret.stale != true,
+              secret.password == nil || ExternalVault.lent(user, s.id)?.refused != secret.password else { throw ExternalError.signIn }
         var c = EmbyClient(kind: s.kind, base: line.base, transport: ExternalHTTP(base: line.base, login: nil, trusted: line.trusted), device: Self.device)
+        // 用代码登录的没有密码：这一次也走代码，由手上这个登录批准
+        guard let password = secret.password else {
+            do {
+                let r = try await c.enter(approvedBy: store.client(s))
+                (c.userId, c.token) = (r.userId, r.token)
+                return c
+            } catch {
+                (c.transport as? ExternalHTTP)?.shutdown()
+                throw error
+            }
+        }
         do {
             let r = try await c.signIn(username: s.username, password: password)
             (c.userId, c.token) = (r.userId, r.token)

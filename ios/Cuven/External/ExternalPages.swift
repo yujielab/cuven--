@@ -50,8 +50,8 @@ final class ExternalPages {
 
     private nonisolated static func file(_ id: String) -> String { "external-pages-\(id).json" }
 
-    /// 记哪几种库：收藏跟着人变，合集没有「最新加入」
-    static func keeps(_ r: ExternalRoot) -> Bool { !r.id.isEmpty && !r.isFavorites && !r.isSets && !r.isSet }
+    /// 记哪几种库：收藏跟着人变，合集、播放列表没有「最新加入」
+    static func keeps(_ r: ExternalRoot) -> Bool { !r.id.isEmpty && (r.type.map { ["movies", "tvshows", "mixed", "homevideos", "musicvideos"].contains($0) } ?? true) }
 
     // MARK: 读进来、存、扔
 

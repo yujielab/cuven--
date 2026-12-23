@@ -179,6 +179,16 @@ ${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: Wa
     try? await Task.sleep(nanoseconds: 60_000_000)
     s.servers = []
     same(await gone.value, ["cancelled", "cancelled"], "登录到一半把它删了：作罢"); same(ExternalVault.kept.token, "t1", "不再往钥匙串里写")
+    // 用代码登录的没有密码：令牌不认了就等人来，不拿空的去试；一时的 401（令牌其实还认）不当成作废
+    s.servers = [nas]; s.status = [:]
+    await Server.shared.change("x")
+    ExternalVault.kept = ExternalSecret(password: nil, token: "t0")
+    let before = await Server.shared.logins
+    same(await both(), ["signIn", "signIn"], "代码登录的令牌作废了"); same(await Server.shared.logins, before, "没有密码，一次都不登录")
+    same(ExternalVault.kept, ExternalSecret(password: nil, token: "t0", stale: true), "记下来"); ok(s.status["a"] == .failed(.signIn), "要重新登录")
+    ExternalVault.kept = ExternalSecret(password: nil, token: "ok"); await Server.shared.give("ok")
+    same(await { do { return try await s.media(nas) { _ in throw ExternalError.signIn } as String } catch { return "\\(error)" } }(), "signIn", "只是这一句不让问")
+    same(ExternalVault.kept.stale, nil, "令牌还认：不算作废")
   `, `
 @MainActor final class ExternalStore {
     enum Status: Equatable { case failed(ExternalError) }
@@ -204,6 +214,7 @@ actor Server {
     static let shared = Server()
     var valid = "", password = "p", logins = 0
     func change(_ p: String) { password = p; valid = "" }
+    func give(_ t: String) { valid = t }
     func signIn(_ p: String) throws -> (userId: String, token: String) {
         logins += 1
         guard p == password else { throw ExternalError.signIn }
@@ -219,6 +230,7 @@ struct EmbyClient: Sendable {
         let r = try await Server.shared.signIn(password)
         return (r.userId, r.token, ExternalPolicy(downloads: false))
     }
+    func me() async throws { _ = try await Server.shared.list(token, userId) }
     func list() async throws -> String {
         try await Task.sleep(nanoseconds: 10_000_000)
         return try await Server.shared.list(token, userId)

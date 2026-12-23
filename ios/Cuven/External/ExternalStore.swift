@@ -292,6 +292,7 @@ final class ExternalStore {
         barred[id] = nil
         refusals[id] = nil
         ExternalPages.shared.drop(id)
+        ServerMemory.shared.forget(id)
         ExternalPool.shared.forget(id)
         TrackMemory.shared.forget(server: id)
         ExternalVault.delete(user, id)
@@ -412,10 +413,10 @@ final class ExternalStore {
 
     // MARK: 改登录信息
 
-    /// 存着能用的密码：改地址时可以留空
+    /// 存着能用的密码（用代码登录的是令牌）：改地址时可以留空
     func keepsPassword(_ id: String) -> Bool {
         let k = secret(id)
-        return k.stale != true && !(k.password ?? "").isEmpty
+        return k.stale != true && !(k.password ?? k.token ?? "").isEmpty
     }
 
     /// 登录填好的那台。old：改的是哪一台。密码留空、用户名没改、还是同一台服务器的，用钥匙串里存着的那个，不交给界面；
@@ -424,8 +425,8 @@ final class ExternalStore {
         guard password.isEmpty, let old, old.kind.isMediaServer, keepsPassword(old.id) else {
             return try await ExternalConnect.signIn(f, username: username, password: password, device: Self.device)
         }
-        guard username.trimmingCharacters(in: .whitespacesAndNewlines) == old.username, let id = f.serverId, !id.isEmpty, id == old.serverId, f.kind == old.kind,
-              let mine = secret(old.id).password else { return nil }
+        guard username.trimmingCharacters(in: .whitespacesAndNewlines) == old.username, let id = f.serverId, !id.isEmpty, id == old.serverId, f.kind == old.kind else { return nil }
+        guard let mine = secret(old.id).password else { return try await carried(f, old) }
         do { return try await ExternalConnect.signIn(f, username: username, password: mine, device: Self.device) } catch let e as ExternalError {
             // 存着的也不对了：再点一次不能又拿它去试
             if e == .signIn, server(old.id) != nil { rejected(old.id, e) }
@@ -439,7 +440,16 @@ final class ExternalStore {
         let c = client(servers.first { $0.id == s.id } ?? s)
         // 别处刚换过新的
         if let t = c.token, t != old { return c }
-        guard let user, let password = secret(s.id).password else { throw ExternalError.signIn }
+        guard let user else { throw ExternalError.signIn }
+        // 用代码登录的没有密码：问一句令牌到底还认不认，真不认了就记下来等人重新登录，不一遍遍去碰
+        guard let password = secret(s.id).password else {
+            // 连令牌也没有：钥匙串这会儿读不出来（重启后还没解锁）、换了手机没带过来。什么都不写，免得把存着的密码盖掉
+            guard c.token != nil else { throw ExternalError.signIn }
+            do { try await c.me(); return c } catch let e as ExternalError {
+                if e == .signIn, self.user == user, server(s.id) != nil, secret(s.id).token == c.token { rejected(s.id, e) }
+                throw e
+            }
+        }
         let job = Task {
             let r: (userId: String, token: String, policy: ExternalPolicy?)
             do { r = try await ExternalCloud.shared.noting(.login, s.id) { try await c.signIn(username: s.username, password: password) } } catch let e as ExternalError {

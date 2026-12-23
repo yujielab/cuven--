@@ -83,13 +83,14 @@ struct EmbyInfo: Decodable {
 }
 
 struct EmbySignIn: Decodable {
-    var token: String?, user: String?, policy: ExternalPolicy?
+    var token: String?, user: String?, name: String?, policy: ExternalPolicy?
 
     private struct User: Decodable {
-        var id: String?, policy: EmbyPolicy?
+        var id: String?, name: String?, policy: EmbyPolicy?
         init(from d: Decoder) throws {
             let f = try EmbyFields(d)
             id = f.text("Id")
+            name = f.text("Name")
             policy = f.one("Policy")
         }
     }
@@ -98,6 +99,7 @@ struct EmbySignIn: Decodable {
         let f = try EmbyFields(d), u: User? = f.one("User")
         token = f.text("AccessToken")
         user = u?.id
+        name = u?.name
         policy = u?.policy?.value
     }
 }
@@ -184,6 +186,7 @@ struct EmbyItem: Decodable {
     /// 没有文件的：还没播的、缺的集，光盘的空壳
     var isVirtual: Bool
     var genres: [String], people: [EmbyPerson], ids: [String: String]
+    var studios: [ExternalStudio]
     var primary: String?, logo: String?, backdrops: [String]
     var sources: [EmbySource]
     /// 一个文件里有几集的：到第几集为止
@@ -194,12 +197,14 @@ struct EmbyItem: Decodable {
     var extra: String?
     /// 左右、上下拼在一起的立体片（HalfSideBySide…）
     var depth: String?
+    /// Video、Audio（播放列表里装的是哪一种，只有 Jellyfin 给）
+    var media: String?
     /// 问的时候要了才有（EnableUserData）
     var state: ExternalState?
 
     private struct Named: Decodable {
-        var name: String?
-        init(from d: Decoder) throws { name = try EmbyFields(d).text("Name") }
+        var name: String?, id: String?
+        init(from d: Decoder) throws { let f = try EmbyFields(d); (name, id) = (f.text("Name"), f.text("Id")) }
     }
 
     init(from d: Decoder) throws {
@@ -217,6 +222,7 @@ struct EmbyItem: Decodable {
         let plain: [String] = f.list("Genres")
         genres = plain.isEmpty ? (f.list("GenreItems") as [Named]).compactMap(\.name) : plain
         people = f.list("People", most: 200)
+        studios = (f.list("Studios", most: 5) as [Named]).compactMap { s in s.id.flatMap { id in s.name.map { ExternalStudio(id: id, name: $0) } } }
         ids = f.table("ProviderIds")
         let tags = f.table("ImageTags")
         primary = tags["primary"]; logo = tags["logo"]
@@ -224,7 +230,7 @@ struct EmbyItem: Decodable {
         sources = f.list("MediaSources", most: 40)
         numberEnd = f.int("IndexNumberEnd"); parts = f.int("PartCount")
         trailers = f.int("LocalTrailerCount"); extras = f.int("SpecialFeatureCount")
-        extra = f.text("ExtraType"); depth = f.text("Video3DFormat")
+        extra = f.text("ExtraType"); depth = f.text("Video3DFormat"); media = f.text("MediaType")
         state = (f.one("UserData") as EmbyMemory?)?.value
     }
 }

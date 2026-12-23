@@ -671,11 +671,13 @@ final class ExternalCloud {
         var queue: [String] = []
         for c in list {
             guard let s = c.server, let at = c.updated, !store.servers.contains(where: { $0.id == s.id }) else { continue }
-            let secret = ExternalSecret(password: c.password ?? "", token: nil), one = CloudServer(s, secret)
+            // 在别的设备上用代码登录的：没有密码，这台等人自己登录，不拿空的去试
+            let bare = c.password == nil && s.kind.isMediaServer
+            let secret = bare ? ExternalSecret(stale: true) : ExternalSecret(password: c.password ?? "", token: nil), one = CloudServer(s, secret)
             marks[s.id] = Mark(content: one.mark, at: at, sent: true)
             listed.insert(s.id)
             saveMarks()
-            guard s.kind.isMediaServer else { store.add(s, secret: secret); continue }
+            guard s.kind.isMediaServer, !bare else { store.add(s, secret: secret); continue }
             entering[s.id] = Entry(at: at, bare: one.bare)
             store.place(s, secret: secret)
             queue.append(s.id)
@@ -724,6 +726,8 @@ final class ExternalCloud {
     private func take(_ c: CloudServer, _ uid: String, _ live: () -> Bool) async {
         guard let s = c.server, let at = c.updated else { return }
         let store = ExternalStore.shared, given = c.password ?? ""
+        // 在别的设备上用代码登录的：没有密码，这台等人自己登录，不拿空的去试
+        let bare = c.password == nil && s.kind.isMediaServer
         if var mine = store.servers.first(where: { $0.id == s.id }) {
             // 本来就有的：名字、线路、挑过的库照新的。登录的那一份不动，除非它已经登录不上了
             mine.name = s.name
@@ -735,7 +739,7 @@ final class ExternalCloud {
             }
             var secret = ExternalVault.load(uid, s.id) ?? ExternalSecret(), broken = secret.stale == true
             if case .failed(let e)? = store.status[s.id], e.needsSignIn { broken = true }
-            if broken, given != secret.password ?? "" || c.username != mine.username {
+            if broken, !bare, given != secret.password ?? "" || c.username != mine.username {
                 var next = mine
                 next.username = s.username
                 let r = await signIn(next, given)

@@ -348,6 +348,13 @@ export default ({ code, cut, ok, swift }) => {
     EmbyClient.logins = 0; ExternalCloud.shared.state.opened = 0; await e.pull(); await e.pull()
     ok(ExternalStore.shared.servers.contains { $0.id == "ffffffff" } && ExternalVault.load("u3", "ffffffff")?.stale == true, "收进名单，等人重新输"); same(EmbyClient.logins, 1, "不反复试")
     same(Net.vault["u3"]!.servers["ffffffff"]!["password"] as? String, "wrong", "坏口令的这一台不往上交")
+    // 在别的设备上用代码登录的：没有密码，收进名单等人自己登录，不拿空的去试
+    Net.vault["u3"]!.servers["abababab"] = ["id": "abababab", "kind": "jellyfin", "name": "庚", "base": "https://g.example.com", "username": "alice", "updated": CloudClock.now, "lan": false]
+    EmbyClient.logins = 0; ExternalCloud.shared.state.opened = 0; await e.pull(); await e.pull()
+    ok(ExternalStore.shared.servers.contains { $0.id == "abababab" } && ExternalVault.load("u3", "abababab") == ExternalSecret(stale: true), "代码登录的：收进名单，等人登录"); same(EmbyClient.logins, 0, "一次都不试")
+    ExternalStore.shared.add(ExternalStore.shared.servers.first { $0.id == "abababab" }!, secret: ExternalSecret(password: nil, token: "tok-code")); await settle()
+    ok(Net.vault["u3"]!.servers["abababab"]!["token"] as? String == "tok-code" && Net.vault["u3"]!.servers["abababab"]!["password"] == nil, "登录好了：只有令牌")
+    ExternalStore.shared.servers.removeAll { $0.id == "abababab" }; ExternalStore.shared.save(); await settle()
 
     // ── 分享要用到的几处（ExternalShare、ExternalGifts 自己在 share.mjs 里跑）──
     let w = Phone("w"), x = Phone("x"), share = ExternalShare.shared, friend = "ext:eeeeeeee/5"

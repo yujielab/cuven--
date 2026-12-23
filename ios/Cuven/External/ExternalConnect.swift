@@ -23,6 +23,8 @@ enum ExternalConnect {
         var secret: ExternalSecret
         let http: ExternalHTTP
         let device: ExternalDevice
+        /// 令牌是从正在用的那台带过来的（ExternalStore.carried）：没收进来也不能让它作废
+        var isCarried = false
 
         /// 有哪些媒体库；WebDAV 是一个文件夹里的文件夹（nil = 最上面那一层）
         func roots(in folder: String? = nil) async throws -> [ExternalRoot] {
@@ -35,7 +37,7 @@ enum ExternalConnect {
         func discard() {
             let me = self
             Task {
-                if me.server.kind.isMediaServer {
+                if me.server.kind.isMediaServer, !me.isCarried {
                     await EmbyClient(kind: me.server.kind, base: me.server.base, transport: me.http, device: me.device,
                                      userId: me.server.userId, token: me.secret.token).signOut()
                 }

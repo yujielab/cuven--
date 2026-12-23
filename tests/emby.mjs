@@ -240,6 +240,20 @@ async function server(kind, url, env) {
     ok(!r.error && called(r.all) === want && r.asks.every(light), n('只要 ' + JSON.stringify(q)), [r.error, called(r.all), want]);
   }
 
+  // 反着排、片长、最近观看：和平常的一样多，方向对
+  const flip = await turn({ sort: 'name', reversed: true });
+  ok(!flip.error && keys(flip.all) === keys(list.all) && flip.all[0].title === order.name.at(-1).title, n('片名反着排'), [flip.error, flip.all.map(t => t.title)]);
+  for (const sort of ['runtime', 'played']) { const r = await turn({ sort, root: libs.value.find(l => l.name === '电影') }); ok(!r.error && r.all.length > 8 && (sort !== 'runtime' || ['Concert', 'Arrival'].includes(r.all[0].title)), n('按 ' + sort), [r.error, r.all.map(t => t.title)]); }
+
+  // 播放列表（自己建一个，用完删掉）、推荐、随机、主页上排过的
+  const tag = '片单 ' + Math.random().toString(36).slice(2, 8), some = ['Heat', '沙丘', 'Arrival'].map(t => film(t).key), post = (p, body) => get(base + p, { ...me.value.headers, 'content-type': 'application/json' }, { method: 'POST', body: JSON.stringify(body ?? {}) });
+  const made = JSON.parse((await (jf ? post('/Playlists', { Name: tag, Ids: some, UserId: me.value.user, MediaType: 'Video' }) : post(`/Playlists?Name=${encodeURIComponent(tag)}&Ids=${some.join()}&MediaType=Video&UserId=${me.value.user}`))).body).Id;
+  try {
+    const r = await E.go({ do: 'lists', as: 'v', name: tag });
+    ok(!r.error && r.lists.includes(tag) && r.films.join() === 'Heat,沙丘,Arrival' && r.random === true, n('播放列表照自己的先后，随机一部'), r.error ?? [r.lists, r.films, r.random]);
+    if (!jf && version >= 4.1) ok(r.home.includes('latestmedia') && r.mine.length === 0, n('主页没排过'), [r.home, r.mine]);
+  } finally { await get(`${base}/Items/${made}`, me.value.headers, { method: 'DELETE' }); }
+
   // 只选几个库
   const pick = l => libs.value.filter(r => l.includes(r.name));
   for (const [l, m, s, asks] of [[['电影'], cat.movies.length - 1, 0, 1], [['剧集'], 0, all - 1, 1], [['混合'], 1, 1, 2], [['电影', '剧集'], cat.movies.length - 1, all - 1, 2]]) {

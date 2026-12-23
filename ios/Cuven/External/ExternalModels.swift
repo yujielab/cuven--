@@ -38,7 +38,7 @@ struct ExternalRoot: Codable, Hashable, Identifiable, Sendable {
         switch type {
         case "movies": return movies
         case "tvshows": return !movies
-        case "homevideos", "musicvideos", "boxsets", "set": return false
+        case "homevideos", "musicvideos", "boxsets", "set", "playlists", "playlist": return false
         default: return true
         }
     }
@@ -221,6 +221,12 @@ struct ExternalPerson: Codable, Hashable, Sendable {
     var id: String?
 }
 
+/// 出品方、播出平台，和它在那台服务器上的编号
+struct ExternalStudio: Codable, Hashable, Sendable {
+    var id: String
+    var name: String
+}
+
 /// 服务器上记着的：看过没有、看到哪儿、收藏没有（Emby / Jellyfin 的 UserData）
 struct ExternalState: Codable, Hashable, Sendable {
     var played: Bool?
@@ -255,6 +261,10 @@ struct ExternalMovie: Codable, Hashable, Sendable {
     var runtime: Int?
     var genres: [String]?
     var director: String?
+    /// 他在那台服务器上的编号
+    var directorID: String?
+    /// 出品方（取全的那份才有）
+    var studios: [ExternalStudio]?
     var people: [ExternalPerson]?
     var images: ExternalImages?
     /// 收进服务器的时间（ISO 8601）
@@ -314,6 +324,7 @@ struct ExternalShow: Codable, Hashable, Sendable {
     var overview: String?
     var rating: Double?
     var genres: [String]?
+    var studios: [ExternalStudio]?
     var people: [ExternalPerson]?
     var images: ExternalImages?
     var added: String?
@@ -361,7 +372,12 @@ struct ExternalPage: Sendable {
 }
 
 /// 翻一个库时怎么排
-enum ExternalSort: String, CaseIterable, Sendable { case added, released, rating, name }
+enum ExternalSort: String, Codable, CaseIterable, Sendable {
+    case added, released, rating, name, played, runtime
+
+    /// 平常从小到大：只有片名。别的新的、高的、长的在前
+    var isAscending: Bool { self == .name }
+}
 
 /// 去问一台媒体服务器「这一部你有没有」
 struct ExternalWanted: Hashable, Sendable {

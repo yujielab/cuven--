@@ -75,7 +75,7 @@ enum Live {
                     let years = c["years"] as? [Int], genres = c["genres"] as? [String], p: ExternalPage
                     if years != nil || genres != nil {
                         p = try await e.page(in: root, years: years ?? [], genres: genres ?? [], movies: c["movies"] as? Bool ?? true, shows: c["shows"] as? Bool ?? true, at: at, limit: limit)
-                    } else { p = try await e.page(in: root, sort: ExternalSort(rawValue: s("sort")) ?? .added, at: at, limit: limit) }
+                    } else { p = try await e.page(in: root, sort: ExternalSort(rawValue: s("sort")) ?? .added, reversed: c["reversed"] as? Bool ?? false, at: at, limit: limit) }
                     out["value"] = try p.titles.map(flat)
                     out["next"] = p.next ?? NSNull()
                 case "search":
@@ -155,6 +155,15 @@ enum Live {
                     }
                     let head = try await take(map)
                     for (k, i) in order.enumerated() where parts.indices.contains(i) { try (head + (await take(parts[i]))).write(to: URL(fileURLWithPath: s("dir") + "/mend\(k).mp4")) }
+                case "lists":
+                    // 库以外的那几排：播放列表和里面的、推荐的、主页上排过的、随机一部
+                    let e = try need(clients[who]), l = try await e.page(in: .playlists, sort: .added, at: 0, limit: 50).sets.map(\.root), one = l.first { $0.name == s("name") }
+                    out["lists"] = l.map(\.name)
+                    out["films"] = try await one.asyncMap { try await e.page(in: $0, sort: .added, at: 0).titles.map(\.title) } ?? []
+                    out["picks"] = (try await e.picks(in: nil)).map(\.name)
+                    out["random"] = try await e.surprise(in: ExternalRoot(id: "", name: "", type: "movies"), filter: ExternalFilter())?.isMovie ?? false
+                    if e.kind == .emby { let all = try await e.sections(); out["home"] = all.map(\.type); out["mine"] = try json(EmbySection.arranged(all, try await e.libraries()) ?? []) }
+                    if let id = c["section"] as? String { out["section"] = try await e.page(in: ExternalRoot(id: id, name: "", type: "section"), sort: .added, at: 0).titles.map(\.title) }
                 default: break
                 }
             } catch let e as ExternalError { out["error"] = e.code } catch { out["error"] = "other: \(error)" }
@@ -176,4 +185,8 @@ enum Live {
         o["movie"] = t.isMovie
         return o
     }
+}
+
+private extension Optional {
+    func asyncMap<T>(_ f: (Wrapped) async throws -> T) async rethrows -> T? { if let v = self { return try await f(v) } else { return nil } }
 }
