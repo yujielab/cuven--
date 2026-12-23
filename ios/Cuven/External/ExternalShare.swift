@@ -275,9 +275,10 @@ final class ExternalShare {
                     return a.share
                 }
                 if a.error == "login_needed", !need { need = true; continue }
-                // 云端说没记着同意（刚清空过）：再告诉它一次。带去的那个登录它已经登出了
+                // 云端说没记着同意（刚清空过）：再告诉它一次。带去的那个登录不要了，它不一定登出了
                 if a.error == "consent_required", !retold {
                     retold = true
+                    await login?.signOut()
                     (login?.transport as? ExternalHTTP)?.shutdown()
                     login = nil
                     guard await ExternalCloud.shared.confirmed(again: true) else { break lines }
