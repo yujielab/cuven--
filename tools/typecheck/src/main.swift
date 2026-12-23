@@ -19,6 +19,7 @@ import Observation
 @main struct Main {
     @MainActor static func main() async {
         let env = ProcessInfo.processInfo.environment
+        if env["LOGIN"] != nil { await LoginCheck.run(env) }       // tests/login.mjs
         for d in UserDefaults.standard.dictionaryRepresentation().keys where d.hasPrefix("cuven") { UserDefaults.standard.removeObject(forKey: d) }
         let model = AppModel(), store = ExternalStore.shared
         store.attach(model, user: "t\(Int.random(in: 0..<1 << 40))")

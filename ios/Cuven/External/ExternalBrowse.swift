@@ -16,10 +16,7 @@ extension ExternalStore {
 
     /// 能去问的媒体服务器：口令不对、证书没人认的等人来改，不一遍遍试
     var reachable: [ExternalServer] {
-        servers.filter { s in
-            if case .failed(let e)? = status[s.id], e.needsSignIn { return false }
-            return s.kind.isMediaServer
-        }
+        servers.filter { $0.kind.isMediaServer && !needsHand($0.id) }
     }
 
     // MARK: 清单

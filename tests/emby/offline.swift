@@ -77,6 +77,7 @@ enum Offline {
         addresses()
         await identify()
         await signIn()
+        await account()
         lenient()
         for kind in [ExternalKind.jellyfin, .emby] { await recorded(kind, dir) }
         await roots()
@@ -221,6 +222,50 @@ enum Offline {
         same(await ask(home, .emby) { a in Fake.Reply(html, landed: home + "/" + UUID().uuidString + "/web/") }, "not a server", "没完没了地跳")
     }
 
+    // MARK: 登录、权限（会话 6）
+
+    private static func account() async {
+        // 被挡在外面的：不说「没有找到服务器」
+        func find(_ r: Fake.Reply) async -> String { await trap { try await EmbyClient.identify("http://nas.local", kind: .emby, transport: Fake { _ in r }, device: device) } }
+        func challenge(_ code: Int) -> Fake.Reply { var r = Fake.Reply("<html>", code); r.headers["cf-mitigated"] = "challenge"; return r }
+        same([await find(Fake.Reply("<html>", 403)), await find(Fake.Reply("", 401)), await find(challenge(403)), await find(challenge(503))], [ExternalError.blocked, .blocked, .challenged, .challenged].map(\.code), "认服务器：防火墙、人机验证")
+
+        // 登录被拒：密码不对，还是账户、网络的事
+        func enter(_ r: Fake.Reply) async -> String { await trap { try await client(.emby, Fake { _ in r }).signIn(username: "a", password: "b") } }
+        same(await enter(Fake.Reply("Invalid username or password entered.", 401)), "sign-in", "密码不对")
+        for (n, s) in ["The user account is currently disabled. Please consult with your administrator.", "User is not allowed access from this device.", "Forbidden."].enumerated() {
+            same(await enter(Fake.Reply(s, 401)), ExternalError.denied.code, "4.7 停用、不许这台设备、不许外网 \(n)")
+        }
+        same([await enter(Fake.Reply("账户被暂时锁定", 403)), await enter(Fake.Reply("<html>nginx", 403)), await enter(challenge(403)), await enter(Fake.Reply("", 429))],
+             [ExternalError.denied, .blocked, .challenged, .server(429)].map(\.code), "403 是谁说的")
+        same(await trap { try await client(.emby, Fake { _ in challenge(403) }).libraries() }, ExternalError.challenged.code, "登录以后又要人机验证")
+
+        // 用户自己的那一份：顺手记权限；服务器忙的时候照上次的
+        func ask(_ hid: Bool?, _ busy: Int, _ code: Int = 502) async -> String {
+            let left = Box(busy), told = Box<[Bool?]>([]), f = Fake { a in
+                guard a.line.hasSuffix("/Users/USER") else { return page([]) }
+                if left.value > 0 { left.value -= 1; return Fake.Reply("", code) }
+                return Fake.Reply(["Id": "USER", "Configuration": ["MyMediaExcludes": ["x"]], "Policy": ["EnableMediaPlayback": false, "EnableContentDownloading": true]])
+            }
+            var c = client(.emby, f)
+            c.hid = hid
+            c.heard = { u in told.value.append(u.policy?.plays) }
+            var got = false
+            let e = await trap { got = try await c.hides() }
+            return "\(e) \(got) \(told.value.map { $0.map(String.init) ?? "nil" }) \(f.asks.count)"
+        }
+        same(await ask(nil, 0), "- true [\"false\"] 1", "藏没藏库、许不许放")
+        same(await ask(nil, 1), "- true [\"false\"] 2", "偶尔一个 502：再问一次")
+        same(await ask(false, 9), "- false [] 2", "一直忙：照上次的")
+        same(await ask(nil, 9), "http 502 false [] 2", "没有上次的：说服务器忙")
+        same(await ask(false, 9, 401), "sign-in false [] 1", "令牌作废：不能当没藏")
+
+        // 线路表：几种写法都认，没有的不算错
+        func lines(_ r: Fake.Reply) async -> String { await client(.emby, Fake { $0.line == "GET /emby/System/Ext/ServerDomains" ? r : nil }).domains().map { "\($0.name)=\($0.url)" }.joined(separator: " ") }
+        same([await lines(Fake.Reply(["data": [["name": "甲", "url": "https://a.example.com"], ["name": "没有地址"], ["url": "b.example.com:8096"]], "ok": true])), await lines(Fake.Reply(["https://c.example.com"])), await lines(Fake.Reply("<html>")), await lines(Fake.Reply("", 404))],
+             ["甲=https://a.example.com =b.example.com:8096", "=https://c.example.com", "", ""], "服务器自己列的线路")
+    }
+
     // MARK: 登录
 
     private static func signIn() async {
@@ -239,7 +284,7 @@ enum Offline {
         same(EmbyClient.quoted("a\"b\\c,d%e+f\r\ng"), "a%22b%5Cc%2Cd%25e%2Bf%0D%0Ag", "引号里的值")
         same(EmbyClient.escape("a b&c=d/影"), "a%20b%26c%3Dd%2F%E5%BD%B1", "查询串里的值")
         same(await trap { try await client(.emby, Fake { _ in Fake.Reply("Invalid username", 401) }).signIn(username: "a", password: "b") }, "sign-in", "密码不对")
-        same(await trap { try await client(.emby, Fake { _ in Fake.Reply("Locked", 403) }).signIn(username: "a", password: "b") }, "forbidden", "停用了的用户")
+        same(await trap { try await client(.emby, Fake { _ in Fake.Reply("Locked", 403) }).signIn(username: "a", password: "b") }, ExternalError.denied.code, "停用了的用户")
         same(await trap { try await client(.emby, Fake { _ in Fake.Reply(["AccessToken": "t"]) }).signIn(username: "a", password: "b") }, "bad response", "回应里没有用户")
         same(await trap { try await client(.emby, Fake { _ in Fake.Reply("<html>") }).signIn(username: "a", password: "b") }, "bad response", "回的是网页")
         let f = Fake { _ in nil }

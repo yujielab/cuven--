@@ -140,6 +140,8 @@ ${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: Wa
     same(await both(), ["u1", "u1"], "接着用新的"); same(await Server.shared.logins, 1, "不再登录")
     await Server.shared.change("new")
     same(await both(), ["signIn", "signIn"], "服务器上改了密码：说登录信息不对"); same(await Server.shared.logins, 2, "错的密码只试一回")
+    same(ExternalVault.kept.stale, true, "记在钥匙串里：重开 App 也不再试"); ok(s.status["a"] == .failed(.signIn), "名单里写着要重新登录")
+    same(await both(), ["signIn", "signIn"], "再来"); same(await Server.shared.logins, 2, "一次都不再试：反复错会把账户锁住")
     ExternalVault.kept = ExternalSecret(password: "new", token: "t1")
     let gone = Task { await both() }
     try? await Task.sleep(nanoseconds: 60_000_000)
@@ -147,11 +149,19 @@ ${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: Wa
     same(await gone.value, ["cancelled", "cancelled"], "登录到一半把它删了：作罢"); same(ExternalVault.kept.token, "t1", "不再往钥匙串里写")
   `, `
 @MainActor final class ExternalStore {
-    var servers: [ExternalServer] = [], user: String? = "me", logins: [String: Task<EmbyClient, Error>] = [:], saves = 0
+    enum Status: Equatable { case failed(ExternalError) }
+    struct Link { func takeStray() -> String? { nil } }
+    var servers: [ExternalServer] = [], user: String? = "me", status: [String: Status] = [:], barred: [String: (until: Date, why: ExternalError)] = [:], logins: [String: Task<EmbyClient, Error>] = [:], saves = 0
     func save() { saves += 1 }
     func secret(_ id: String) -> ExternalSecret { ExternalVault.kept }
     func client(_ s: ExternalServer) -> EmbyClient { EmbyClient(userId: s.userId, token: ExternalVault.kept.token) }
-${['func media<T: Sendable>(', 'private func login('].map(m => plain(cut(xs, m))).join('\n')}
+    func server(_ id: String) -> ExternalServer? { servers.first { $0.id == id } }
+    func http(_ s: ExternalServer) -> Link { Link() }
+    // 换线路、搬家在 tests/login.mjs 里对着假的服务器走
+    static func isLineDown(_ e: ExternalError) -> Bool { false }
+    func reroute(_ s: ExternalServer) async -> ExternalServer? { nil }
+    func relocate(_ s: ExternalServer, _ to: String) async throws -> ExternalServer? { nil }
+${['func media<T: Sendable>(', 'private func attempt<T: Sendable>(', 'private func rejected(', 'private func login('].map(m => plain(cut(xs, m))).join('\n')}
 }
 @MainActor enum ExternalVault { static var kept = ExternalSecret(password: "p", token: "t0"); static func save(_ s: ExternalSecret, _ user: String, _ id: String) { kept = s } }
 /// 和 Jellyfin 一样：再登录一次，前一个令牌当场作废

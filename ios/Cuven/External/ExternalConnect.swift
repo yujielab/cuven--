@@ -102,7 +102,10 @@ enum ExternalConnect {
                 try await limited(30) { try await WebDAVClient(base: f.base, transport: http).check() }
             }
         } catch {
+            // 登录的那一下被指到了别的主机：密码不跟着去，把新地址给人看过再说
+            let to = f.kind.isMediaServer ? http.takeStray() : nil
             http.shutdown()
+            if let to { throw ExternalError.moved(to) }
             throw plain(error)
         }
         return Draft(server: s, secret: secret, http: http, device: device)
@@ -167,7 +170,7 @@ enum ExternalConnect {
     private static func rank(_ e: ExternalError) -> Int {
         switch e {
         case .untrusted: return 0
-        case .signIn, .denied: return 1
+        case .signIn, .denied, .moved: return 1
         case .forbidden, .blocked, .challenged: return 2
         case .localNetworkDenied: return 3
         case .server: return 4

@@ -1084,6 +1084,11 @@ final class Precache {
         resting[id] = nil
     }
 
+    /// 外接服务器换了地址（ExternalStore.adopt）：从它那儿取的，再下之前重新问
+    func moved(server: String) {
+        for (id, it) in items where ExternalPath.server(of: it.path) == server { bases[id]?.dead = true }
+    }
+
     /// 又下到了一个文件：服务器是好的，不用再歇
     private func progressed(_ id: String, _ rel: String) {
         failures[id]?[rel] = nil

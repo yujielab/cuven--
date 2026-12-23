@@ -45,7 +45,9 @@ private struct ServerFrame<Content: View>: View {
 /// 没取到：说为什么、怎么办（口令、证书的事去「我的」里改），再给一颗「重试」
 private struct ServerProblem: View {
     let error: ExternalError
+    let server: String
     let retry: () -> Void
+    @State private var signingIn: ExternalServer?
 
     var body: some View {
         ContentUnavailableView {
@@ -53,11 +55,18 @@ private struct ServerProblem: View {
         } description: {
             Text(error.message)
         } actions: {
-            Button(L("重试"), action: retry)
-                .buttonStyle(.bordered)
+            // 口令、地址的事重试也没用：直接去改
+            if error.needsSignIn, let s = ExternalStore.shared.server(server) {
+                Button(L("登录信息")) { signingIn = s }
+                    .buttonStyle(.bordered)
+            } else {
+                Button(L("重试"), action: retry)
+                    .buttonStyle(.bordered)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 40)
+        .sheet(item: $signingIn, onDismiss: { if !ExternalStore.shared.needsHand(server) { retry() } }) { ExternalServerSheet(mode: .signIn($0)) }
     }
 }
 
@@ -91,7 +100,7 @@ struct ServerView: View {
                         }
                     }
                 } else if let failed {
-                    ServerProblem(error: failed) { self.failed = nil; attempt += 1 }
+                    ServerProblem(error: failed, server: id) { self.failed = nil; attempt += 1 }
                 } else {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 240)
                 }
@@ -190,7 +199,7 @@ struct ServerLibraryView: View {
     var body: some View {
         ServerFrame(title: title ?? root.name) { m in
             if feed.entries.isEmpty, let e = feed.failed {
-                ServerProblem(error: e) { Task { await feed.retry() } }
+                ServerProblem(error: e, server: server) { Task { await feed.retry() } }
             } else if feed.entries.isEmpty, feed.done {
                 ServerEmpty()
             } else {

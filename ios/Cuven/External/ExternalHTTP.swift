@@ -30,6 +30,14 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private var stranger: String?
     /// 停掉了（shutdown）：再开请求系统会直接崩
     private var closed = false
+    /// 换了线路，这一条不再开新的了（retire）；最近一次用它是什么时候
+    private var retired = false
+    private var last = Date()
+    /// 我们的请求其实落在哪儿：同一台主机升成了 https；跳到别的主机、那边不认（令牌、密码都没跟过去）
+    private var secured: String?
+    private var stray: String?
+    /// 地址里的那一段路径（/emby、/dav）
+    private let folder: String
 
     /// 这些头只能给用户自己的服务器
     private static let secrets = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "Cookie"]
@@ -59,6 +67,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         host = (u?.host ?? "").lowercased()
         https = u?.scheme?.lowercased() == "https"
         port = u?.port ?? (https ? 443 : 80)
+        folder = u.map(Self.path) ?? ""
         self.login = login
         self.trusted = trusted
         super.init()
@@ -76,6 +85,40 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
             self.closed = true
             self.session.invalidateAndCancel()
         }
+    }
+
+    /// 换了线路：正在放的还从这儿取，半小时没人用了再停
+    func retire() {
+        q.asyncAfter(deadline: .now() + 1800) {
+            guard !self.closed else { return }
+            guard self.jobs.isEmpty, Date().timeIntervalSince(self.last) >= 1700 else { return self.retire() }
+            self.retired = true
+            self.closed = true
+            self.session.invalidateAndCancel()
+        }
+    }
+
+    // MARK: 跳到哪儿去了
+
+    /// 存的是 http，服务器一律跳到 https，而且那边是通的：往后该用的地址
+    var upgraded: String? { q.sync { secured } }
+
+    /// 服务器把我们指到了别的主机，那边不认：那台的地址。看过一次就清掉
+    func takeStray() -> String? { q.sync { defer { stray = nil }; return stray } }
+
+    private static func path(_ u: URL) -> String { URLComponents(url: u, resolvingAgainstBaseURL: true)?.percentEncodedPath ?? u.path }
+
+    /// 跳过去以后路径没变的才算（基本地址换了，别的照旧）；跳去登录页、网盘直链的不算
+    private func landed(_ from: URL?, _ to: URL?, _ status: Int) {
+        guard let from, let to, mine(from), var c = URLComponents(url: to, resolvingAgainstBaseURL: true), let there = c.host?.lowercased(), !there.isEmpty else { return }
+        let up = there == host && !https && to.scheme?.lowercased() == "https" && (200..<300).contains(status)
+        guard up || there != host && (status == 401 || (300..<400).contains(status)) else { return }
+        let whole = Self.path(from), tail = whole.dropFirst(folder.count)
+        guard whole.hasPrefix(folder), !tail.isEmpty, c.percentEncodedPath.hasSuffix(tail) else { return }
+        c.percentEncodedPath = String(c.percentEncodedPath.dropLast(tail.count))
+        (c.user, c.password, c.query, c.fragment) = (nil, nil, nil, nil)
+        if c.port == (c.scheme?.lowercased() == "https" ? 443 : 80) { c.port = nil }
+        if up { secured = c.string } else { stray = c.string }
     }
 
     // MARK: 小请求
@@ -114,7 +157,8 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<ExternalBody, Error>) in
                 q.async {
-                    guard !self.closed else { return c.resume(throwing: ExternalError.cancelled) }
+                    guard !self.closed else { return c.resume(throwing: self.retired ? ExternalError.unreachable : ExternalError.cancelled) }
+                    self.last = Date()
                     var r = request
                     // 没另外写的（60 是系统的默认值）等 25 秒：网盘开一个文件可能要好几秒
                     if r.timeoutInterval == 60 { r.timeoutInterval = 25 }
@@ -210,7 +254,10 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         // 系统跟着跳的时候会把 PROPFIND / POST 换成 GET、把请求头丢掉几个：按原来的补回来（303 就是要换成 GET 的）
         if response.statusCode != 303, let m = old?.httpMethod, m != "GET", m != "HEAD" {
             // 登录的密码在 POST 的正文里：不跟着送到别的主机去，拿这个回应交差
-            guard m != "POST" || mine(r.url) else { return completionHandler(nil) }
+            guard m != "POST" || mine(r.url) else {
+                landed(old?.url, r.url, response.statusCode)
+                return completionHandler(nil)
+            }
             r.httpMethod = m
             r.httpBody = old?.httpBody
         }
@@ -228,6 +275,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let job = jobs[dataTask.taskIdentifier], let http = response as? HTTPURLResponse else { return completionHandler(.cancel) }
+        landed(dataTask.originalRequest?.url, http.url, http.statusCode)
         let body = ExternalBody(response: http, url: dataTask.currentRequest?.url ?? http.url, task: dataTask, bare: job.bare)
         job.body = body
         let w = job.waiting
@@ -267,6 +315,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
             // 密码错一次就算了两次，有的服务器错几次就锁。回应的头这里就有，拿它交差，这个请求到此为止
             guard !space.isProxy(), let job = jobs[task.taskIdentifier], let t = job.task, let w = job.waiting,
                   let http = challenge.failureResponse as? HTTPURLResponse else { break }
+            landed(task.originalRequest?.url, http.url, http.statusCode)
             let body = ExternalBody(response: http, url: task.currentRequest?.url ?? http.url, task: t, bare: job.bare)
             body.end(nil)
             job.body = body

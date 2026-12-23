@@ -17,6 +17,10 @@ struct EmbyClient: Sendable {
     var token: String?
     /// 这个账户能做什么（ExternalStore 建的时候带上）：不许转码的不去问转码
     var policy: ExternalPolicy?
+    /// 上次问到的：藏起来过几个库没有（这次没问成时用）
+    var hid: Bool?
+    /// 问到了用户自己的那一份（权限、藏没藏库）：交给 ExternalStore 记着
+    var heard: (@Sendable (EmbyUser) -> Void)?
     /// 一页页取清单时服务器忙、断了一下：隔这么多秒再试，往后翻倍
     var patience: Double = 1
 
@@ -61,7 +65,9 @@ struct EmbyClient: Sendable {
                    again.1.statusCode == 200, (try? JSONDecoder().decode(EmbyInfo.self, from: again.0))?.id == info.id { id.base = other }
                 return id
             }
-            if let e = problem(res.statusCode), case .server = e { worst = e }
+            // 防火墙、只许指定的 App、人机验证：不是地址写错了
+            if Self.isChallenge(res) { worst = .challenged } else if res.statusCode == 401 || res.statusCode == 403 { worst = .blocked }
+            else if let e = problem(res.statusCode), case .server = e { worst = e }
             // 设了「基本 URL」的 Jellyfin：不认识的地址一律跳到 /jellyfin/web/，从那儿看得出真正的前缀
             if let web = moved(b, landed, "/web") { queue.insert(web, at: i) }
         }
@@ -100,7 +106,10 @@ struct EmbyClient: Sendable {
     func signIn(username: String, password: String) async throws -> (userId: String, token: String, policy: ExternalPolicy?) {
         var c = self
         c.token = nil
-        let r: EmbySignIn = try Self.decode(try await c.call("POST", "/Users/AuthenticateByName", body: ["Username": username, "Pw": password]))
+        guard let u = URL(string: base + "/Users/AuthenticateByName") else { throw ExternalError.badAddress }
+        let (d, res) = try await c.send(c.request(u, "POST", timeout: 30, body: try JSONSerialization.data(withJSONObject: ["Username": username, "Pw": password])), limit: Self.small)
+        if let e = Self.refusal(res, d) { throw e }
+        let r: EmbySignIn = try Self.decode(d)
         guard let user = r.user, let token = r.token, !user.isEmpty, !token.isEmpty else { throw ExternalError.badResponse }
         return (user, token, r.policy)
     }
@@ -192,7 +201,7 @@ struct EmbyClient: Sendable {
             var asked: Double?
             do {
                 let (d, res) = try await send(r, limit: limit)
-                guard let e = Self.problem(res.statusCode) else { return (d, res) }
+                guard let e = Self.isChallenge(res) ? .challenged : Self.problem(res.statusCode) else { return (d, res) }
                 asked = res.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
                 throw e
             } catch let e as ExternalError {

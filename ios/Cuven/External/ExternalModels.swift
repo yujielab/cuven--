@@ -88,6 +88,10 @@ struct ExternalServer: Codable, Hashable, Identifiable, Sendable {
     var policy: ExternalPolicy?
     /// Emby / Jellyfin：有几条线路的全在这儿（base 是正在用的那条，也在里面）；只有一条的是 nil
     var lines: [ExternalLine]?
+    /// Emby / Jellyfin：用户在服务器上藏起来过几个库。这一次没问成的照上次的
+    var hides: Bool?
+    /// 挑过库的：上次问权限是什么时候（一天问一次；没挑过的每次刷新顺手就有）
+    var asked: Double?
 
     init(id: String, kind: ExternalKind, name: String, base: String, username: String, userId: String? = nil, serverId: String? = nil,
          version: String? = nil, roots: [ExternalRoot] = [], trusted: String? = nil, added: Date = Date()) {
@@ -425,6 +429,8 @@ enum ExternalError: Error, Equatable, Sendable {
     case limited
     /// 服务器说没有一份能放的
     case noStream
+    /// 服务器搬到了别的地址（带着新的）。原来那条没加密：半路上谁都能改这个跳转，要人看过才跟
+    case moved(String)
     case cancelled
 
     /// 写进诊断记录的：只有是哪一种，没有地址、没有服务器的原话
@@ -435,6 +441,7 @@ enum ExternalError: Error, Equatable, Sendable {
         case .localNetworkDenied: return "local network denied"
         case .untrusted: return "certificate"
         case .signIn: return "sign-in"
+        case .moved: return "moved"
         case .forbidden: return "forbidden"
         case .notServer: return "not a server"
         case .notFound: return "not found"
