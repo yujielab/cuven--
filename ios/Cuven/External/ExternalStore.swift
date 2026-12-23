@@ -562,6 +562,8 @@ final class ExternalStore {
                     self.adopt(s.id, ExternalLine(base: up, trusted: now.trusted), replacing: true)
                     c = Self.rebased(c, now.base, up)
                 }
+                // 读到一半换了线路（回到前台时两件事一起做）：图片写的还是原来那条的地址
+                if let now = self.server(s.id), now.base != s.base { c = Self.rebased(c, s.base, now.base) }
                 Perf.log("external \(s.kind.rawValue) read in \(Perf.ms(since: t0)) ms\(c.truncated && !s.kind.isMediaServer ? ", truncated" : "")")
                 self.status[s.id] = .idle
                 self.synced[s.id] = Date().timeIntervalSince1970

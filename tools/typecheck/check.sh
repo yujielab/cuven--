@@ -4,7 +4,7 @@
 # 苹果的框架用 src/ 里的替身顶着。界面（SwiftUI 那些）、播放器这里编不了，只查写法，编不编得过看 CI。
 #   SWIFTC=<swiftc>  不写就找 PATH 里的，再没有就把 Swift 下到 $TOOLS（默认 /tmp/cuven-tools；压缩包 1.1 GB，解开 3.5 GB）
 #   OUT=<目录>       中间结果放哪儿（默认 /tmp/cuven-typecheck），第二次起快一些
-#   MAIN=state       换成 src/state.swift 那一套（观看状态和服务器互通），编的时候另给一个 OUT
+#   MAIN=state       换成 src/state.swift 那一套（观看状态和服务器互通），编的时候另给一个 OUT；MAIN=live 是 src/live.swift（tests/live.mjs）
 # 编出来的 $OUT/app 能连着真的 Emby / Jellyfin 把「登录 → 取最新的 → 搜 → 点开剧」走一遍：用法见 src/main.swift
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd); OUT=${OUT:-/tmp/cuven-typecheck}; TOOLS=${TOOLS:-/tmp/cuven-tools}
@@ -21,7 +21,7 @@ fi
 echo "SWIFTC=$SW"
 mkdir -p "$OUT"/{mods,lib,src}
 one() { "$SW" -swift-version 5 -parse-as-library -emit-library -static -emit-module -module-name "$1" -emit-module-path "$OUT/mods/$1.swiftmodule" -o "$OUT/lib/lib$1.a" "$HERE/src/$1.swift" -I "$OUT/mods" -module-cache-path "$OUT/mc" 2>&1 | grep -E "error" | head; }
-if [ ! -f "$OUT/lib/libSwiftUI.a" ] || [ -n "$(find "$HERE/src" -newer "$OUT/lib/libSwiftUI.a" -name '*.swift' ! -name app.swift ! -name main.swift ! -name login.swift ! -name browse.swift ! -name plex.swift ! -name pool.swift ! -name state.swift)" ]; then
+if [ ! -f "$OUT/lib/libSwiftUI.a" ] || [ -n "$(find "$HERE/src" -newer "$OUT/lib/libSwiftUI.a" -name '*.swift' ! -name app.swift ! -name main.swift ! -name login.swift ! -name browse.swift ! -name plex.swift ! -name pool.swift ! -name state.swift ! -name live.swift)" ]; then
   for m in Security os Network UIKit; do one $m; done
   for m in CryptoKit AVFoundation BackgroundTasks UserNotifications VideoToolbox SwiftUI; do one $m; done
 fi

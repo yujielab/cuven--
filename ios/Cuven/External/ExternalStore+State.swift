@@ -250,8 +250,8 @@ extension ExternalStore {
                 let i = known[e.path] ?? ExternalPath.split(e.path).map { String($0.rest.prefix { $0 != "~" }) } ?? ""
                 if ended.contains(i) { doubt[i] = e.path }
             }
-            // 单独说的就是它：不管上一轮列没列着
-            let a = ExternalMerge.answers(over, doubt: doubt, have: model.playback.entries, shown: doubt, whole: false)
+            // 没进过它的列表的，进度是从别处来的：电视上只点了收藏也会说一声，不能当成「在那边清掉了」
+            let a = ExternalMerge.answers(over, doubt: doubt, have: model.playback.entries, shown: book.shown, whole: false)
             model.playback.absorb(a.put, dropping: a.drop)
             books[k].shown.merge(paths.filter { book.gone[$0.key] == nil }) { _, new in new }
             for t in Set(l.compactMap(\.show)) { forgetEpisodes(of: t, on: s.id) }

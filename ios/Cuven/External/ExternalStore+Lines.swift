@@ -42,13 +42,14 @@ extension ExternalStore {
         let others = ExternalCloud.shared.leading(ordered(now.routes.filter { $0.base != s.base }, on: s.id), on: s.id)
         guard !others.isEmpty, Date().timeIntervalSince(rerouted[s.id] ?? .distantPast) > 60 else { return nil }
         rerouted[s.id] = Date()
-        failed(s.base, on: s.id)
         let uid = user, job = Task { () -> ExternalServer? in
             for l in others {
                 guard let to = await self.check(l, s) else { continue }
                 // 这会儿里删掉了、改过了、换了人
                 guard !Task.isCancelled, uid == self.user, let i = self.servers.firstIndex(where: { $0.id == s.id }), self.servers[i].base == s.base,
                       self.servers[i].routes.contains(l) else { return nil }
+                // 别的通、它不通，才是它的事：断着网时哪条都不通，人挑的留着
+                self.failed(s.base, on: s.id)
                 self.adopt(s.id, l, landing: to)
                 Perf.log("external \(s.kind.rawValue) switched address")
                 return self.server(s.id)
