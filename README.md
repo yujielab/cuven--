@@ -148,13 +148,17 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   | MKV | 在本机换封装成 fMP4 的 HLS（`Remux/`，和 Worker 的重封装同一套算法移植过来）：杜比视界、HDR10+、章节、字幕（SRT / ASS / PGS / 旁边的字幕文件）照旧 |
   | MP4 / MOV | 原样转，只改文件头里播放器会拒播的几个标记；旁边的字幕文件做成文字轨接在后面（`RemuxMP4*.swift`） |
   | DTS / TrueHD / Opus / Vorbis / MP2 / MP3 / PCM 音轨 | 在本机转成 AC-3 5.1（`RemuxAudio.swift` + `Vendor/CuvenTx`，和 `audio-tx/` 同一份 C 代码） |
-  | 本机放不了的（AVI、TS、VC-1、没有 AV1 解码器的机型……） | Emby / Jellyfin 请那台服务器转码，经本机代理转给播放器（`ExternalRelay.swift`）；WebDAV 说一声放不了 |
+  | TS / M2TS / FLV 里的 H.264、HEVC | 在本机换封装，画面原样拷，和 MKV 一样是 fMP4 的 HLS（`Engine/` + `Vendor/CuvenVx`）。没有索引，时间按位置推（`EngineClock.swift`） |
+  | AVI / WMV / RMVB / VOB / 3GP，和 VC-1、MPEG-2、10 位 H.264 的画面 | 在本机解码（隔行的顺手去掉），再用手机的硬件编码器编一遍；转码库不认的声音（WMA、Cook……）先解成 PCM |
+  | 本机放不了的（没有 AV1 解码器的机型、解不动的……） | Emby / Jellyfin 请那台服务器转码，经本机代理转给播放器（`ExternalRelay.swift`）；WebDAV 说一声放不了 |
 - **隔空播放**（`Core/AirPlayServer.swift`）：片子是电视自己来取的，它连不到 127.0.0.1。声音去了隔空播放的设备时，才在手机的局域网地址上另开一个监听，只给 `/e/<令牌>/…` 这一条路，
   从当前位置换过去；断开、关了播放器就收掉。HomePod 只有声音，画面留在手机上。
 - **看过的**：进度、看完了报给用户自己的 Emby / Jellyfin；「继续观看」和片单里的外接影片只存在本机，不上云。用掉的流量只记在这台设备上，不报；也不进服务运行情况的统计。不能下载、不能一起看。
 - **转码库**（`ios/Vendor/CuvenTx/build.sh`）：把 FFmpeg 6.1.1 精简到只剩这几种解码器和 AC-3 编码器，编成 xcframework。CI 里编一次、按脚本和 `audio-tx/tx.c` 的内容缓存；
   没编出来时 App 照样能编（`CUVENTX=YES` 才链接进去，见 `link.yml`），只是这几种音轨改请服务器转码。
-- 测试：`tests/external.mjs`、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`。
+- **解码库**（`ios/Vendor/CuvenVx/build.sh`）：另一份精简的 FFmpeg（7.1.6，拆容器、解画面、去隔行），做法一样（`CUVENVX=YES`）。它读的是用户服务器上随便什么文件，要跟着 FFmpeg 的安全更新走，
+  所以和上面那份分开；两份都只露自己的几个函数，名字不会撞。没编出来时，TS、AVI 这些和以前一样请服务器转码，WebDAV 的不收进片库。
+- 测试：`tests/external.mjs`（带上 `CUVENTX_LIB`、`CUVENVX_LIB` 就连两个库一起查）、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`。
 
 ### 界面语言（中文 / 英文，`Shared/L10n.swift`）
 
@@ -1161,7 +1165,8 @@ service = "cuven-audio-tx"
 - 流畅插帧不处理杜比视界；HDR10 / HLG 插帧是实验项。插帧在半折、画中画、倍速、投屏、后台、过热、低电量模式下自动停。
 - 预先缓存每部最多文件大小的一半、最多 3 部，而且要留出 max(5 GB, 总容量 10%) 的空间；「下载」要放得下整部。
 - iPad 没开多窗口：全 App 只有一个播放器。
-- 我的服务器：外接影片不能下载、不能一起看。隔空播放时电视直接从手机上取片子，要连着同一个网络；路由器不让设备互相连的（访客网络）只有声音，用屏幕镜像可以。WebDAV 没有服务器帮着转码，AVI、TS、VC-1 这些放不了。
+- 我的服务器：外接影片不能下载、不能一起看。隔空播放时电视直接从手机上取片子，要连着同一个网络；路由器不让设备互相连的（访客网络）只有声音，用屏幕镜像可以。光盘镜像（ISO）、整张蓝光 / DVD 的文件夹放不了（Emby、Jellyfin 能转码的除外）。
+  要解码再编码的那几种（AVI、WMV、VC-1……）更费电；系统不让 App 在后台用硬件编码器，切到后台、画中画时放完缓冲的那一截会停，回来接着放。
   坚果云、群晖、Nextcloud、IIS 的 WebDAV 没有拿真的服务器试过，只照着它们的回应写了样例。
 - 截图工作流只在手动运行时跑；App 的改动靠真机反馈确认，仓库里没有 iOS 单元测试。
 
