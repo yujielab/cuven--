@@ -21,7 +21,7 @@ fi
 echo "SWIFTC=$SW"
 mkdir -p "$OUT"/{mods,lib,src}
 one() { "$SW" -swift-version 5 -parse-as-library -emit-library -static -emit-module -module-name "$1" -emit-module-path "$OUT/mods/$1.swiftmodule" -o "$OUT/lib/lib$1.a" "$HERE/src/$1.swift" -I "$OUT/mods" -module-cache-path "$OUT/mc" 2>&1 | grep -E "error" | head; }
-if [ ! -f "$OUT/lib/libSwiftUI.a" ] || [ -n "$(find "$HERE/src" -newer "$OUT/lib/libSwiftUI.a" -name '*.swift' ! -name app.swift ! -name main.swift ! -name login.swift ! -name browse.swift ! -name plex.swift ! -name pool.swift ! -name state.swift)" ]; then
+if [ ! -f "$OUT/lib/libSwiftUI.a" ] || [ -n "$(find "$HERE/src" -newer "$OUT/lib/libSwiftUI.a" -name '*.swift' ! -name app.swift ! -name main.swift ! -name login.swift ! -name browse.swift ! -name plex.swift ! -name pool.swift ! -name state.swift ! -name folder.swift)" ]; then
   for m in Security os Network UIKit; do one $m; done
   for m in CryptoKit AVFoundation BackgroundTasks UserNotifications VideoToolbox SwiftUI; do one $m; done
 fi

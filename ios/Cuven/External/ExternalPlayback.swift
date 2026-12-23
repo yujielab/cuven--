@@ -96,6 +96,8 @@ final class ExternalPlayback {
     var onSound: ((String, Int) -> Void)?
     /// 服务器的主人把正在放的这一部停掉了
     var onEnded: ((String, ExternalError) -> Void)?
+    /// 影片的内容还在网上，正请系统下到这台设备（true）；下完了、不等了（false）
+    var onFetching: ((String, Bool) -> Void)?
 
     private init() {}
 

@@ -62,6 +62,8 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     var loan: ExternalLoan?
     /// 去的是 Plex：EmbyClient 的问法由它换成 Plex 的。建好就定下，不再改
     var plex: PlexBridge?
+    /// 不是服务器，是「文件」里的一个文件夹（ExternalFolder）。建好就定下，不再改
+    var disk: FolderDisk?
     private var digest: DigestAuth?
     /// http 上已经问过服务器要哪种验证了
     private var asked = false
@@ -127,6 +129,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
 
     /// 不用了：正在传的全停
     func shutdown() {
+        disk?.close()
         q.async {
             self.closed = true
             self.session.invalidateAndCancel()
@@ -197,6 +200,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
 
     /// 回应头到了就返回，身子接着收
     func open(_ request: URLRequest) async throws -> ExternalBody {
+        if let disk { return try await disk.open(request) }
         if let loan { return try await loan.open(request, status: { $0.response.statusCode }, drop: { $0.cancel() }) { try await self.start($0) } }
         if let plex { return try await plex.open(request, self) { try await self.start($0) } }
         let body = try await start(request)
@@ -468,6 +472,8 @@ final class ExternalBody: @unchecked Sendable {
     private let task: URLSessionDataTask?
     /// 下载在本机的：读到哪儿了。没有连接，要一块现读一块
     private var local: (copy: ExternalCopy, dir: URL, at: Int64, to: Int64)?
+    /// 「文件」里的文件夹（ExternalFolder）：也没有连接，要一块问一块；慢的在它自己的线程上等
+    private let supply: (@Sendable () async throws -> Data?)?
     private var chunks: [Data] = []
     private var first = 0
     private var held = 0
@@ -481,6 +487,12 @@ final class ExternalBody: @unchecked Sendable {
         self.url = url
         self.task = task
         self.bare = bare
+        supply = nil
+    }
+
+    init(_ response: HTTPURLResponse, _ url: URL, supply: @escaping @Sendable () async throws -> Data?) {
+        (self.response, self.url, self.supply) = (response, url, supply)
+        (task, bare) = (nil, false)
     }
 
     /// 下载在本机的那一份里的一截：和服务器给的 206 一样用
@@ -491,6 +503,7 @@ final class ExternalBody: @unchecked Sendable {
         ])!
         task = nil
         bare = false
+        supply = nil
         local = (copy, dir, range.lowerBound, range.upperBound)
     }
 
@@ -510,6 +523,10 @@ final class ExternalBody: @unchecked Sendable {
     func next() async throws -> Data? {
         if task == nil {
             if Task.isCancelled { cancel() }
+            if let supply {
+                if let e = lock.withLock({ error }) { throw e }
+                return try await supply()
+            }
             return try pull()
         }
         return try await withTaskCancellationHandler {

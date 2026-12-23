@@ -9,6 +9,7 @@ import FoundationNetworking
 
 // FileName.swift 里要的替身
 func L(_ s: String) -> String { s }
+func L(_ s: String, _ context: String) -> String { s }
 enum L10n { static let isEnglish = false; static func monthDay(_ d: Date) -> String { "" } }
 
 typealias Entry = WebDAVClient.Entry

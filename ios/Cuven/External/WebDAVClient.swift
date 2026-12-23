@@ -7,6 +7,7 @@ import FoundationNetworking        // 只有 Linux 上测的时候要
 /// 用户名密码、跳转、证书都归 transport；这里拼出来的地址不带口令。
 /// 各家的脾气：Alist / rclone / Caddy 是 Go 的同一套库；群晖、Apache 用 lp1: 前缀；nginx（dav-ext）的文件夹地址必须以 / 结尾；
 /// 坚果云限流（503），一个文件夹超过 750 项时分页（Link: …; rel="next"）。
+/// 「文件」里的文件夹（ExternalFolder）也用这一套：只有「一个文件夹里直接有什么」不去问服务器，问 FolderLister，往下都一样。
 /// 出错一律抛 ExternalError（取消也是：.cancelled）
 struct WebDAVClient: Sendable {
     /// 整理过的地址，结尾没有 /，可以带路径：https://host:5244/dav
@@ -19,6 +20,7 @@ struct WebDAVClient: Sendable {
     private let origin: String
     /// base 里的那段路径；没有就是 /
     private let home: Place
+    private let lister: FolderLister?
 
     struct Entry: Equatable, Sendable {
         /// 从主机根开始的路径，百分号编码好、可以直接拿去请求
@@ -41,6 +43,7 @@ struct WebDAVClient: Sendable {
     init(base: String, transport: ExternalTransport) {
         self.base = base
         self.transport = transport
+        lister = (transport as? FolderTransport)?.lister
         let b = base.trimmingCharacters(in: .whitespacesAndNewlines)
         let from = b.range(of: "://")?.upperBound ?? b.startIndex
         let slash = b[from...].firstIndex(of: "/") ?? b.endIndex
@@ -119,6 +122,7 @@ struct WebDAVClient: Sendable {
 
     /// 登录得上、真是 WebDAV：不抛错
     func check() async throws {
+        if let lister { _ = try await lister.list(home, top: true); return }
         do {
             guard try await !propfind(Self.slashed(home.href), depth: "0", knock: true).0.isEmpty else { throw ExternalError.notServer }
         } catch ExternalError.badResponse { throw ExternalError.notServer }        // 回了 200，但是个网页
@@ -148,6 +152,7 @@ struct WebDAVClient: Sendable {
     }
 
     private func children(of folder: Place, knock: Bool = false) async throws -> [Entry] {
+        if let lister { return try await lister.list(folder, top: folder.path == home.path) }
         let own = Self.slashed(folder.href)
         var out: [Entry] = []
         var seen: Set<String> = []
@@ -340,7 +345,7 @@ struct WebDAVClient: Sendable {
         var deep = false
     }
 
-    /// 从 roots（空的 = base）往下收。一次最多三个请求；一层一层来，结果和哪个请求先回来无关。
+    /// 从 roots（空的 = base）往下收。一次最多三个请求（本机的文件夹一个：硬盘来回找更慢）；一层一层来，结果和哪个请求先回来无关。
     /// 中间有文件夹没列成：上次在它下面的照旧留着，这份不给凭据（stamp），下次整份重来。
     /// 选中的文件夹自己列不成、或者中途连不上了：抛错，上次那份由调用方留着用
     func catalog(roots: [ExternalRoot], previous: ExternalCatalog?, progress: (@Sendable (Double) -> Void)?) async throws -> ExternalCatalog {
@@ -364,7 +369,7 @@ struct WebDAVClient: Sendable {
             var streak = 0
             try await withThrowingTaskGroup(of: (Int, Result<Found, ExternalError>).self) { group in
                 var next = 0
-                for _ in 0..<min(3, stops.count) { let i = next; next += 1; group.addTask { (i, await open(stops[i])) } }
+                for _ in 0..<min(lister == nil ? 3 : 1, stops.count) { let i = next; next += 1; group.addTask { (i, await open(stops[i])) } }
                 while let (i, r) = try await group.next() {
                     answers[i] = r
                     switch r {
@@ -400,13 +405,13 @@ struct WebDAVClient: Sendable {
             }
             let lost = problems.first { e in
                 switch e {
-                case .unreachable, .localNetworkDenied, .untrusted, .badAddress: return true
+                case .unreachable, .localNetworkDenied, .untrusted, .badAddress, .unplugged, .unpicked: return true
                 default: return false
                 }
             }
             if stops[0].depth == 0 {
                 if let e = lost ?? (problems.count == stops.count ? problems.first : problems.first { $0 == .signIn }) { throw e }
-            } else if streak >= 6, let e = lost { throw e }
+            } else if streak >= 6 || lister != nil, let e = lost { throw e }       // 硬盘拔了：说得准，不用再试几个
             // 几十万个文件的公开服务器：名单先撑爆内存
             if files.count > 150_000 { truncated = true; break }
         }
@@ -511,6 +516,16 @@ struct WebDAVClient: Sendable {
                                                          forced: words.contains("forced"), isDefault: words.contains("default"))
                        })
     }
+}
+
+/// 一个文件夹里直接有什么（不含它自己）。top：整个片库最上面的那一层
+protocol FolderLister: Sendable {
+    func list(_ folder: WebDAVClient.Place, top: Bool) async throws -> [WebDAVClient.Entry]
+}
+
+/// 能带着一个 FolderLister 的出口（ExternalHTTP）
+protocol FolderTransport: ExternalTransport {
+    var lister: FolderLister? { get }
 }
 
 private extension String {

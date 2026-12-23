@@ -185,7 +185,7 @@ final class ExternalMore {
 
 extension ExternalStore {
     /// 管理员让不让这个账户下载。没说过的当让。朋友分享来的只能看，不能下载：停止分享了就该没有了
-    func mayDownload(_ path: String) -> Bool { server(ExternalPath.server(of: path))?.policy?.downloads != false && !ExternalShare.shared.isGift(path) }
+    func mayDownload(_ path: String) -> Bool { server(ExternalPath.server(of: path)).map { $0.policy?.downloads != false && $0.kind != .folder } ?? true && !ExternalShare.shared.isGift(path) }
 
     /// 分成几个文件的（cd1、cd2）：下载只会下到其中一段，先不给
     func isSplit(_ path: String) -> Bool {
