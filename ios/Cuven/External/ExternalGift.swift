@@ -177,6 +177,8 @@ final class ExternalGifts {
     @ObservationIgnored private var asking: Task<Bool, Never>?
     @ObservationIgnored private var opening: [String: Task<ExternalGift, Error>] = [:]
     @ObservationIgnored private var renewing: [String: Task<ExternalLoan.Renewed, Never>] = [:]
+    /// 停止分享了的那几份里有哪些：正放着、再点开的，说得出是为什么
+    @ObservationIgnored private var ended = Set<String>()
     /// 手上的票各是什么时候拿的
     @ObservationIgnored private var stamped: [String: Date] = [:]
     /// 还有效的，换成一台台服务器的样子
@@ -212,7 +214,7 @@ final class ExternalGifts {
         for j in opening.values { j.cancel() }
         for j in renewing.values { j.cancel() }
         (asking, opening, renewing, user, list, shelves, kept) = (nil, [:], [:], nil, [], [], Kept())
-        stamped = [:]
+        (stamped, ended) = ([:], [])
         desk.clear()
     }
 
@@ -249,8 +251,8 @@ final class ExternalGifts {
     /// 有效的哪一份里有它
     func gift(of path: String) -> ExternalGift? { list.first { !$0.isOver && $0.holds(path) } }
 
-    /// 手上记着过它（过期了的也算）
-    func knows(_ path: String) -> Bool { list.contains { $0.holds(path) } }
+    /// 收到过它：过期了的、刚停止分享了的也算
+    func knows(_ path: String) -> Bool { ended.contains(path) || list.contains { $0.holds(path) } }
 
     // MARK: 问云端
 
@@ -307,7 +309,10 @@ final class ExternalGifts {
         for w in all.reversed() {
             if let t = w.ticket, let g = next.first(where: { $0.id == w.id }) { take(g, t) } else if w.gone != nil { desk.drop(w.id) }
         }
-        for id in had.keys where !next.contains(where: { $0.id == id }) { desk.drop(id) }
+        for (id, g) in had where !next.contains(where: { $0.id == id }) {
+            desk.drop(id)
+            ended.formUnion(g.items.map(\.path))
+        }
         if next != list { list = next }
         await settle()
         return true
@@ -341,6 +346,7 @@ final class ExternalGifts {
         guard mine == epoch else { throw Trouble.offline }
         if code == 200, let w = a?.share, let t = w.ticket, let g = w.gift(at: list.first(where: { $0.id == w.id })?.at ?? Date().timeIntervalSince1970) {
             take(g, t)
+            ended.subtract(g.items.map(\.path))
             kept.left.removeAll { $0 == g.id }
             if let i = list.firstIndex(where: { $0.id == g.id }) { list[i] = g } else { list.insert(g, at: 0) }
             await settle()
@@ -361,7 +367,7 @@ final class ExternalGifts {
     private func lost(_ id: String, expired: Bool) async {
         desk.drop(id)
         guard let i = list.firstIndex(where: { $0.id == id }) else { return }
-        if !expired { list.remove(at: i) } else if !list[i].isOver { list[i].expires = Date().timeIntervalSince1970 * 1000 }
+        if !expired { ended.formUnion(list.remove(at: i).items.map(\.path)) } else if !list[i].isOver { list[i].expires = Date().timeIntervalSince1970 * 1000 }
         await settle()
     }
 

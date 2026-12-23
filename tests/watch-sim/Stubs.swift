@@ -467,7 +467,8 @@ enum ExternalGifts {
         return FakeServer.key(id)
     }
     func enter(_ s: [String: Any]?) {
-        guard let id = s?["id"] as? String, let key = s?["key"] as? String else { room = nil; job = nil; return }
+        guard let id = s?["id"] as? String, let key = s?["key"] as? String else { isStopped = room != nil; room = nil; job = nil; return }
+        isStopped = false
         if room?.id == id, room?.paths.isEmpty == false { room?.key = key; return }
         job = nil
         if let mine = handed[id] { room = (id, key, mine); return }
@@ -482,7 +483,8 @@ enum ExternalGifts {
     }
     func entered() async -> Entered { room == nil ? .none : await job?.value ?? .open }
     var isEntered: Bool { room != nil }
-    func leave() { left += 1; room = nil; job = nil }
+    private(set) var isStopped = false
+    func leave() { left += 1; room = nil; job = nil; isStopped = false }
     func has(_ p: String) -> Bool { room?.paths.contains(p) == true }
     func owns(_ p: String) -> Bool { ExternalPath.server(of: p).map { servers.contains($0) } ?? false }
     func isGift(_ p: String) -> Bool { !owns(p) && gifts[p] != nil }

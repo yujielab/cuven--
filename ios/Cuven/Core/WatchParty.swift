@@ -1540,7 +1540,7 @@ final class WatchParty {
         guard let s = req.seriesPath, req.path != m.path else { return false }
         guard ExternalPath.isExternal(req.path) else { return s == m.seriesPath }
         let share = ExternalShare.shared
-        return ExternalShare.sameShow(s, m.seriesPath) && (share.has(req.path) || (isHost && (share.owns(req.path) || share.isGift(req.path))))
+        return ExternalShare.sameShow(s, m.seriesPath) && (share.has(req.path) || (isHost && !share.isStopped && (share.owns(req.path) || share.isGift(req.path))))
     }
 
     /// 换了季：先把那一季分享好、房间放的换成那一份，成了再告诉大家换集。这当中自己停在开头等

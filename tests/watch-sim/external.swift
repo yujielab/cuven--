@@ -195,6 +195,15 @@ func e(_ s: Int, _ n: Int) -> String { "ext:srv00001/s\(s)e\(n)" }
         srv.revoke(); await sleep(1)
         check(party.phase == .watching && PlayerCoordinator.shared.ended.isEmpty, "分享停了：发起人自己的播放器照自己的来（取不到时另说）")
     }),
+    (16, "自己停止分享以后换集：不又悄悄分享出去，离开一起看", {
+        _ = await host(ep(1, 1)); party.start(from: 0); await sleep(3)
+        srv.revoke(); await sleep(0.5)
+        check(party.phase == .watching && PlayerCoordinator.shared.ended.isEmpty, "自己接着看")
+        srv.posted.removeAll(); share.shared.removeAll()
+        PlayerCoordinator.shared.next(ep(1, 2)); await sleep(1.5)
+        check(share.shared.isEmpty && srv.posted.isEmpty, "没有再分享（\(share.shared)、\(srv.posted.map(\.line))）")
+        check(party.phase == .idle && PlayerCoordinator.shared.player != nil && p.rate != 0, "离开了，自己接着放")
+    }),
 ]
 
 @MainActor func run() async {

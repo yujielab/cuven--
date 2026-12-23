@@ -57,6 +57,8 @@ final class ExternalShare {
         var job: Task<ExternalGift, Error>?
     }
     @ObservationIgnored private var room: Room?
+    /// 房间放着的那一份停止分享了。是自己停的：换集时不能又悄悄分享出去
+    @ObservationIgnored private(set) var isStopped = false
     /// 自己交过的那几份里各有哪些
     @ObservationIgnored private var handed: [String: [EpisodeFile]] = [:]
     /// 取分享来的影片的出口
@@ -215,8 +217,7 @@ final class ExternalShare {
 
     /// 要交的那几个文件：电影是选着的这一份，剧是这一季
     private func listing(_ req: PlayRequest, _ s: ExternalServer, _ key: String) async throws -> [ExternalShareItem] {
-        let ids = key.split(separator: "~", maxSplits: 1).map(String.init)
-        let file = ExternalFile(key: key, name: req.name, size: nil, container: (req.name as NSString).pathExtension.lowercased(), item: ids.first, source: ids.count > 1 ? ids[1] : nil)
+        let file = store.listed(s.id, key) ?? ExternalStore.guess(key, req.name)
         let stream = try await store.media(s) { try await $0.stream(file) }
         guard var film = ExternalShareItem(path: req.path, name: req.name, stream: stream), film.isFit else { throw ExternalError.noStream }
         guard let sp = req.seriesPath, let t = ExternalPath.tv(sp) else { return [film] }
@@ -264,6 +265,7 @@ final class ExternalShare {
                 if (200..<300).contains(code) {
                     // 停掉的时候自己也登出一次
                     if let login, let user = store.user { ExternalVault.lend(.init(kind: s.kind, base: line.base, trusted: line.trusted, userId: login.userId, token: login.token), user, s.id) }
+                    relogged[s.id] = Date()
                     return a.share
                 }
                 if a.error == "login_needed", !need { need = true; continue }
@@ -310,9 +312,10 @@ final class ExternalShare {
         }
     }
 
-    /// 在用户的服务器上另外登录一次，给云端用
+    /// 在用户的服务器上另外登录一次，给云端用。密码不对的记着，换过以前不再拿它去试：错几次账户会被锁住
     private func signedIn(_ s: ExternalServer, _ line: ExternalLine) async throws -> EmbyClient {
-        guard let user = store.user, let secret = ExternalVault.load(user, s.id), let password = secret.password, secret.stale != true else { throw ExternalError.signIn }
+        guard let user = store.user, let secret = ExternalVault.load(user, s.id), let password = secret.password, secret.stale != true,
+              ExternalVault.lent(user, s.id)?.refused != password else { throw ExternalError.signIn }
         var c = EmbyClient(kind: s.kind, base: line.base, transport: ExternalHTTP(base: line.base, login: nil, trusted: line.trusted), device: Self.device)
         do {
             let r = try await c.signIn(username: s.username, password: password)
@@ -320,6 +323,11 @@ final class ExternalShare {
             return c
         } catch {
             (c.transport as? ExternalHTTP)?.shutdown()
+            if ExternalStore.plain(error) == .signIn {
+                var l = ExternalVault.lent(user, s.id) ?? .init(kind: s.kind, base: line.base)
+                l.refused = password
+                ExternalVault.lend(l, user, s.id)
+            }
             throw error
         }
     }
@@ -375,8 +383,10 @@ final class ExternalShare {
 
     /// 移除了这台服务器、关掉了云端：上面的分享都停了，云端会把那个令牌登出，这边也登出一次兜底
     func forget(_ id: String) {
+        sent?.removeAll { $0.server == id }
         guard let user = store.user, let l = ExternalVault.lent(user, id) else { return }
         ExternalVault.reclaim(user, id)
+        guard l.token != nil else { return }
         let c = EmbyClient(kind: l.kind, base: l.base, transport: ExternalHTTP(base: l.base, login: nil, trusted: l.trusted), device: Self.device, userId: l.userId, token: l.token)
         Task {
             await c.signOut()
@@ -386,9 +396,9 @@ final class ExternalShare {
 
     /// 关掉了云端：全部没有了
     func withdrawn() {
+        for s in store.servers { forget(s.id) }
         sent = nil
         handed = [:]
-        for s in store.servers { forget(s.id) }
     }
 
     // MARK: 一起看
@@ -408,13 +418,20 @@ final class ExternalShare {
 
     /// 房间里放着的是哪一份（房间服务说的 { id, key }）。nil：没有，或者对方停止分享了
     func enter(_ share: [String: Any]?) {
-        guard let id = share?["id"] as? String, let key = share?["key"] as? String else { return room = nil }
+        guard let id = share?["id"] as? String, let key = share?["key"] as? String else {
+            guard let r = room else { return }
+            (room, isStopped) = (nil, true)
+            // 朋友停的：片库里那一部跟着拿掉
+            if handed[r.id] == nil { Task { _ = await gifts.renew(r.id) } }
+            return
+        }
+        isStopped = false
         if room?.id == id, room?.files.isEmpty == false { room?.key = key; return }
         if let mine = handed[id] { return room = Room(id: id, key: key, files: mine) }
         room = Room(id: id, key: key, job: Task { try await gifts.open(key) })
     }
 
-    func leave() { room = nil }
+    func leave() { (room, isStopped) = (nil, false) }
 
     /// 房间里放着的是自己分享的哪一份（等候室里改有效期用）。朋友分享的、片库里的是 nil
     var playing: Sent? { room.flatMap { r in sent?.first { $0.id == r.id } } }
@@ -523,6 +540,8 @@ extension ExternalVault {
         var trusted: String?
         var userId: String?
         var token: String?
+        /// 服务器不认的那个密码
+        var refused: String?
     }
 
     private static func item(lent user: String, _ id: String) -> String { "external-lent-\(user)-\(id)" }

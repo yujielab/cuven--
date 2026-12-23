@@ -783,18 +783,25 @@ final class ExternalStore {
         }
         // 管理员不许这个账户播放：服务器自己不拦，由客户端照办
         if s.policy?.plays == false { throw ExternalError.refused }
-        // 路径里的编号就够了（条目编号，或者「条目~媒体源」）：剧集的每一集不在清单里
-        let ids = key.split(separator: "~", maxSplits: 1).map(String.init)
-        let known = catalogs[id]?.movies.lazy.flatMap(\.files).first { $0.key == key }
-            ?? seasons.values.lazy.flatMap(\.list).first { $0.file.key == key }?.file
-        let f = known ?? ExternalFile(key: key, name: name, size: nil, container: (name as NSString).pathExtension.lowercased(), modified: nil,
-                                      item: ids.first, source: ids.count > 1 ? ids[1] : nil)
+        let known = listed(id, key), f = known ?? Self.guess(key, name)
         let stream = try await ExternalCloud.shared.noting(.open, id) { try await media(s) { try await $0.stream(f) } }
         // 从翻库、搜索那里直接放的：收进清单，「继续观看」才有它
         if known == nil, !isPart(path), !ExternalMore.shared.isExtra(path), model?.playback.entries[path]?.seriesPath == nil { adopt(path) }
         // 问的时候可能换过线路
         let now = server(id) ?? s
         return Opened(http: http(now), file: f, stream: stream, client: client(now))
+    }
+
+    /// 媒体服务器上的一份：清单里的，点开过的那几季里的
+    func listed(_ id: String, _ key: String) -> ExternalFile? {
+        catalogs[id]?.movies.lazy.flatMap(\.files).first { $0.key == key } ?? seasons.values.lazy.flatMap(\.list).first { $0.file.key == key }?.file
+    }
+
+    /// 都没有的：路径里的编号就够了（条目编号，或者「条目~媒体源」）
+    static func guess(_ key: String, _ name: String) -> ExternalFile {
+        let ids = key.split(separator: "~", maxSplits: 1).map(String.init)
+        return ExternalFile(key: key, name: name, size: nil, container: (name as NSString).pathExtension.lowercased(), modified: nil,
+                            item: ids.first, source: ids.count > 1 ? ids[1] : nil)
     }
 
     /// 清单里的那一份。Emby / Jellyfin 的分集不在清单里
