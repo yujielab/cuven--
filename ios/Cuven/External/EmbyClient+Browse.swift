@@ -146,7 +146,17 @@ extension EmbyClient {
         case .rating: by = "CommunityRating,SortName"
         case .name: by = "SortName"
         }
-        return try await list([("SortBy", by), ("SortOrder", sort == .name ? "Ascending" : "Descending")] + within + filter.query, types, at: at, limit: limit)
+        var p = try await list([("SortBy", by), ("SortOrder", sort == .name ? "Ascending" : "Descending")] + within + filter.query, types, at: at, limit: limit)
+        // 列表不带用户数据，问的就是收藏了的：记上，长按才写「取消收藏」
+        if filter.favorite {
+            p.titles = p.titles.map { t in
+                switch t {
+                case .movie(var m): m.state = ExternalState(favorite: true); return .movie(m)
+                case .show(var s): s.state = ExternalState(favorite: true); return .show(s)
+                }
+            }
+        }
+        return p
     }
 
     /// 有哪几个合集

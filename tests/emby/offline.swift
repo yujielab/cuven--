@@ -691,6 +691,9 @@ enum Offline {
             same(await asked(film, ExternalFilter(unplayed: true, favorite: true, uhd: true, genres: ["科幻", "Sci-Fi & Fantasy"], years: [2021, 1994])), "m;false;true;true;;科幻|Sci-Fi & Fantasy;2021,1994", "\(kind) 筛选叠着用")
             same(await asked(tv, ExternalFilter(airing: true)), "t;;;;Continuing;;", "\(kind) 连载中")
             same(await asked(.favorites, ExternalFilter(unplayed: true)), ";false;true;;;;", "\(kind) 收藏：整台一起问")
+            let liked = Fake { _ in page([["Id": "5", "Type": "Movie", "Name": "甲"], ["Id": "6", "Type": "Series", "Name": "乙"]]) }, marked = (try? await client(kind, liked).page(in: .favorites, sort: .added, at: 0))?.titles ?? []
+            same(marked.map { $0.movie?.state?.favorite ?? $0.show?.state?.favorite }, [true, true], "\(kind) 收藏那一排：记着是收藏了的")
+            same((try? await client(kind, liked).page(in: film, sort: .added, at: 0))?.titles.map { $0.movie?.state?.favorite }, [nil], "\(kind) 别的地方：不知道就不说")
 
             // 类型
             let g = Fake { a in a.line.hasSuffix("/Genres") ? page([["Id": "1", "Name": "科幻"], ["Id": "2", "Name": "Action"], ["Id": "3", "Name": "科幻"], ["Id": "4"]]) : nil }

@@ -362,6 +362,12 @@ extension ExternalStore {
 
     /// 手上的那一份跟着改
     private func note(_ path: String, _ change: (inout ExternalState?) -> Void) {
+        // 翻出来、还没点开过的
+        switch guests[path] {
+        case .movie(var m): change(&m.state); guests[path] = .movie(m)
+        case .show(var s): change(&s.state); guests[path] = .show(s)
+        case nil: break
+        }
         guard let (id, key) = ExternalPath.split(path), catalogs[id] != nil else { return }
         if let t = ExternalPath.tv(path) {
             guard let i = catalogs[id]?.shows.firstIndex(where: { $0.key == t.show }) else { return }
