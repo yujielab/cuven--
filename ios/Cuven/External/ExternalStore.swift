@@ -70,7 +70,7 @@ final class ExternalStore {
     /// 正在问别的线路的；上次问是什么时候（ExternalStore+Lines）
     @ObservationIgnored var rerouting: [String: Task<ExternalServer?, Never>] = [:]
     @ObservationIgnored var rerouted: [String: Date] = [:]
-    /// 在哪个网络上哪条线路好用（ExternalNet）
+    /// 在哪个网络上哪条线路好用（ExternalStore+Net）
     @ObservationIgnored let trips = ExternalTrips()
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
     /// 正在重新登录的
