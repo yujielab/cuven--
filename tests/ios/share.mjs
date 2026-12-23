@@ -602,6 +602,8 @@ extension ExternalStreamSubtitle {
     static let embedded = "${/static let embedded = "([^"]*)"/.exec(code('Cuven/External/EmbyClient+Stream.swift'))?.[1]}"
 ${cut(code('Cuven/External/EmbyClient+Stream.swift'), 'var isEmbedded: Bool')}
 }
+/// ExternalText.swift 里说「有加密」的那一句要
+enum ExternalDisc { static let locked = "disc: encrypted" }
 /// ExternalNaming.swift 里收 WebDAV 的文件夹那一段要
 enum WebDAVClient {
 ${cut(code('Cuven/External/WebDAVClient.swift'), 'struct Entry: Equatable')}
