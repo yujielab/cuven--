@@ -159,8 +159,10 @@ extension ExternalStore {
         trips.settle?.cancel()
         trips.settle = now == nil ? nil : Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard !Task.isCancelled else { return }
-            self?.homeward()
+            guard !Task.isCancelled, let self else { return }
+            // 刚连上时可能还没分到地址，网段这会儿再看一次：认错了网络，人挑的那条会被当成换了地方
+            self.trips.net = ExternalNet.mark(p)
+            self.homeward()
         }
     }
 
@@ -205,10 +207,12 @@ extension ExternalStore {
 
     func quicker(_ s: ExternalServer, _ f: ExternalStream) async -> Bool {
         guard s.lines != nil, let net = trips.net, routes(s.id).hand?.net != net, let u = f.url?.absoluteString, u.hasPrefix(s.base + "/") else { return false }
-        let uid = user, from = max(0, (f.size ?? 0) / 2)
+        // 人正卡着等，播放器这会儿不管别的：线路多、又都不通的，不一条条等到底
+        let uid = user, from = max(0, (f.size ?? 0) / 2), until = Date().addingTimeInterval(20)
         let own = await speed(u, ExternalLine(base: s.base, trusted: s.trusted), f.headers, from)
         var best: (line: ExternalLine, landing: String, speed: Double)?
         for l in s.routes where l.base != s.base {
+            guard !Task.isCancelled, Date() < until else { break }
             guard let landing = await check(l, s) else { continue }
             let v = await speed(landing + u.dropFirst(s.base.count), ExternalLine(base: landing, trusted: l.trusted), f.headers, from)
             if v > best?.speed ?? 0 { best = (l, landing, v) }
@@ -243,7 +247,7 @@ extension ExternalStore {
         guard uid == user, trips.net == net else { return }
         guard let landing else { trips.misses[key, default: 0] += 1; return }
         trips.misses[key] = nil
-        guard !PlayerCoordinator.shared.isOpen else { trips.owed = true; trips.asked[s.id] = nil; return }
+        guard !PlayerCoordinator.shared.isOpen else { trips.asked[s.id] = nil; return homeward() }
         // 这会儿里删掉了、换过了、人又挑了一条
         guard let now = server(s.id), now.base == s.base, now.routes.contains(l), routes(s.id).hand?.net != net else { return }
         adopt(s.id, l, landing: landing)

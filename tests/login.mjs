@@ -41,7 +41,7 @@ const emby = (name, serverId) => (q, r) => {
     if (S.list) return send(r, +S.list, '<html>');
     if (p.endsWith('/Views')) return send(r, 200, { Items: [{ Id: 'm', Name: '电影', CollectionType: 'movies', Type: 'CollectionFolder' }], TotalRecordCount: 1 });
     const film = { Id: '1', Type: 'Movie', Name: '甲', DateCreated: '2026-01-01T00:00:00Z', ImageTags: { Primary: 'x' }, MediaSources: [{ Id: '1', Container: 'mkv', Path: '/甲.mkv' }] };
-    if (p.includes('/Items')) { const items = /Movie/.test(u.searchParams.get('IncludeItemTypes') ?? '') ? [film] : []; return send(r, 200, { Items: items, TotalRecordCount: items.length }); }
+    if (p.includes('/Items')) { const items = /Movie/.test(u.searchParams.get('IncludeItemTypes') ?? '') ? [film] : []; return setTimeout(() => send(r, 200, { Items: items, TotalRecordCount: items.length }), S.late === name ? 400 : 0); }
     send(r, 404, '');
   });
 };

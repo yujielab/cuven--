@@ -122,6 +122,12 @@ import FoundationNetworking
         same(await set(""), [], "断着网不问")
         store.use(line: a, on: id); await settled(id)
 
+        // 清单正读到一半，换回去了：图片的地址也跟着换
+        _ = await set("late=A"); store.refresh(id); try? await Task.sleep(nanoseconds: 200_000_000)
+        store.adopt(id, two); await settled(id); try? await Task.sleep(nanoseconds: 100_000_000)
+        T.ok(now().base == b && store.catalogs[id]?.movies.first?.images?.poster?.hasPrefix(b) == true, "换线路：读到一半换的，海报的地址也是新的", store.catalogs[id]?.movies.first?.images?.poster as Any)
+        _ = await set("late="); store.use(line: a, on: id); await settled(id)
+
         // ── 放着放着老是卡 ──
         await net(.cellular)
         func film() -> ExternalStream { ExternalStream(url: URL(string: now().base + "/Videos/1/stream")!, headers: ["X-Emby-Token": "t0"], container: "mkv", size: 1 << 30) }
