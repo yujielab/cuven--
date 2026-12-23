@@ -296,11 +296,12 @@ async function server(kind, url, env) {
   }
   for (const [what, w] of Object.entries({ 年份不对的: { movie: true, names: ['Arrival'], year: 1996 }, 剧拿电影的编号问: { movie: false, tmdb: 438631, names: ['沙丘'], year: 2021 } })) ok(called((await E.go({ do: 'matching', as: 'v', wanted: [w] })).value) === '', n('不是同一部：' + what));
 
-  // 一部片的几个版本各有各的编号，拿哪个来问都是它、问的那一份在最前；先后点开过，清单里也只有一条，用过的键都还在
+  // 一部片的几个版本各有各的编号，拿哪个来问都是它、问的那一份在最前；先后点开过，清单里也只有一条，用过的键都还在。
+  // Jellyfin 10.11 及以前，不当头的那个版本没有自己的片名，写的是文件名：取文件夹名
   const opened = [];
   for (const [id, name] of own) {
     const [f, b] = [await titles([id]), await titles([id], true)];
-    ok(f.length === 1 && b.length === 1 && [f[0], b[0]].every(m => m.key === id && m.files[0].key === id && m.title === '沙丘') && f[0].files[0].name.startsWith(name) && f[0].files[0].name.startsWith(stem(b[0].files[0].name)), n('按另一个版本的编号问 ' + name), [f.map(m => m.files), b.map(m => m.files)]);
+    ok(f.length === 1 && b.length === 1 && [f[0], b[0]].every(m => m.key === id && m.files[0].key === id && (m.title === '沙丘' || jf && version < 12 && m.title === 'Dune' && m.year === 2021)) && f[0].files[0].name.startsWith(name) && f[0].files[0].name.startsWith(stem(b[0].files[0].name)), n('按另一个版本的编号问 ' + name), [f, b].map(l => l.map(m => [m.key, m.title, m.year, m.files.map(x => [x.key, x.name])])));
     ok(f[0]?.files.length === 2 || jf && version < 12 && f[0]?.brief, n('几个版本都在 ' + name), f[0]?.files.map(x => x.name));
     opened.push(f[0]);
   }

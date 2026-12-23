@@ -1540,6 +1540,11 @@ enum Offline {
         same([title("沙丘", 2021), title("Dune (2021) [tmdbid-438631]"), title("Dune.Part.Two.2024", 2024), title("S.W.A.T."), title("1917 (2019)"), title("(500) Days of Summer (2009)", 2009), title("Film (1999)", 2001), title("(2019)"), title("流浪地球（2019）"), title("")],
              ["沙丘|2021", "Dune|2021", "Dune Part Two 2024|2024", "S.W.A.T.|-", "1917|2019", "(500) Days of Summer|2009", "Film (1999)|2001", "(2019)|-", "流浪地球|2019", "|-"], "片名")
         same([EmbyNaming.tmdb(in: "/m/Dune {tmdb-438631}/a.mkv"), EmbyNaming.tmdb(in: "/m/Dune [tmdbid=12]/a.mkv"), EmbyNaming.tmdb(in: "/m/Dune (tmdb 5)/a.mkv"), EmbyNaming.tmdb(in: "/m/tmdb/5.mkv"), EmbyNaming.tmdb(in: nil)], [438631, 12, 5, nil, nil], "文件夹名里的编号")
+        same([EmbyNaming.shared("Dune (2021) - 1080p", "/m/Dune (2021)/Dune (2021) - 1080p.mkv"), EmbyNaming.shared("Dune (2021) - 1080p", "D:\\m\\Dune (2021)\\Dune (2021) - 1080p.mkv"),
+              EmbyNaming.shared("沙丘", "/m/Dune (2021)/Dune (2021).mkv"), EmbyNaming.shared("Dune", "/m/Dune/Dune.mkv"), EmbyNaming.shared("Dune", "Dune.mkv"), EmbyNaming.shared("x", nil)],
+             ["Dune (2021)", "Dune (2021)", nil, nil, nil, nil], "不当头的那个版本写的是文件名：取文件夹名")
+        same([EmbyNaming.shared("Dune (2021) [tmdbid-438631] - 1080p", nil), EmbyNaming.shared("Dune (2021) - Director's Cut - 4K", nil), EmbyNaming.shared("Mission - Impossible", nil), EmbyNaming.shared("Alien 3", nil)],
+             ["Dune (2021) [tmdbid-438631]", "Dune (2021)", nil, nil], "列表里没有路径：照名字的写法看")
         same([EmbyNaming.year(in: "/tv/Dark (2017)"), EmbyNaming.year(in: "D:\\tv\\Dark (2017).mkv"), EmbyNaming.year(in: "/tv/Dark"), EmbyNaming.year(in: nil)], [2017, 2017, nil, nil], "文件夹名里的年份")
 
         func lang(_ c: String?, _ h: String?...) -> String { EmbyNaming.language(c, hints: h) ?? "-" }

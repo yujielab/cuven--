@@ -487,14 +487,16 @@ extension EmbyClient {
     /// 按编号取、搜索时要的：电影、剧，和家庭视频、音乐视频
     private static let every = "Movie,Series,Video,MusicVideo"
 
-    /// clips：写着 Video 的里面哪几个真是自己拍的（nil = 都是）
+    /// clips：写着 Video 的里面哪几个真是自己拍的（nil = 没问过：都是，只有 Jellyfin 上某部片的另一个版本不是）
     func title(_ i: EmbyItem, _ wanted: [String], _ full: Bool, clips: Set<String>? = nil) -> ExternalTitle? {
         guard i.type.map(wanted.contains) ?? (wanted.count == 1) else { return nil }
         let type = i.type ?? wanted[0]
         if type == "Series" { return show(i, full).map { .show($0) } }
         // 花絮也写着 Video：不单独算一部
         guard type != "Video" || i.extra == nil else { return nil }
-        return movie(i, full, clip: type == "MusicVideo" || type == "Video" && clips?.contains(i.id) ?? true).map { .movie($0) }
+        // 只看编号不行：自己拍的，服务器也会认错
+        let other = kind == .jellyfin && Self.tmdb(i) != nil && EmbyNaming.shared(i.name, i.path) != nil
+        return movie(i, full, clip: type == "MusicVideo" || type == "Video" && clips?.contains(i.id) ?? !other).map { .movie($0) }
     }
 
     /// Jellyfin 上一部电影不当头的那几个版本，种类写的也是 Video：看它在哪种库里。只有按编号取全的时候才碰得到
@@ -540,7 +542,7 @@ extension EmbyClient {
     /// clip：自己拍的、音乐视频。名字原样用，不去认它是哪一部
     private func movie(_ i: EmbyItem, _ full: Bool, clip: Bool) -> ExternalMovie? {
         // 分成几个文件的：片名后面带着「- cd1」
-        let parts = i.parts.flatMap { $0 > 1 ? $0 : nil }, name = i.name ?? EmbyNaming.stem(i.path)
+        let parts = i.parts.flatMap { $0 > 1 ? $0 : nil }, name = (i.type == "Video" && !clip ? EmbyNaming.shared(i.name, i.path) : nil) ?? i.name ?? EmbyNaming.stem(i.path)
         let (title, year) = clip ? (name, i.type == "MusicVideo" ? i.year : nil)
             : EmbyNaming.title(parts == nil ? name : ExternalParts.title(name), year: i.year ?? Self.year(i.premiere) ?? EmbyNaming.year(in: i.path))
         guard !i.isVirtual, !title.isEmpty else { return nil }
