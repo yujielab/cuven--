@@ -67,3 +67,24 @@ final class SharedFilm {
         if route == nil { problem = ExternalGifts.Trouble.offline.text }
     }
 }
+
+/// 挂在 RootView 上：收进来了就推进那一页，打不开的说一声
+struct SharedFilmOpener: ViewModifier {
+    let go: (Route) -> Void
+
+    private var film: SharedFilm { .shared }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: film.route) { _, r in
+                guard let r else { return }
+                film.route = nil
+                go(r)
+            }
+            .alert(L("无法打开这个分享"), isPresented: Binding(get: { film.problem != nil }, set: { if !$0 { film.problem = nil } })) {
+                Button(L("好"), role: .cancel) {}
+            } message: {
+                Text(film.problem ?? "")
+            }
+    }
+}

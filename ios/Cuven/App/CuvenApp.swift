@@ -206,6 +206,14 @@ struct RootView: View {
         }
     }
 
+    /// 朋友分享的影片收进来了（SharedFilm）
+    private func openShared(_ r: Route) {
+        openFromOutside {
+            switchQuietly(.home)
+            model.openRequest = r
+        }
+    }
+
     /// 点了通知：就绪的、新上架的打开那一部；没能添加的去「请求」；几部新片合成一条的去主页；预先缓存那条带的就是片子的链接
     private func openNotice(_ url: URL) {
         guard let d = DeepLink.destination(of: url) else { openLink(url); return }
@@ -326,19 +334,7 @@ struct RootView: View {
             }
             openLink(url)
         }
-        .onChange(of: SharedFilm.shared.route) { _, r in
-            guard let r else { return }
-            SharedFilm.shared.route = nil
-            openFromOutside {
-                switchQuietly(.home)
-                model.openRequest = r
-            }
-        }
-        .alert(L("无法打开这个分享"), isPresented: Binding(get: { SharedFilm.shared.problem != nil }, set: { if !$0 { SharedFilm.shared.problem = nil } })) {
-            Button(L("好"), role: .cancel) {}
-        } message: {
-            Text(SharedFilm.shared.problem ?? "")
-        }
+        .modifier(SharedFilmOpener(go: openShared))
         .onChange(of: model.movies.count) { _, _ in
             model.retryPendingLink()
             // 小组件：片库载入了，继续观看找得到片子、没有继续观看时有最新加入

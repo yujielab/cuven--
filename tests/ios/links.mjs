@@ -305,11 +305,15 @@ ${from(widget, parts).replace('within: 6)', 'within: 0.5)').replace(/CGFloat/g, 
   // ── 不出这台设备的 ──
   swift.push([null, `
     let m = Asker()
-    same(m.atvArtQuery(Video(name: "My.Home.Folder.Dune.2021.mkv", isExternal: true, m: Meta(en: "Dune", originalTitle: nil)), key: "m1")?.t, ["Dune"], "用户服务器上的：只拿 TMDB 的名字去问画面，文件名不发")
-    same(m.atvArtQuery(Video(name: "My.Home.Folder.mkv", isExternal: true, m: Meta(en: nil, originalTitle: "沙丘")), key: "m1")?.t, nil, "没有能问的名字：不问")
+    ExternalStore.shared.book.all = [1: Meta(en: "Dune", originalTitle: nil), 2: Meta(en: nil, originalTitle: "沙丘")]
+    same(m.atvArtQuery(Video(name: "My.Home.Folder.Dune.2021.mkv", isExternal: true, m: Meta(id: 1, en: "Named On My Server", originalTitle: nil)), key: "m1")?.t, ["Dune"], "用户服务器上的：只拿 TMDB 的名字去问画面，文件名、服务器上写的片名都不发")
+    same(m.atvArtQuery(Video(name: "My.Home.Folder.mkv", isExternal: true, m: Meta(id: 2, en: "Named On My Server", originalTitle: nil)), key: "m1")?.t, nil, "没有能问的名字：不问")
+    same(m.atvArtQuery(Video(name: "My.Home.Folder.mkv", isExternal: true, m: Meta(id: 3, en: "Named On My Server", originalTitle: nil)), key: "m1")?.t, nil, "TMDB 的资料还没问到：先不问")
     same(m.atvArtQuery(Video(name: "Dune Part One", isExternal: false, m: Meta(en: "Dune", originalTitle: nil)), key: "m1")?.t, ["Dune", "Dune Part One"], "片库里的照旧")
   `, `
-struct Meta { var en: String?, originalTitle: String? }
+struct Meta { var id: Int? = nil, en: String?, originalTitle: String? }
+struct ExternalBook { enum Kind { case movie, tv }; var all: [Int: Meta] = [:]; func meta(_ k: Kind, _ id: Int, english: Bool) -> Meta? { all[id] } }
+@MainActor final class ExternalStore { static let shared = ExternalStore(); var book = ExternalBook() }
 struct Video { var name: String, isExternal: Bool, m: Meta }
 struct AtvArtQuery { var k: String, t: [String], y: Int? }
 enum FileName { static func title(_ s: String) -> String { s } }

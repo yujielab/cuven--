@@ -2171,9 +2171,9 @@ final class AppModel {
 
     /// 问一部用的片名：TMDB 的英文名、原名、文件名里的片名，只留拉丁字母的（Apple TV 美区目录按英文名搜），最多三个
     private func atvArtQuery(_ v: Video, key: String) -> AtvArtQuery? {
-        let m = meta(v)
+        // 用户自己服务器上的：文件名、那台服务器写的片名都不发，只用 TMDB 上的（还没问到就先不问）
+        let m = v.isExternal ? meta(v)?.id.flatMap { ExternalStore.shared.book.meta(.movie, $0, english: false) } : meta(v)
         var names: [String] = []
-        // 用户自己服务器上的文件名不发出去
         for raw in [m?.en, m?.originalTitle, v.isExternal ? nil : FileName.title(v.name)] {
             guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty,
                   s.range(of: "\\p{Han}", options: .regularExpression) == nil,
