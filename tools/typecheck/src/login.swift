@@ -3,7 +3,70 @@ import Foundation
 import FoundationNetworking
 
 @MainActor enum LoginCheck {
+    /// 真的服务器：中间隔着两个计数的反代（两条线路），账户的样子由 tests/login.mjs 拿管理员去改
+    static func real(_ env: [String: String]) async {
+        let ctl = env["LOGIN"]!, a = env["LINE_A"]!, b = env["LINE_B"]!, kind = ExternalKind(rawValue: env["REAL"]!)!, store = ExternalStore.shared, who = env["WHO"]!
+        for d in UserDefaults.standard.dictionaryRepresentation().keys where d.hasPrefix("cuven") { UserDefaults.standard.removeObject(forKey: d) }
+        func set(_ q: String) async -> [String] {
+            let (d, _) = try! await URLSession.shared.data(from: URL(string: "\(ctl)/?\(q)")!)
+            return (try? JSONDecoder().decode([String].self, from: d)) ?? []
+        }
+        func code<X>(_ body: () async throws -> X) async -> String { do { _ = try await body(); return "-" } catch { return (error as? ExternalError)?.code ?? "\(error)" } }
+        func same<X: Equatable>(_ x: X, _ y: X, _ n: String) { T.ok(x == y, "\(env["TAG"]!)：\(n)", "得到 \(x)，应是 \(y)") }
+        store.attach(AppModel(), user: "u1")
+        func connect(_ pass: String) async -> String {
+            await code {
+                let d = try await store.signIn(try await ExternalConnect.find(kind, address: a, device: ExternalStore.device), username: who, password: pass, editing: nil)!
+                store.add(d.server, secret: d.secret)
+                _ = await T.wait(20) { store.status[d.server.id] != .syncing }
+            }
+        }
+        same(await connect("p1"), "-", "连上")
+        guard let id = store.servers.first?.id else { print("login: \(T.pass) passed, \(T.fail) failed"); exit(1) }
+        func plays() -> Bool? { store.server(id)?.policy?.plays }
+        func again() async { store.refresh(id); _ = await T.wait(20) { store.status[id] != .syncing }; try? await Task.sleep(nanoseconds: 100_000_000) }
+        same([plays(), store.status[id] == .idle], [true, true], "清单、权限")
+        _ = await set("plays=false"); await again()
+        same(plays(), false, "关了播放，刷新一次就知道")
+        let film = ExternalPath.file(id, store.catalogs[id]?.movies.first?.files.first?.key ?? "?")
+        same(await code { try await store.open(film, name: "x.mkv") }, ExternalError.refused.code, "不许放")
+        _ = await set("plays=true"); await again()
+        same(await code { try await store.open(film, name: "x.mkv") }, "-", "又许了，放得了")
+        // 换线路
+        let other = try! await ExternalConnect.find(kind, address: b, device: ExternalStore.device)
+        store.add(line: ExternalLine(base: other.base, name: "乙"), to: id)
+        _ = await set("down=A")
+        same(await code { try await store.open(film, name: "x.mkv") }, "-", "这条断了：在另一条上放")
+        same(store.server(id)?.base, other.base, "换过去了")
+        T.ok(await set("down=").contains { $0.hasPrefix("B") }, "走的是乙")
+        store.use(line: store.server(id)!.routes[0].base, on: id); _ = await T.wait(20) { store.status[id] != .syncing }
+        // 停用
+        _ = await set("off=true"); _ = await set("")
+        // 4.7 停用、改密码以后，已经发出去的令牌照样能用：只看登录那一步
+        let lasting = store.server(id)?.version?.hasPrefix("4.7") == true
+        if !lasting {
+            same(await code { try await store.libraries(id) }, ExternalError.denied.code, "停用了")
+            same(await code { try await store.libraries(id) }, ExternalError.denied.code, "再来")
+        }
+        let sent = await set("").count
+        T.ok(lasting || sent <= 2, "\(env["TAG"]!)：停用以后不反复试", sent)
+        same(await connect("p1"), ExternalError.denied.code, "停用的账户来登录")
+        _ = await set("off=false")
+        same(await connect("p1"), "-", "又能用了，重新登录")
+        // 改密码
+        _ = await set("pass=p2"); _ = await set("")
+        if !lasting {
+            same(await code { try await store.libraries(id) }, "sign-in", "密码改了")
+            _ = await code { try await store.libraries(id) }; _ = await code { try await store.open(film, name: "x.mkv") }
+            same(await set("").filter { $0.contains("Authenticate") }.count, 1, "旧密码只试一次")
+        }
+        same([await connect("bad"), await connect("p2")], ["sign-in", "-"], "输错、输对")
+        print("login: \(T.pass) passed, \(T.fail) failed")
+        exit(T.fail == 0 ? 0 : 1)
+    }
+
     static func run(_ env: [String: String]) async {
+        if env["REAL"] != nil { return await real(env) }
         let ctl = env["LOGIN"]!, a = env["LINE_A"]!, b = env["LINE_B"]!, c = env["LINE_C"]!, store = ExternalStore.shared
         for d in UserDefaults.standard.dictionaryRepresentation().keys where d.hasPrefix("cuven") { UserDefaults.standard.removeObject(forKey: d) }
         UserDefaults.standard.set("OLD-DEVICE", forKey: "cuven.external.device")
@@ -135,7 +198,7 @@ import FoundationNetworking
         // ── 强制 https ──
         if let s = env["SECURE"] {
             store.add(now(), secret: ExternalSecret(password: "q", token: "x")); await settled(id)
-            _ = await set("A=secure")
+            _ = await set("A=S")
             store.refresh(id); await settled(id)
             same(store.status[id], .idle, "跳到 https 读得成")
             same(now().base, s + "/emby", "往后直接走 https")
@@ -143,6 +206,11 @@ import FoundationNetworking
             _ = await set("")
             store.refresh(id); await settled(id)
             T.ok(!(await set("")).contains { $0.hasPrefix("A") }, "不再先走一遍明文")
+            // ── 加密的搬到加密的：编号对得上，跟过去 ──
+            _ = await set("S=M")
+            same(await code { try await store.libraries(id) }, "-", "换了域名：接着能用")
+            same(now().base, env["MOVED_TLS"]! + "/emby", "记下新的")
+            same(await set("S=").filter { $0.contains("Authenticate") }.count, 0, "令牌还是那个")
         }
         print("login: \(T.pass) passed, \(T.fail) failed")
         exit(T.fail == 0 ? 0 : 1)
