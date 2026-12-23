@@ -38,7 +38,7 @@ final class Wire: ExternalTransport, @unchecked Sendable {
 enum Live {
     static func run() async {
         let wire = Wire()
-        var clients: [String: EmbyClient] = [:], catalogs: [String: ExternalCatalog] = [:], streams: [String: ExternalStream] = [:]
+        var clients: [String: EmbyClient] = [:], streams: [String: ExternalStream] = [:]
         while let line = readLine() {
             guard let c = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
             func s(_ k: String) -> String { c[k] as? String ?? "" }
@@ -60,16 +60,39 @@ enum Live {
                     clients[who]?.token = s("token")
                 case "libraries":
                     out["value"] = try json(try await need(clients[who]).libraries())
-                case "catalog":
-                    let roots: [ExternalRoot] = try value(c["roots"]) ?? [], steps = Steps()
-                    let before = c["again"] as? Bool == true ? catalogs[who + s("name")] : nil
-                    let t0 = Date()
-                    let r = try await need(clients[who]).catalog(roots: roots, previous: before) { steps.add($0) }
-                    catalogs[who + s("name")] = r
-                    out["same"] = before.map { $0 == r } ?? false
-                    out["value"] = try json(r)
-                    out["progress"] = steps.all
-                    out["ms"] = Int(Date().timeIntervalSince(t0) * 1000)
+                case "resolve":
+                    out["value"] = try json(try await need(clients[who]).resolve(try value(c["roots"]) ?? []))
+                case "newest":
+                    let r = try await need(clients[who]).newest(in: try value(c["roots"]) ?? [], limit: c["limit"] as? Int ?? EmbyClient.pageSize)
+                    out["value"] = ["movies": try json(r.movies), "shows": try json(r.shows)]
+                case "page":
+                    // 按年份、类型的，或者按一种次序的
+                    let e = try need(clients[who]), root: ExternalRoot? = try value(c["root"]), at = c["at"] as? Int ?? 0, limit = c["limit"] as? Int ?? EmbyClient.pageSize
+                    let years = c["years"] as? [Int], genres = c["genres"] as? [String], p: ExternalPage
+                    if years != nil || genres != nil {
+                        p = try await e.page(in: root, years: years ?? [], genres: genres ?? [], movies: c["movies"] as? Bool ?? true, shows: c["shows"] as? Bool ?? true, at: at, limit: limit)
+                    } else { p = try await e.page(in: root, sort: ExternalSort(rawValue: s("sort")) ?? .added, at: at, limit: limit) }
+                    out["value"] = try p.titles.map(flat)
+                    out["next"] = p.next ?? NSNull()
+                case "search":
+                    // typed：人在搜索框里打的一句话，像 App 那样拆开去问、再认一遍
+                    let q = TitleText.Query(s("text")), typed = c["typed"] as? Bool == true
+                    let l = try await need(clients[who]).search(typed ? q.text : s("text"), in: try value(c["roots"]) ?? [])
+                    out["value"] = try l.filter { !typed || TitleText.score(q, TitleText.Names([$0.title, $0.original]), year: $0.year) > 0 }.map(flat)
+                case "matching":
+                    let l = (c["wanted"] as? [[String: Any]] ?? []).map { ExternalWanted(isMovie: $0["movie"] as? Bool ?? true, tmdb: $0["tmdb"] as? Int, names: $0["names"] as? [String] ?? [], year: $0["year"] as? Int) }
+                    out["value"] = try await need(clients[who]).matching(l, in: try value(c["roots"]) ?? [], full: c["full"] as? Bool ?? false).map(flat)
+                case "titles":
+                    out["value"] = try await need(clients[who]).titles(c["ids"] as? [String] ?? [], brief: c["brief"] as? Bool ?? false).map(flat)
+                case "seasons":
+                    out["value"] = try json(try await need(clients[who]).seasons(of: s("show")))
+                case "keep":
+                    // 依次点开的几部放进清单：同一部片的几个版本是一条，头一次的编号不变
+                    var k = ExternalCatalog()
+                    for t in c["titles"] as? [[String: Any]] ?? [] {
+                        if let m: ExternalMovie = t["movie"] as? Bool == true ? try value(t) : nil { k.put(.movie(m), now: 1) } else if let s: ExternalShow = try value(t) { k.put(.show(s), now: 1) }
+                    }
+                    out["value"] = ["movies": try json(k.movies), "shows": try json(k.shows)]
                 case "episodes":
                     guard let show: ExternalShow = try value(c["show"]), let season: ExternalSeason = try value(c["season"]) else { throw ExternalError.notFound }
                     out["value"] = try json(try await need(clients[who]).episodes(show: show, season: season))
@@ -129,10 +152,10 @@ enum Live {
     private static func json<T: Encodable>(_ v: T) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(v), options: .fragmentsAllowed) }
     private static func value<T: Decodable>(_ v: Any?) throws -> T? { try v.map { try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: $0)) } }
 
-    final class Steps: @unchecked Sendable {
-        private let lock = NSLock()
-        private var list: [Double] = []
-        func add(_ v: Double) { lock.lock(); list.append(v); lock.unlock() }
-        var all: [Double] { lock.lock(); defer { lock.unlock() }; return list }
+    /// 电影和剧混着来的一条：资料原样，加一项「movie」说是哪种
+    private static func flat(_ t: ExternalTitle) throws -> Any {
+        var o = (try t.movie.map { try json($0) } ?? json(t.show)) as? [String: Any] ?? [:]
+        o["movie"] = t.isMovie
+        return o
     }
 }

@@ -41,7 +41,7 @@ extension ExternalCatalog {
 
     /// 是清单里的哪一部。一部片的几个版本在服务器上各有各的编号，问哪个都是它
     func movie(_ id: String) -> ExternalMovie? {
-        movies.first { $0.key == id } ?? movies.first { $0.files.contains { $0.item == id || $0.source == id } }
+        movies.first { $0.key == id } ?? movies.first { $0.files.contains { $0.key == id || $0.item == id || $0.source == id } }
     }
 
     func show(_ id: String) -> ExternalShow? { shows.first { $0.key == id } }
@@ -53,7 +53,7 @@ extension ExternalCatalog {
 
     /// 老版本整库读来的那一份：只留用着的
     mutating func shrink(to pins: Set<String>) {
-        movies = movies.filter { m in pins.contains(m.key) || m.files.contains { f in f.item.map { pins.contains($0) } ?? false || f.source.map { pins.contains($0) } ?? false } }
+        movies = movies.filter { !$0.ids.isDisjoint(with: pins) }
         shows = shows.filter { pins.contains("tv/" + $0.key) }
         truncated = true
         stamp = nil
@@ -68,8 +68,11 @@ extension ExternalCatalog {
             let ids = m.ids, same = movies.filter { !$0.ids.isDisjoint(with: ids) }
             m.opened = max(now, same.compactMap(\.opened).max() ?? 0)
             if let old = same.first(where: { $0.key == m.key }) ?? same.first, let i = movies.firstIndex(where: { $0.key == old.key }) {
-                movies[i] = m.keeping(old.key, same)
-                movies.removeAll { x in x.key != old.key && same.contains { $0.key == x.key } }
+                // 只知道一份文件的，不换掉几份都知道的
+                if m.brief == true, old.brief != true { movies[i].opened = m.opened } else {
+                    movies[i] = m.keeping(old.key, same)
+                    movies.removeAll { x in x.key != old.key && same.contains { $0.key == x.key } }
+                }
             } else { movies.append(m) }
             gone = gone?.filter { !ids.contains($0) }
         case .show(var s):
@@ -112,9 +115,7 @@ extension ExternalCatalog {
             shows.append(old)
         }
         // 用过的：在看、想看、下载了的都留；只是点开过的留最近的
-        func pinned(_ m: ExternalMovie) -> Bool {
-            pins.contains(m.key) || m.files.contains { f in f.item.map { pins.contains($0) } ?? false || f.source.map { pins.contains($0) } ?? false }
-        }
+        func pinned(_ m: ExternalMovie) -> Bool { !m.ids.isDisjoint(with: pins) }
         var rest: [(at: Double, slot: String)] = self.movies.filter { !used.contains($0.key) && !pinned($0) }.map { ($0.opened ?? 0, $0.key) }
         rest += self.shows.filter { !used.contains("tv/" + $0.key) && !pins.contains("tv/" + $0.key) }.map { ($0.opened ?? 0, "tv/" + $0.key) }
         let keep = Set(rest.filter { $0.at > 0 }.sorted { ($0.at, $0.slot) > ($1.at, $1.slot) }.prefix(Self.recent).map(\.slot))
@@ -131,8 +132,8 @@ extension ExternalCatalog {
 private extension ExternalMovie {
     func with(opened: Double?) -> ExternalMovie { var m = self; m.opened = opened; return m }
 
-    /// 它的几个版本在服务器上的编号：条目的、媒体源的
-    var ids: Set<String> { Set(files.flatMap { [$0.item, $0.source] }.compactMap { $0 } + [key]) }
+    /// 它的几个版本在服务器上的编号（条目的、媒体源的），和用过的键
+    var ids: Set<String> { Set(files.flatMap { [$0.key, $0.item, $0.source] }.compactMap { $0 } + [key]) }
 
     /// 换进清单，键（old）照旧。路径是照键记的（看到哪儿了、下载了哪一份），几个版本用过的键也都不变。
     /// same：清单里的同一部，可能有几条（几个版本的编号各来过一次）
@@ -141,16 +142,23 @@ private extension ExternalMovie {
         func own(_ f: ExternalFile, _ m: ExternalMovie) -> Set<String> {
             Set([f.source, f.key == m.files.first?.key || f.item != m.files.first?.item ? f.item : nil].compactMap { $0 })
         }
-        let known = same.flatMap { m in m.files.map { (file: $0, ids: own($0, m)) } }
-        var m = self
+        let now = files.map { own($0, self) }, known = same.flatMap { m in m.files.map { (file: $0, ids: own($0, m)) } }
+        // 编号已经不在了的那几份
+        let left = known.filter { k in now.allSatisfy { $0.isDisjoint(with: k.ids) } }.map(\.file)
+        var m = self, used = Set<String>()
         m.key = old
-        m.files = files.map { f in
+        m.files = zip(files, now).map { f, ids in
             var f = f
-            let ids = own(f, self), was = known.filter { !$0.ids.isDisjoint(with: ids) }.map(\.file)
-            let one = was.first { $0.key == old } ?? was.first { !$0.key.contains("~") } ?? was.first
-            // 就是拿来问的那个编号的，照它自己的：人可能正停在它的详情页上
-            if f.key != key || one != nil { f.key = one?.key ?? "\(old)~\(f.source ?? "")" }
-            if let item = one?.item, let i = f.item, !ids.contains(i) { f.item = item }
+            let mine = known.filter { !$0.ids.isDisjoint(with: ids) }
+            var was = mine.map(\.file)
+            // 服务器没说这一份是哪个条目、以前知道的：照以前的。以前也不知道的不能照搬，那个编号可能已经没有了
+            if let i = f.item, !ids.contains(i), let k = mine.first(where: { k in k.file.item.map(k.ids.contains) ?? false }) { f.item = k.file.item }
+            // 编号换了，名字和大小都没变的还是那一份：Jellyfin 10.8 上添了一个版本、当头的换了，原来当头的那一份就换了编号
+            if was.isEmpty, f.size != nil { was = left.filter { $0.name == f.name && $0.size == f.size } }
+            // 先是用过的键；就是拿来问的那个编号的，照它自己的：人可能正停在它的详情页上。一个键只给一份
+            let keys = [was.filter { $0.key == old }, was.filter { $0.key != old && !$0.key.contains("~") }, was.filter { $0.key.contains("~") }].flatMap { $0.map(\.key) } + (f.key == key ? [key] : [])
+            f.key = keys.first { !used.contains($0) } ?? "\(old)~\(f.source ?? "")"
+            used.insert(f.key)
             return f
         }
         if let i = m.files.firstIndex(where: { $0.key == old }) { m.files.insert(m.files.remove(at: i), at: 0) }

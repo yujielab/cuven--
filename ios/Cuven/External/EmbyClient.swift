@@ -4,7 +4,7 @@ import FoundationNetworking        // 只有 Linux 上测的时候要
 #endif
 
 /// Emby 和 Jellyfin 的客户端。Jellyfin 是从 Emby 3.5 分出来的，接口同出一源，一份代码都能用；不一样的地方写在各自用到的那一处。
-/// 这里管认服务器、登录、发请求；清单在 +Catalog，文件名和规格在 +Names，取流和报进度在 +Stream，回应怎么解在 +Wire。
+/// 这里管认服务器、登录、发请求；翻库和找片在 +Browse，用过的那几部在 +Kept，文件名和规格在 +Names，取流和报进度在 +Stream，回应怎么解在 +Wire。
 ///
 /// 地址、证书、跳转归 transport；令牌由这里放进请求头。出错一律抛 ExternalError（取消也是：.cancelled）
 struct EmbyClient: Sendable {

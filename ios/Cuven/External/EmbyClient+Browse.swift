@@ -154,14 +154,22 @@ extension EmbyClient {
 
     /// 这几部的资料。没有了的不在里面。brief：只要列表用的那几样（看看还在不在、改过没有）
     func titles(_ ids: [String], brief: Bool = false) async throws -> [ExternalTitle] {
-        let chunks = stride(from: 0, to: ids.count, by: 100).map { Array(ids[$0..<min($0 + 100, ids.count)]) }
         // 一部片有几个版本的，Jellyfin 的列表里只有当头的那个：10.8 上别的几个种类写的是 Video
         let types = kind == .jellyfin ? "Movie,Series,Video" : "Movie,Series"
-        let out = try await two(chunks) { try await self.list([("Ids", $0.joined(separator: ","))], types, limit: $0.count, full: !brief).titles }.flatMap { $0 }
+        var out: [ExternalTitle] = [], seen = Set<String>(), lack = ids
+        while !lack.isEmpty {
+            let chunks = stride(from: 0, to: lack.count, by: 100).map { [lack] i in Array(lack[i..<min(i + 100, lack.count)]) }
+            let got = try await two(chunks) { try await self.list([("Ids", $0.joined(separator: ","))], types, limit: $0.count, full: !brief).titles }
+                .flatMap { $0 }.filter { seen.insert($0.key).inserted }
+            out += got
+            let left = lack.filter { !seen.contains($0) }, more = left.count < lack.count
+            lack = left
+            // 几个编号其实是同一部的（几个版本、分在两块盘上的剧），Emby 4.10 一起问只回一个：没回来的再问，问到没有新的为止
+            if kind == .jellyfin || !more { break }
+        }
         guard kind == .jellyfin else { return out }
-        // 新的连这样也不给：看到一半的那一份，后来添了更清楚的、不当头了，得拿它的编号单独问，不然就当成没有了
-        let there = Set(out.map(\.key)), lack = Array(ids.filter { !there.contains($0) }.prefix(100))
-        return out + (try await two(lack) { try await self.one($0, full: !brief) }).compactMap { $0 }
+        // 新的 Jellyfin 连这样也不给：看到一半的那一份，后来添了更清楚的、不当头了，得拿它的编号单独问，不然就当成没有了
+        return out + (try await two(Array(lack.prefix(100))) { try await self.one($0, full: !brief) }).compactMap { $0 }
     }
 
     private func one(_ id: String, full: Bool) async throws -> ExternalTitle? {
@@ -197,6 +205,8 @@ extension EmbyClient {
                 out.append(one)
             }
         }
+        // 服务器说一季都没有、每季都是 0 集，集却可能是有的：只有这时多问一句，按集来归
+        if out.isEmpty, unknown == nil { (out, unknown) = try await gathered(show) }
         // 没写第几季的：只有它就当第 1 季，不然放进特别篇那一格
         if var one = unknown {
             let used = Set(out.map(\.number))
@@ -204,6 +214,23 @@ extension EmbyClient {
             out.append(one)
         }
         return out.sorted { $0.number < $1.number }
+    }
+
+    /// 整部剧的集按季号归成几季，和没写第几季的那些。问不到就当没有：多问的这一句不能让本来好好的也出错（取消了的照样停）
+    private func gathered(_ show: String) async throws -> ([ExternalSeason], ExternalSeason?) {
+        let p: EmbyPage
+        do {
+            p = try Self.decode(try await call("GET", "/Shows/\(Self.escape(show))/Episodes", [("UserId", userId ?? ""), ("EnableUserData", "false"), ("EnableImages", "false"), ("IsMissing", "false")],
+                                               limit: Self.large, turns: 2))
+        } catch ExternalError.cancelled { throw ExternalError.cancelled } catch { return ([], nil) }
+        var out: [ExternalSeason] = [], unknown: ExternalSeason?
+        for (n, l) in Dictionary(grouping: p.items.filter { !$0.isVirtual && ($0.type == nil || $0.type == "Episode") }, by: \.parentNumber) {
+            // 同一集有几份的算一集（episodes 里也是）。分在两块盘上的，同一季的集写着两个季的编号：按季号取
+            let ids = Set(l.map(\.season)), count = Set(l.compactMap(\.number)).count + l.filter { $0.number == nil }.count
+            let one = ExternalSeason(number: n ?? 0, key: ids.count == 1 ? l[0].season : nil, count: count, episodes: [])
+            if n == nil { unknown = one } else { out.append(one) }
+        }
+        return (out, unknown)
     }
 
     /// 一季里的每一集
@@ -340,6 +367,8 @@ extension EmbyClient {
         out.overview = i.overview
         out.director = i.people.first { $0.type == "Director" }?.name
         out.people = people(i, 12)
+        // Jellyfin 10.8 上不当头的那个版本只说得出它自己：别的几份还有没有，不知道
+        if i.type == "Video" { out.brief = true }
         return out
     }
 
