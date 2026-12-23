@@ -153,7 +153,7 @@ final class WatchParty {
     }
 
     enum WatchError: LocalizedError, Equatable {
-        case signedOut, sessionExpired, network, ended, expired, full, notFound, server(String)
+        case signedOut, sessionExpired, network, ended, expired, full, notFound, server(String), refused(String)
         var errorDescription: String? {
             switch self {
             case .signedOut: return L("请先登录。")
@@ -164,6 +164,7 @@ final class WatchParty {
             case .full: return L("房间已满（最多 8 人）。")
             case .notFound: return L("这个邀请已失效。请让对方重新邀请你。")
             case .server: return L("暂时无法使用一起看。请稍后再试。")
+            case .refused(let why): return why
             }
         }
         /// @ 输入框里那一小行（130 点宽、最多两行）用的：英文的整句放不下，连不上、服务出错这两句换成短的（中文不变）
@@ -258,6 +259,10 @@ final class WatchParty {
     @ObservationIgnored private var pendingInvite: String?
     /// 换片源时正在缓冲（房间在等自己）：新片源好了再告诉房间「好了」（以前这一句丢了：大家白等 10 秒，之后再卡也不等了）
     @ObservationIgnored private var pendingBufferOff = false
+    /// 自己换了季，借出去的那一份正在换（换好了才告诉大家）：这当中房间说的还是上一集，先不听。ready：换好了，等着发
+    @ObservationIgnored private var switching: (media: Media, ready: Bool)?
+    /// 第几次建房：建到一半取消、又点了一次的，前一次回来就不算了
+    @ObservationIgnored private var hosting = 0
 
     @ObservationIgnored weak var model: AppModel?
 
@@ -405,10 +410,21 @@ final class WatchParty {
 
     /// 详情页按住「播放」、在 @ 输入框里发出邀请（用户要求 2026-12-18）：还没有这部片的房间就先悄悄建一个（不弹等候室），
     /// 再按用户名或电子邮件邀请；邀请成了打开等候室（看着谁进来、一起开始）。不成返回说给人听的一句（输入框里抖一下、显示它）
-    func hostAndInvite(_ req: PlayRequest, poster: URL?, model: AppModel, to: String) async -> String? {
+    ///
+    /// 自己服务器上的（Emby / Jellyfin）：片库里有同一部的就用片库的；没有的，同意过以后把服务器借给 Cuven 云端（ExternalShare）
+    func hostAndInvite(_ given: PlayRequest, poster: URL?, model: AppModel, to: String) async -> String? {
         if DemoData.enabled { return L("演示模式下无法使用一起看。") }
-        // 外接影片只有这台设备连得上那台服务器（详情页上本来就没有这个入口）
-        if ExternalPath.isExternal(req.path) { return L("无法一起看这部影片。") }
+        var req = given
+        let external = ExternalPath.isExternal(given.path)
+        if external {
+            if let own = await ExternalShare.shared.library(for: given, model) {
+                req = own
+            } else if let no = ExternalShare.shared.refusal(given) {
+                return no
+            } else if await !ExternalCloud.shared.consent() {
+                return L("已取消。")
+            }
+        }
         // 遥测：发起一起看
         Telemetry.shared.event("watchparty", "host")
         if !(inRoom && phase != .watching && media?.path == req.path && code != nil) {
@@ -418,29 +434,63 @@ final class WatchParty {
             ownRequest = req
             phase = .joining
             lastError = nil
-            media = Media(path: req.path, title: wireTitle(req), poster: poster?.absoluteString ?? req.artwork, subtitle: req.subtitle,
+            let art = poster?.absoluteString ?? req.artwork
+            media = Media(path: req.path, title: wireTitle(req), poster: external ? Self.publicArt(poster?.absoluteString) ?? Self.publicArt(req.artwork) : art, subtitle: req.subtitle,
                           kind: req.seriesPath == nil ? "movie" : "episode", seriesPath: req.seriesPath, episode: req.episode)
-            if let e = await createRoom() { return e }
+            if let e = await createRoom(lending: ExternalPath.isExternal(req.path) ? req : nil) { return e }
         }
         if let e = await invite(to) { return e }
         WatchLobby.present()
         return nil
     }
 
-    /// 建房（不弹等候室）：成了返回 nil
-    private func createRoom() async -> String? {
+    /// 用户自己服务器上的海报、剧照：地址不发给别人。只有 TMDB 和 Cuven 自己的能发
+    nonisolated static func publicArt(_ s: String?) -> String? {
+        guard let s, let u = URL(string: s), u.scheme == "https", u.user == nil, let h = u.host?.lowercased(),
+              h == "image.tmdb.org" || h == "cuven.us" || h.hasSuffix(".cuven.us") else { return nil }
+        return s
+    }
+
+    /// 建房（不弹等候室）：成了返回 nil。lending：这一部在自己的服务器上，连同借用的那一份一起交
+    private func createRoom(lending: PlayRequest? = nil) async -> String? {
         guard let m = media else { return WatchError.network.inlineDescription }
+        hosting += 1
+        let mine = hosting
+        var here: Bool { mine == hosting && phase == .joining && code == nil && media?.path == m.path }
         do {
-            let data = try await call("POST", "v1/rooms", body: ["media": Self.json(m)])
-            guard phase == .joining, code == nil, media?.path == m.path else { return L("已取消。") }
+            var body: [String: Any] = ["media": Self.json(m)]
+            if let lending {
+                body["share"] = try await ExternalShare.shared.lend(lending)
+                guard here else {
+                    if mine == hosting { ExternalShare.shared.release(over: true) }
+                    return L("已取消。")
+                }
+            }
+            // 云端要先连过去验一遍，慢的服务器得等一等
+            let data = try await call("POST", "v1/rooms", body: body, timeout: lending == nil ? 15 : 40)
+            guard here else {
+                if lending != nil, mine == hosting { ExternalShare.shared.release(over: true) }
+                return L("已取消。")
+            }
             guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any], let c = o["code"] as? String else { throw WatchError.network }
             code = c
+            if lending != nil { ExternalShare.shared.placed(in: c) }
             connect()
-            return nil
+            return lending == nil ? nil : await lendingTaken(m.path, c)
         } catch {
-            if phase == .joining, code == nil { teardown() }
-            return ((error as? WatchError) ?? .network).inlineDescription
+            if here { teardown() }
+            return (error as? ExternalShare.Trouble)?.text ?? ((error as? WatchError) ?? .network).inlineDescription
         }
+    }
+
+    /// 借出去的要等房间服务说收下了才邀请人：后台还不会借的话，对方进来放不了
+    private func lendingTaken(_ path: String, _ room: String) async -> String? {
+        for _ in 0..<150 where code == room && meID == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        guard code == room else { return lastError ?? L("已取消。") }
+        if meID != nil, ExternalShare.shared.has(path) { return nil }
+        let why: WatchError = meID == nil ? .network : .server("")
+        leaveQuietly()
+        return why.inlineDescription
     }
 
     /// @ 邀请一个人（用户名或电子邮件，前面的 @ 可带可不带）：账户服务认人、发邀请邮件，对方 App 开着就马上弹出。
@@ -691,6 +741,13 @@ final class WatchParty {
 
     /// App 打开、登录着：上次是在一起看里被系统杀掉的话，问一句要不要回去（只问这一次；里面没人了、结束了就不问）
     func offerReturn(user: String?, model: AppModel) {
+        // 上次借出去的服务器：那个房间没了的话，令牌登出一次
+        Task {
+            await ExternalShare.shared.sweep { room in
+                if case .failure(let e) = await self.info(code: room) { return [.ended, .notFound].contains(e) }
+                return false
+            }
+        }
         guard !inRoom, !DemoData.enabled, let r = lastRoom else { return }
         guard r.uid == user else {
             forgetRoom(r.code)
@@ -755,6 +812,30 @@ final class WatchParty {
         return r
     }
 
+    /// 借来的影片没得放了（一起看结束了、对方收回了）：播放器关掉，说一声
+    private func loanOver(_ why: String) {
+        PlayerCoordinator.shared.loanEnded(why)
+    }
+
+    /// 自己手上正靠房间借着放
+    private var borrowing: Bool { phase == .watching && ExternalShare.shared.isBorrowed(attachedPath ?? media?.path) }
+
+    /// 房间里放的在对方的服务器上，自己没有那台服务器、清单里也没有：放不了
+    private func unplayable(_ m: Media?) -> Bool {
+        guard let m, ExternalPath.isExternal(m.path) else { return false }
+        return !ExternalShare.shared.has(m.path) && !ExternalShare.shared.owns(m.path)
+    }
+
+    /// 对方收回了：离开。回去也放不了，不留「回到一起看」
+    private func shareGone() {
+        let watching = phase == .watching, room = code
+        leave()
+        forgetRoom(room)
+        if let room { WatchInboxStore.shared.drop(code: room) }
+        let why = L("对方已停止分享这部影片。")
+        if watching { loanOver(why) } else { lastError = why }
+    }
+
     private func leaveQuietly() {
         if inRoom {
             sendJSON(["t": aloneHost ? "end" : "bye"])
@@ -763,8 +844,11 @@ final class WatchParty {
         teardown()
     }
 
-    private func teardown() {
-        if phase == .watching, let p = player {
+    /// keepLoan：只是连不上了，房间还在：借出去的不收回，朋友接着看
+    private func teardown(keepLoan: Bool = false) {
+        // 等候室里先打开好的，没进播放器就散了：不留着
+        if phase == .lobby || phase == .joining, ExternalPath.isExternal(media?.path), !PlayerCoordinator.shared.isOpen { ExternalPlayback.shared.closed() }
+        if phase == .watching, !borrowing, let p = player {
             // 正停着等大家准备、等人缓冲：自己接着放（不会因为房间没了一直停着）
             let waiting = !state.playing && (preparing || state.cause == "wait")
             let front = !systemHeld && (UIApplication.shared.applicationState == .active || offscreenOK)
@@ -775,6 +859,8 @@ final class WatchParty {
                 && (state.playing || PlayerLoadingOverlay.shared.isShowing) && front
             if loading { PlayerCoordinator.shared.releaseHold() } else if waiting || aligning { p.play() }
         }
+        ExternalShare.shared.release(over: !keepLoan)
+        switching = nil
         socketGen += 1
         joinWatchdog?.cancel()
         joinWatchdog = nil
@@ -841,7 +927,7 @@ final class WatchParty {
 
     // MARK: HTTP
 
-    private func call(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> Data {
+    private func call(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: Double = 15) async throws -> Data {
         let token: String
         switch await TokenBroker.shared.token() {
         case .success(let t): token = t
@@ -850,7 +936,7 @@ final class WatchParty {
         }
         var r = URLRequest(url: Self.base.appendingPathComponent(path))
         r.httpMethod = method
-        r.timeoutInterval = 15
+        r.timeoutInterval = timeout
         r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {
             r.httpBody = try? JSONSerialization.data(withJSONObject: body)
@@ -889,6 +975,15 @@ final class WatchParty {
 
     private static func error(status: Int, data: Data?) -> WatchError {
         let o = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        // 借用服务器的那几种：只认码，话自己说
+        switch o?["error"] as? String {
+        case "share_unreachable": return .refused(L("Cuven 云端无法连接此服务器，无法一起看。"))
+        case "share_mismatch": return .refused(L("此地址上的服务器已更换，无法一起看。请在「我的服务器」中重新登录。"))
+        case "share_refused": return .refused(L("服务器拒绝了 Cuven 云端的访问，无法一起看。"))
+        case "share_invalid": return .refused(L("无法一起看这部影片。"))
+        case "update_required": return .refused(L("请先更新 Cuven，再加入这次一起看。"))
+        default: break
+        }
         switch (status, o?["error"] as? String) {
         case (401, _): return .signedOut
         case (404, _): return .notFound
@@ -934,7 +1029,8 @@ final class WatchParty {
             guard gen == self.socketGen else { return }
             // 带上这台设备的编号：同一个账户的几台设备各算一个人，不会互相挤掉
             var comps = URLComponents(url: Self.base.appendingPathComponent("v1/rooms/\(code)/ws"), resolvingAgainstBaseURL: false)
-            comps?.queryItems = [URLQueryItem(name: "d", value: Self.deviceID)]
+            // x=1：这个 App 会放借来的影片（朋友服务器上的）
+            comps?.queryItems = [URLQueryItem(name: "d", value: Self.deviceID), URLQueryItem(name: "x", value: "1")]
             guard let url = comps?.url else { return }
             var r = URLRequest(url: url)
             r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -1014,7 +1110,7 @@ final class WatchParty {
         loosened = true
         reconnecting = false
         guard phase == .watching else { return }
-        toast(L("和一起看的连接断开了。你可以先继续看，连上以后会跟上大家。"))
+        toast(borrowing ? L("和一起看的连接断开了。连上以后会继续播放。") : L("和一起看的连接断开了。你可以先继续看，连上以后会跟上大家。"))
         let waiting = preparing || (!state.playing && state.cause == "wait")
         guard let p = player, !systemHeld, waiting || (state.playing && armedAt == nil) else { return }
         if waiting { state = PlayState(playing: true, pos: state.pos, at: serverNow(), cause: "resume", seq: state.seq) }
@@ -1030,11 +1126,13 @@ final class WatchParty {
     }
 
     private func fail(_ e: WatchError) {
-        let wasWatching = phase == .watching
+        let wasWatching = phase == .watching, borrowed = borrowing
         // 结束了、过期了：没有可回去的；只是连不上的留着（下次打开 App、详情页上还能回去）
         if [.ended, .expired, .notFound].contains(e) { forgetRoom(code) }
-        teardown()
-        if wasWatching {
+        teardown(keepLoan: [.network, .sessionExpired].contains(e))
+        if borrowed {
+            loanOver(e.errorDescription ?? L("这次一起看已结束。"))
+        } else if wasWatching {
             showNotice(e == .network ? L("已断开与一起看的连接。你可以继续观看。") : e == .ended ? L("这次一起看已结束。你可以继续观看。") : (e.errorDescription ?? L("已离开一起看。")))
         } else {
             lastError = e.errorDescription
@@ -1109,6 +1207,10 @@ final class WatchParty {
             let you = o["you"] as? [String: Any]
             meID = you?["id"] as? String
             meUID = (you?["uid"] as? String) ?? meID
+            if let c = code {
+                let host = ((o["room"] as? [String: Any])?["host"] as? [String: Any])?["id"] as? String
+                ExternalShare.shared.take(o["share"] as? [String: Any], room: c, host: host != nil && host == meUID)
+            }
             if let room = o["room"] as? [String: Any] {
                 hostID = (room["host"] as? [String: Any])?["id"] as? String
                 started = room["started"] as? Bool ?? started
@@ -1126,11 +1228,25 @@ final class WatchParty {
             state = Self.state(from: o["state"] as? [String: Any])
             // 断线期间房间里可能有人动过：放着的话第一次量到差得多就马上跟过去
             stateFresh = true
+            // 断线时自己正在换季：还是自己这一集，换好了的现在发
+            if let s = switching {
+                media = s.media
+                state = PlayState(playing: false, pos: 0, at: serverNow(), byID: meID, cause: "media", seq: state.seq)
+                if s.ready { sendJSON(["t": "media", "media": Self.json(s.media)]) }
+            }
             startPing(socketGen)
             joinWatchdog?.cancel()
             joinWatchdog = nil
             if phase == .joining { phase = .lobby }
+            if !isHost, unplayable(media) {
+                shareGone()
+                return
+            }
             rememberRoom()
+            // 自己服务器、朋友服务器上的，打开比片库慢：在等候室里先打开好，开始时不让大家等
+            if phase == .lobby, let m = media, ExternalPath.isExternal(m.path), !PlayerCoordinator.shared.isOpen {
+                ExternalPlayback.shared.prepare(m.path, name: request(for: m).name)
+            }
             // 第一次进来：收件箱里的这一条这时才收起（以前点「加入」就收，加入没成的话就再也找不回来）
             if !again, let c = code { WatchInboxStore.shared.joined(code: c) }
             // 房间已经在放 / 在准备开播：直接进播放器跟上大家（加入页按住时先留在加入页放波纹，见 holdJoin）
@@ -1145,7 +1261,8 @@ final class WatchParty {
                 // 只在重新连上时做：第一次进来由上面的 enterPlayer 开播放器（等候室收起以后）。以前第一次进来这里也开一遍——
                 // 等候室还没收完就去弹播放器，收完又开一遍：片子准备两次，触感、统计都多记一次
                 if again, let m = media, attachedPath != m.path {
-                    if let mine, alone, mine.path == attachedPath, mine.seriesPath != nil, mine.seriesPath == m.seriesPath {
+                    if let mine, alone, mine.path == attachedPath, mine.seriesPath != nil, mine.seriesPath == m.seriesPath,
+                       !ExternalPath.isExternal(mine.path) || ExternalShare.shared.has(mine.path) {
                         catchUpEpisode(mine, long: old.long)
                     } else if let model {
                         PlayerCoordinator.shared.follow(request(for: m), model: model)
@@ -1157,7 +1274,13 @@ final class WatchParty {
                 reportLoadedIfReady()
             }
             WatchOverlay.shared.update()
+        case "share":
+            guard let c = code else { return }
+            ExternalShare.shared.take(o["share"] as? [String: Any], room: c, host: isHost)
+            // 收回了：靠它放的、还没开始放的都放不了了
+            if !isHost, o["share"] as? [String: Any] == nil, borrowing || unplayable(media) { shareGone() }
         case "state":
+            if switching != nil { return }
             let s = Self.state(from: o["state"] as? [String: Any])
             if let pid = pendingID {
                 if s.id == pid {
@@ -1185,6 +1308,7 @@ final class WatchParty {
         case "media":
             guard let m = Self.media(from: o["media"] as? [String: Any]) else { return }
             let by = o["by"] as? [String: Any]
+            switching = nil
             media = m
             started = true
             rememberRoom()
@@ -1279,15 +1403,27 @@ final class WatchParty {
             }
         case "ended":
             let by = (o["by"] as? [String: Any])?["name"] as? String
-            let wasWatching = phase == .watching
+            let wasWatching = phase == .watching, borrowed = borrowing
             forgetRoom(code)
             teardown()
-            if wasWatching {
+            if borrowed {
+                loanOver(by.map { L("\($0) 结束了一起看。") } ?? L("这次一起看已结束。"))
+            } else if wasWatching {
                 showNotice(by.map { L("\($0) 结束了一起看。你可以继续观看。") } ?? L("这次一起看已结束。你可以继续观看。"))
             } else {
                 lastError = by.map { L("\($0) 结束了一起看。") } ?? L("这次一起看已结束。")
             }
         case "error":
+            // 这个版本放不了对方服务器上的影片：说完它就断开，不再重连
+            if o["code"] as? String == "update_required" {
+                fail(.refused(L("请先更新 Cuven，再加入这次一起看。")))
+                return
+            }
+            // 换季时房间没收下新的那一集
+            if switching != nil, o["code"] as? String == "not_shared" {
+                switchFailed(L("无法一起看这部影片。"))
+                return
+            }
             // 服务器的原话是中文的（发得太快、只有发起人能结束）：界面是英文时换成英文表里的那句
             if let m = o["message"] as? String { toast(L10n.t(m)) }
         default:
@@ -1369,18 +1505,69 @@ final class WatchParty {
         guard phase == .watching, !loosened, let m = media else { return nil }
         if req.path == m.path { return (expected(), true) }
         // 自己换到同一部剧的另一集（「下一集」、播完接着放）：大家从这一集开头一起开始
-        if let s = req.seriesPath, s == m.seriesPath { return (0, true) }
+        if changesEpisode(req, from: m) { return (0, true) }
         return nil
     }
 
     /// 一起看连续剧时，播完这一集不关播放器（等房间换到下一集；从邀请链接进来的人自己没有「下一集」）
     var staysAtEnd: Bool { phase == .watching && media?.seriesPath != nil }
 
+    /// 是不是自己换到了同一部剧的另一集。在服务器上的：清单里有的谁都能换；换了季、清单里没有的，只有发起人能（要重新借一份）
+    private func changesEpisode(_ req: PlayRequest, from m: Media) -> Bool {
+        guard let s = req.seriesPath, req.path != m.path else { return false }
+        guard ExternalPath.isExternal(req.path) else { return s == m.seriesPath }
+        return ExternalShare.sameShow(s, m.seriesPath) && (ExternalShare.shared.has(req.path) || (isHost && ExternalShare.shared.owns(req.path)))
+    }
+
+    /// 换了季：先把借出去的那一份换掉，成了再告诉大家换集。这当中自己停在开头等
+    private func relend(_ req: PlayRequest, _ m: Media) {
+        guard let code else { return }
+        switching = (m, false)
+        Task {
+            var why: String?
+            for turn in 1... {
+                do {
+                    guard await ExternalCloud.shared.consent() else { throw ExternalShare.Trouble(text: L("一起看已结束。")) }
+                    let share = try await ExternalShare.shared.lend(req)
+                    guard self.code == code, switching?.media == m else { return }
+                    _ = try await call("PUT", "v1/rooms/\(code)/share", body: ["share": share], timeout: 40)
+                    why = nil
+                    break
+                } catch {
+                    why = (error as? ExternalShare.Trouble)?.text ?? ((error as? WatchError) ?? .network).errorDescription
+                }
+                // 正断着网：过一会儿再来，连上了还不行才算
+                guard !connected, turn < 20 else { break }
+                try? await Task.sleep(for: .seconds(3))
+                guard self.code == code, switching?.media == m else { return }
+            }
+            guard self.code == code, switching?.media == m else { return }
+            if let why {
+                switchFailed(why)
+            } else {
+                switching?.ready = true
+                // 断着的话，连上以后再发（见 "welcome"）
+                if connected { sendJSON(["t": "media", "media": Self.json(m)]) }
+                // 房间一直没换过来：不再等，免得以后的都不听
+                try? await Task.sleep(for: .seconds(10))
+                if self.code == code, connected, switching?.media == m { switchFailed(WatchError.network.errorDescription ?? "") }
+            }
+        }
+    }
+
+    /// 换季没换成：自己接着看，离开一起看
+    private func switchFailed(_ why: String) {
+        switching = nil
+        leave()
+        showNotice(why)
+    }
+
     /// PlayerCoordinator 换上了一个片源（开播、换集、换版本、自动恢复都会走这里）
     func attached(player p: AVPlayer, item: AVPlayerItem, request: PlayRequest) {
         guard phase == .watching else { return }
         if let m = media, request.path != m.path {
-            if let s = request.seriesPath, s == m.seriesPath {
+            let outside = ExternalPath.isExternal(request.path)
+            if let s = request.seriesPath, changesEpisode(request, from: m) {
                 // 自己换了一集：告诉大家一起换（大家准备好再一起放）
                 let nm = Media(path: request.path, title: wireTitle(request), poster: m.poster, subtitle: request.subtitle,
                                kind: "episode", seriesPath: s, episode: request.episode)
@@ -1388,8 +1575,8 @@ final class WatchParty {
                 pendingID = nil
                 // 断了很久、自己看自己的：自己接着放，连上以后再说（见 catchUpEpisode）
                 state = PlayState(playing: loosened, pos: 0, at: serverNow(), byID: meID, cause: "media", seq: state.seq)
-                sendJSON(["t": "media", "media": Self.json(nm)])
-            } else if wireTitle(request) != m.title || ExternalPath.isExternal(request.path) {
+                if outside, !ExternalShare.shared.has(request.path) { relend(request, nm) } else { sendJSON(["t": "media", "media": Self.json(nm)]) }
+            } else if wireTitle(request) != m.title || (outside && request.seriesPath != nil) {
                 // 在一起看的播放器里开始看别的片子（半折面板的「继续观看」）：离开这次一起看（别人接着看原来那部）
                 leave()
                 showNotice(L("你开始观看其他影片，已离开一起看。"))
@@ -2526,8 +2713,11 @@ final class WatchParty {
 
     /// 照房间里这一部开播：片名换成自己这边界面语言的（房间里传的是中文名），副标题照旧是数据
     func request(for m: Media) -> PlayRequest {
-        PlayRequest(path: m.path, name: (m.path as NSString).lastPathComponent, title: displayTitle(m), subtitle: m.subtitle,
-                    artwork: m.poster, seriesPath: m.seriesPath, episode: m.episode)
+        var r = PlayRequest(path: m.path, name: ExternalShare.shared.name(of: m.path) ?? (m.path as NSString).lastPathComponent, title: displayTitle(m), subtitle: m.subtitle,
+                            artwork: m.poster, seriesPath: m.seriesPath, episode: m.episode)
+        // 朋友服务器上的：后面几集照房间的清单排
+        if ExternalPath.isExternal(m.path) { r.queue = ExternalShare.shared.queue(after: r) }
+        return r
     }
 
     /// 服务器给没有名字的账户填的是「朋友」（watch/worker.js）：当成没有名字，外面按界面语言写「朋友」/ Friend

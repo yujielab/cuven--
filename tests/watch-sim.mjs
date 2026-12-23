@@ -2,6 +2,7 @@
 // （带网络延迟、起步快慢、缓冲、锁屏、断网），一个场景一个进程，一起跑，两分钟左右。
 // 用法：SWIFTC=<swiftc> node tests/watch-sim.mjs [仓库目录] [只跑的场景，例如 basics:19,alone:3]
 //   basics：校时、对齐、开播、拖进度条、卡顿、换输出、重连……
+//   external：自己服务器上的影片（借出、借来、换季、收回、断线）
 //   alone：只剩自己（锁屏、来电、卡住）、投到电视、断线（短的、超过 90 秒、当中换集）、离开再回去
 // 机器很忙时（负载比核数高很多）个别场景会差出容差：单独再跑一遍那几个
 import fs from 'node:fs';
@@ -13,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const ROOT = path.resolve(args.find(a => fs.existsSync(path.join(a, 'ios'))) || path.join(HERE, '..'));
-const only = (args.find(a => /^(basics|alone):/.test(a)) || '').split(',').filter(Boolean);
+const only = (args.find(a => /^(basics|alone|external):/.test(a)) || '').split(',').filter(Boolean);
 const swiftc = process.env.SWIFTC || 'swiftc';
 if (spawnSync(swiftc, ['--version']).status !== 0) { console.log('watch-sim: 找不到 swiftc，跳过（环境变量 SWIFTC 指定在哪）'); process.exit(0); }
 
@@ -25,6 +26,8 @@ const engine = src('WatchParty.swift').replace(/^import (AVFoundation|UIKit)$/gm
   + '\n' + fs.readFileSync(path.join(HERE, 'watch-sim/Hooks.swift'), 'utf8');
 fs.writeFileSync(path.join(dir, 'WatchParty.swift'), engine);
 fs.writeFileSync(path.join(dir, 'WatchSync.swift'), src('WatchSync.swift'));
+// 借用服务器的路径、清单和票：用真的那几份
+const external = ['Core/Obfuscation.swift', 'Core/TitleText.swift', 'External/ExternalModels.swift', 'External/ExternalLoan.swift'].map(f => path.join(ROOT, 'ios/Cuven', f));
 
 const run = (cmd, a, opt = {}) => new Promise(done => {
   let out = '';
@@ -34,7 +37,7 @@ const run = (cmd, a, opt = {}) => new Promise(done => {
   p.on('close', code => done({ code, out }));
 });
 
-const kinds = { basics: [], alone: [] };
+const kinds = { basics: [], alone: [], external: [] };
 await Promise.all(Object.keys(kinds).map(async k => {
   const m = path.join(dir, k);
   fs.mkdirSync(m);
@@ -43,8 +46,7 @@ await Promise.all(Object.keys(kinds).map(async k => {
   // 有哪些场景：一行一个「(编号, "标题", {」
   kinds[k] = [...main.matchAll(/^ {4}\((\d+), "/gm)].map(x => +x[1]);
   const r = await run(swiftc, ['-swift-version', '5', '-Onone', '-o', path.join(m, 'sim'),
-    path.join(HERE, 'watch-sim/Stubs.swift'), path.join(HERE, 'watch-sim/Net.swift'),
-    ...['External/ExternalModels.swift', 'Core/TitleText.swift', 'Core/Obfuscation.swift'].map(f => path.join(ROOT, 'ios/Cuven', f)), path.join(dir, 'WatchParty.swift'), path.join(dir, 'WatchSync.swift'), path.join(m, 'main.swift')]);
+    path.join(HERE, 'watch-sim/Stubs.swift'), path.join(HERE, 'watch-sim/Net.swift'), path.join(dir, 'WatchParty.swift'), path.join(dir, 'WatchSync.swift'), ...external, path.join(m, 'main.swift')]);
   if (r.code !== 0) { console.log(`✗ ${k} 编不过\n` + r.out.split('\n').filter(l => /error:/.test(l)).slice(0, 20).join('\n')); process.exit(1); }
 }));
 

@@ -144,7 +144,7 @@ final class ExternalPlayback {
     private func make(_ path: String, name: String, key: String, convert: Bool, kept: ExternalStore.Opened? = nil) async throws -> Session {
         let mine = round, t0 = Date()
         var opened: ExternalStore.Opened
-        if let kept { opened = kept } else { opened = try await ExternalStore.shared.open(path, name: name) }
+        if let kept { opened = kept } else { opened = try await ExternalShare.shared.open(path, name: name) }
         let token = PrecacheServer.newToken()
         let s: Session
         var film: ExternalFilm?

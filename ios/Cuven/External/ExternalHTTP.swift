@@ -58,6 +58,8 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     /// WebDAV 的用户名密码。Emby / Jellyfin 是 nil：它们的令牌由客户端放在请求头里
     private let login: (user: String, password: String)?
     private let trusted: String?
+    /// 一起看借来的：地址和票由它换（ExternalLoan）。建好就定下，不再改
+    var loan: ExternalLoan?
     private var digest: DigestAuth?
     /// http 上已经问过服务器要哪种验证了
     private var asked = false
@@ -76,7 +78,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private let folder: String
 
     /// 这些头只能给用户自己的服务器
-    private static let secrets = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "Cookie"]
+    private static let secrets = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "Cookie", ExternalLoan.header]
 
     static let userAgent: String = {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"
@@ -180,6 +182,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
 
     /// 回应头到了就返回，身子接着收
     func open(_ request: URLRequest) async throws -> ExternalBody {
+        if let loan { return try await loan.open(request, status: { $0.response.statusCode }, drop: { $0.cancel() }) { try await self.start($0) } }
         let body = try await start(request)
         guard again(body) else { return body }
         // 401 的说明很短：收完它，这条连接还能接着用
