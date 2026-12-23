@@ -4,7 +4,7 @@
 // 查的是：TS、AVI、WMV… 由引擎拆的那条路，登录（Basic、Digest）、口令不外泄、跳到网盘直链、传一半断掉、原文件和放出来的一帧不差、外挂字幕、拖动进度、服务器转码那条路的字幕。
 // 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书、几种音轨、大文件读得慢时按不按得住：这些 Linux 上没有。
 // 各家服务器的目录、认名字、Emby / Jellyfin 的接口、MKV 和 MP4 的细节各有自己的测试。没有 swiftc 或 ffmpeg 就跳过。
-//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / copies / tracks / online / refused：只查引擎、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
+//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / discs / copies / tracks / online / refused：只查引擎、光盘镜像、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
 //   CUVENTX_LIB：libCuvenTx.a 在哪个目录（ios/Vendor/CuvenTx/build.sh 编的，Mac 上 CUVENTX_SLICES=macosx），有就连本机转音轨一起查
 //   CUVENVX_LIB：libCuvenVx.a 在哪个目录（ios/Vendor/CuvenVx/build.sh，同上），有就连 TS、AVI、WMV… 一起查
 import crypto from 'node:crypto';
@@ -17,6 +17,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Dav } from './external/dav.mjs';
 import { WORDS, sup } from './external/caption.mjs';
+import * as Disc from './external/disc.mjs';
 
 const MAC = process.platform === 'darwin', LIB = process.env.CUVENTX_LIB && path.resolve(process.env.CUVENTX_LIB), VX = process.env.CUVENVX_LIB && path.resolve(process.env.CUVENVX_LIB);
 const HERE = path.dirname(fileURLToPath(import.meta.url)), EXT = path.join(HERE, '../ios/Cuven/External');
@@ -35,7 +36,7 @@ async function build() {
   if (process.env.EXTERNAL_BIN) return;
   const list = d => fs.readdirSync(d).filter(f => f.endsWith('.swift')).map(f => path.join(d, f));
   // 只有 App 里才有的那几个不编：界面、存储、系统的播放器。写回应的那个（ExternalRoute）要 Network 框架，Mac 上才有
-  const sources = [...list(EXT).filter(f => !(MAC ? /(External(Playback|Parts|More|Share|Gift|Shelf|Store(\+\w+)?|Browse|Cloud\w*)|EmbyClient\+(State|Share))\.swift$/ : /(External(Playback|Parts|More|Share|Gift|Route|Shelf|Store(\+\w+)?|Browse|Cloud\w*)|EmbyClient\+(State|Share))\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')), ...list(path.join(HERE, 'external')), path.join(EXT, '../Core/TitleText.swift')];
+  const sources = [...list(EXT).filter(f => !(MAC ? /(External(Playback|Parts|More|Share|Gift|Shelf|Store(\+\w+)?|Browse|Cloud\w*|Pages|Pool\w*)|EmbyClient\+(State|Share))\.swift$/ : /(External(Playback|Parts|More|Share|Gift|Route|Shelf|Store(\+\w+)?|Browse|Cloud\w*|Pages|Pool\w*)|EmbyClient\+(State|Share))\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')), ...list(path.join(HERE, 'external')), path.join(EXT, '../Core/TitleText.swift')];
   const r = await sh(swiftc, ['-swift-version', '5', '-Onone', '-module-name', 'external', '-module-cache-path', at('mc'), '-o', bin, ...sources,
     ...LIB ? ['-I', path.join(HERE, '../ios/Vendor/CuvenTx/include'), '-L', LIB, '-lCuvenTx', '-lm'] : [],
     ...VX ? ['-I', path.join(HERE, '../ios/Vendor/CuvenVx/include'), '-L', VX, '-lCuvenVx', '-lm', ...MAC ? [] : ['-lpthread']] : []], 300_000);
@@ -745,6 +746,84 @@ async function engine() {
   app.end(); dav.close();
 }
 
+// ── 光盘镜像（ISO）：镜像里的正片自己找出来放 ─────────────────────
+async function discs() {
+  // 正片分成三段，各有各的时间，接起来是 36 秒
+  const clips = [[0, 12.012, 600], [12.012, 26.026, 600], [26.026, 36.036, 77.5]].map(([a, b, from], i) => ({ a, b, from, file: at(`disc-${i}.m2ts`) }));
+  await Promise.all(clips.filter(c => !fs.existsSync(c.file)).map(({ a, b, from, file }) => sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', `testsrc2=size=960x540:rate=24000/1001,trim=${a}:${b},setpts=PTS-STARTPTS`, ...[440, 660].flatMap(f => ['-f', 'lavfi', '-i', `sine=${f}:sample_rate=48000,atrim=${a}:${b},asetpts=PTS-STARTPTS`]),
+    '-map', '0:v', '-map', '1:a', '-map', '2:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '24', '-bf', '2', '-b:v', '6M', '-c:a', 'ac3', '-b:a', '192k', '-mpegts_m2ts_mode', '1', '-muxdelay', '0', '-output_ts_offset', String(from), '-f', 'mpegts', file])));
+  const l = clips.map(c => Disc.look(c.file)), film = {}, more = { audio: [[0x1100, 0x81, 'zho'], [0x1101, 0x81, 'eng']], marks: [[0, l[0].from], [1, l[1].from + 90000], [2, l[2].from]] };
+  const item = (i, from = l[i].from, to = l[i].to) => ({ clip: `0000${i + 1}`, from, to }), whole = [item(0), item(1), item(2)];
+  film['BDMV/index.bdmv'] = Disc.index();
+  l.forEach((x, i) => { film[`BDMV/STREAM/0000${i + 1}.m2ts`] = fs.readFileSync(clips[i].file); film[`BDMV/CLIPINF/0000${i + 1}.clpi`] = Disc.clip(0x1011, x.keys, x.packets, x.from, x.to); });
+  film['BDMV/PLAYLIST/00800.mpls'] = Disc.playlist(whole, more);
+  // 最长的是同一小段放六十遍的菜单；一样长的还有只有一条声音的、没有章节的；有一份说的那一段根本没有
+  const traps = { 'BDMV/PLAYLIST/01627.mpls': Disc.playlist(Array(60).fill(item(2)), more), 'BDMV/PLAYLIST/00799.mpls': Disc.playlist(whole, { ...more, audio: more.audio.slice(0, 1) }),
+    'BDMV/PLAYLIST/00700.mpls': Disc.playlist(whole, { audio: more.audio }), 'BDMV/PLAYLIST/00900.mpls': Disc.playlist([{ ...item(0, l[0].from, l[0].from + 90 * 45000), clip: '00099' }], more) };
+  // 从两个关键帧中间切进，早两秒切出
+  const mid = Math.floor((l[0].keys[2][0] + l[0].keys[3][0]) / 2), vob = fs.readFileSync(at('film.vob')), half = Math.floor(vob.length / 4096) * 2048;
+  const locked = Buffer.from(film['BDMV/STREAM/00002.m2ts']);
+  for (let i = 0; i < locked.length; i++) if (i % 6144 >= 16) locked[i] ^= 0x5A;
+  const plain = Disc.image(film), images = {
+    'bluray.iso': Disc.image({ ...film, ...traps }, { split: 1 << 20, chain: 6 }), 'cut.iso': Disc.image({ ...film, 'BDMV/PLAYLIST/00800.mpls': Disc.playlist([item(0, mid), item(1, l[1].keys[2][0], l[1].to - 90000), item(2)], more) }),
+    // 索引、列表都没有的：放最大的那一段。外面多套一层文件夹
+    'bare.iso': Disc.image({ 'Disc 1/BDMV/STREAM/00001.m2ts': film['BDMV/STREAM/00001.m2ts'], 'Disc 1/BDMV/STREAM/00002.m2ts': film['BDMV/STREAM/00002.m2ts'] }),
+    'dvd.iso': Disc.image({ 'VIDEO_TS/VTS_01_0.IFO': Disc.info([[0, 'en']], []), 'VIDEO_TS/VTS_01_1.VOB': vob.subarray(0, 80 << 10), 'VIDEO_TS/VTS_02_0.IFO': Disc.info([[0, 'zh']], [['en', 0, 1]]),
+      'VIDEO_TS/VTS_02_0.VOB': vob.subarray(0, 60 << 10), 'VIDEO_TS/VTS_02_1.VOB': vob.subarray(0, half), 'VIDEO_TS/VTS_02_2.VOB': vob.subarray(half) }, { bluray: false }),
+    'loose.iso': Disc.image({ 'readme.txt': Buffer.from('hi'), 'Movie/film.mkv': fs.readFileSync(at('film.mkv')) }, { bluray: false, split: 700 << 10, chain: 5 }),
+    'locked.iso': Disc.image({ 'BDMV/STREAM/00002.m2ts': locked, 'BDMV/CLIPINF/00002.clpi': film['BDMV/CLIPINF/00002.clpi'], 'BDMV/PLAYLIST/00001.mpls': Disc.playlist([item(1)], more) }),
+    'empty.iso': Disc.image({ 'readme.txt': Buffer.from('hi') }), 'torn.iso': plain.subarray(0, 700 << 10), 'junk.iso': Buffer.concat([plain.subarray(0, 40 * 2048), crypto.randomBytes(2 << 20)]),
+  };
+  for (const [f, b] of Object.entries(images)) fs.writeFileSync(at(f), b);
+  const app = new App(), dav = await new Dav(Object.fromEntries(Object.keys(images).map(f => [f, at(f)]))).listen();
+  const open = async f => { const o = await app.ask('raw', { url: `${dav.address}${f}`, user: dav.user, password: dav.pass, transcoding: true }); o.asks = dav.log.filter(e => e.url.includes(f) && e.code === 206).length; return o; };
+  const frames = async (u, map = '0:v') => (await read('ffmpeg', ['-v', 'error', '-i', u, '-map', map, '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p', '-f', 'framehash', '-hash', 'md5', '-'])).out.split('\n').filter(x => x && x[0] !== '#').map(x => x.split(',').at(-1).trim());
+  const times = async (u, s) => (await read('ffprobe', ['-v', 'error', '-select_streams', s, '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', u])).out.trim().split('\n').map(parseFloat).sort((x, y) => x - y);
+  const jumps = (list, step) => list.slice(1).map((x, i) => [list[i], x - list[i]]).filter(([, d]) => Math.abs(d - step) > 0.003), parts = await Promise.all(clips.map(c => frames(c.file)));
+  const same = async (f, want, langs = 'zh,en') => {
+    const t = `光盘 ${f}`, o = await open(f);
+    ok(o.engine && o.index?.audio.map(a => a.lang).join() === langs, `${t}：打得开，声音的语言对`, o);
+    if (o.error) return o;
+    const v = new URL('v.m3u8', o.url).href, [got, vt, a] = await Promise.all([frames(v), times(v, 'v:0'), times(o.url, 'a:0')]);
+    ok(got.length === want.length && got.join() === want.join(), `${t}：画面一个像素都不差，接口上不多不少`, [got.length, want.length, got.findIndex((x, i) => x !== want[i])]);
+    ok(!jumps(vt, 1001 / 24000).length && !jumps(a, 0.032).length && Math.abs(a.at(-1) - vt.at(-1)) < 0.1, `${t}：时间接得上，声音不断`, [jumps(vt, 1001 / 24000).slice(0, 4), jumps(a, 0.032).slice(0, 4), a.at(-1), vt.at(-1)]);
+    return o;
+  };
+  await Promise.all([
+    steps(app, '光盘 bluray.iso', async step => {
+      step('整部读一遍');
+      const o = await same('bluray.iso', parts.flat());
+      if (o.error) return;
+      ok(Math.abs(o.index.duration - 36.036) < 0.001 && o.asks <= 9, '光盘：片长照播放列表，没跑多少趟', [o.index.duration, o.asks]);
+      const c = JSON.parse((await get(new URL('chapters.json', o.url))).text);
+      ok(c.map(x => Math.round(x['start-time'] ?? x.start)).join() === '0,14,26', '光盘：章节', c);
+      step('拖来拖去');
+      await seeking(o.url);
+      step('AVPlayer 放', 0);
+      await watch(app, o.url, '光盘', { audio: ['zh', 'en'] });
+    }),
+    steps(app, '光盘 cut.iso', async step => { step('整部读一遍'); await same('cut.iso', [...parts[0].slice(48), ...parts[1].slice(48, 288), ...parts[2]]); }),
+    steps(app, '光盘 bare.iso', async step => { step('整部读一遍'); await same('bare.iso', parts[1], 'und,und'); }),
+    steps(app, '光盘 dvd.iso', async step => {
+      step('整部读一遍');
+      const o = await open('dvd.iso'), v = o.error ? [] : await times(new URL('v.m3u8', o.url).href, 'v:0'), src = await times(at('film.vob'), 'v:0');
+      ok(o.engine && o.index?.audio.map(a => a.lang).join() === 'zh' && v.length === src.length && !jumps(v, 1001 / 24000).length, '光盘 dvd.iso：放的是正片，一帧不少', [o, v.length, src.length]);
+    }),
+    steps(app, '光盘 loose.iso', async step => {
+      step('整部读一遍');
+      const o = await open('loose.iso'), p = o.error ? { tracks: [] } : await packets(o.url);
+      ok(p.tracks.length === original.mkv.tracks.length && original.mkv.tracks.every(x => p.tracks.includes(x)), '光盘 loose.iso：里面放着的 MKV，一包不差', o.error ? o : [p.n, original.mkv.n]);
+    }),
+    steps(app, '光盘：放不了的', async step => {
+      step('一个一个打开');
+      const want = { 'locked.iso': /encrypted/, 'empty.iso': /unsupported/, 'torn.iso': /unsupported/, 'junk.iso': /unsupported/ };
+      for (const [f, e] of Object.entries(want)) { const o = await open(f); ok(e.test(o.error ?? ''), `光盘 ${f}：说得清，不闪退`, o); }
+    }),
+  ]);
+  app.end(); dav.close();
+}
+
 // ── 只在 Mac 上 ──────────────────────────────────────────────────
 /** 几百 MB 的文件、播放器收得慢：收够了就按住，不全堆在内存里；接着要时从按住的地方接上，不重新来。停得比请求的超时（25 秒）久 */
 async function slow() {
@@ -1041,6 +1120,7 @@ async function online() {
 if (process.env.EXTERNAL_ONLY === 'tracks') { await part(tracks); finish(); }
 if (process.env.EXTERNAL_ONLY === 'online') { await part(online); finish(); }
 if (process.env.EXTERNAL_ONLY === 'refused') { await part(refused); finish(); }
+if (process.env.EXTERNAL_ONLY === 'discs') { if (VX) await part(discs); finish(); }
 if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await Promise.all([basic, digest, redirect].map(part));
   await Promise.all([rough, odd, post, relay, online, refused].map(part));
@@ -1048,7 +1128,7 @@ if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await part(tracks);
   if (LIB) await part(sound);
 }
-if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') await part(engine); await part(engineKept); }
+if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') { await part(engine); await part(discs); } await part(engineKept); }
 if (MAC) await Promise.all([certificate, rich].map(part));
 if (MAC) await part(slow);
 finish();

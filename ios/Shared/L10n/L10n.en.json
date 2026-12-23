@@ -1821,6 +1821,7 @@
   "这台设备暂时无法扫描。请稍后再试。": "This device can’t scan right now. Try again later.",
   "这台设备暂时无法验证身份。请稍后再试。": "This device can’t verify your identity right now. Try again later.",
   "这台设备跟不上自研插帧，已改回原样播放": "This device can’t keep up with Cuven Interpolation, playing unmodified",
+  "这张光盘有加密，无法播放。": "This disc is encrypted and can’t be played.",
   "这是你": "That’s you",
   "这是你现在的用户名": "This is your current username",
   "这条请求已结束。": "This request has already ended.",

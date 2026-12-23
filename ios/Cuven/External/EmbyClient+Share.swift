@@ -101,7 +101,7 @@ struct ExternalShareItem: Equatable, Sendable {
 
 extension EmbyClient {
     /// 一季里要分享的那几集，一次问完（不每集都问一遍取流）。wanted：分集列表里的那几条，照这个先后。
-    /// 服务器上已经没有的、光盘文件夹、镜像不在里面
+    /// 服务器上已经没有的、光盘文件夹不在里面
     func lendable(show: String, season: ExternalSeason, on server: String, wanted: [EpisodeFile]) async throws -> [ExternalShareItem] {
         _ = try account()
         var q = [("UserId", userId ?? ""), ("Fields", "MediaSources,AlternateMediaSources,Path"), ("EnableImages", "false"), ("IsMissing", "false")]
@@ -113,7 +113,7 @@ extension EmbyClient {
             guard let id = ids.first, let i = items[id] else { return nil }
             let all = i.sources.filter { !$0.isPlaceholder }
             let picked = ids.count > 1 ? all.first { $0.id == ids[1] } : all.first { kind == .jellyfin ? $0.id == id : $0.item == id } ?? all.first
-            guard let s = picked, !s.isDisc else { return nil }
+            guard let s = picked, !s.isDisc || EmbyNaming.container(s) == "iso" else { return nil }
             let film = EmbyNaming.stem(s.path)
             let subs = s.streams.filter { $0.type == "Subtitle" && $0.isExternal }.prefix(ExternalShareItem.most).compactMap { t -> ExternalShareItem.Sub? in
                 guard let n = t.index, n >= 0, let ext = Self.textual(t) else { return nil }

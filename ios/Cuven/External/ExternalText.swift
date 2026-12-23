@@ -17,6 +17,7 @@ extension ExternalError {
         // Alist 这类连着输错几次就把这个网络锁几分钟
         case .server(429): return L("尝试次数过多。请过几分钟再试。")
         case .server, .badResponse: return L("服务器暂时不可用。请稍后再试。")
+        case .unsupported(ExternalDisc.locked): return L("这张光盘有加密，无法播放。")
         case .unsupported: return L("此设备不支持这部影片的格式。")
         case .denied: return L("服务器拒绝了此账户登录。账户可能已停用、被暂时锁定，或不允许在此设备上使用。")
         case .blocked: return L("服务器拒绝了连接。它可能只允许指定的 App，请联系服务器的管理员。")

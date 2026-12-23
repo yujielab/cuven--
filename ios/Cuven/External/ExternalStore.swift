@@ -840,11 +840,11 @@ final class ExternalStore {
 
     // MARK: 下载
 
-    /// 有没有一份能整份取走的原文件（给不给「下载」）：光盘的文件夹、镜像没有；服务器不让下、分成几段的也不给。清单里没有它的说不准，先当有
+    /// 有没有一份能整份取走的原文件（给不给「下载」）：光盘的文件夹没有（镜像是一份文件，有）；服务器不让下、分成几段的也不给。清单里没有它的说不准，先当有
     func hasOriginal(_ path: String) -> Bool {
         guard mayDownload(path), !isSplit(path) else { return false }
         guard let (id, key) = ExternalPath.split(path), let f = webdavFile(id, key) else { return true }
-        return f.disc != true && f.container != "iso"
+        return f.disc != true || f.container == "iso"
     }
 
     /// 下载要的：这份文件现在什么样、从哪儿取（Precache 排队时叫）。was、doubt 见 ExternalSource.find

@@ -12,6 +12,8 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
     private let headers: [String: String]
     /// 下载在本机的那一份
     private let copy: ExternalCopy?
+    /// 光盘镜像里的正片：几截接起来当一份文件，请求都从镜像那儿发（ExternalDisc）
+    private let disc: (whole: ExternalFileReader, parts: [(from: Int64, at: Int64, count: Int64)])?
     private let lock = NSLock()
     private var total: Int64 = 0
     /// 文件开头那一截：打开时就读回来了（顺便知道文件多大），认格式、建索引都从它开始
@@ -35,6 +37,26 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
         self.url = url
         self.headers = headers
         self.copy = copy
+        disc = nil
+    }
+
+    private init(_ whole: ExternalFileReader, _ extents: [DiscExtent]) {
+        var from: Int64 = 0, parts: [(from: Int64, at: Int64, count: Int64)] = []
+        for e in extents { parts.append((from, e.at, e.count)); from += e.count }
+        (renew, http, url, headers, copy) = (nil, whole.http, whole.url, [:], nil)
+        disc = (whole, parts)
+        total = from
+    }
+
+    /// 只看其中几截，接起来当一份文件
+    func inside(_ extents: [DiscExtent]) -> ExternalFileReader { ExternalFileReader(self, extents) }
+
+    /// 第 at 个字节在镜像的哪儿、那一截还剩多少
+    private static func find(_ at: Int64, _ l: [(from: Int64, at: Int64, count: Int64)]) -> (at: Int64, left: Int64)? {
+        var lo = 0, hi = l.count
+        while lo < hi { let m = (lo + hi) / 2; if l[m].from <= at { lo = m + 1 } else { hi = m } }
+        guard lo > 0, at - l[lo - 1].from < l[lo - 1].count else { return nil }
+        return (l[lo - 1].at + at - l[lo - 1].from, l[lo - 1].count - (at - l[lo - 1].from))
     }
 
     /// url 是本机的文件时，它是下载好的那一份的清单（film.json）
@@ -84,6 +106,17 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
     func read(_ range: Range<Int64>) async throws -> Data {
         let to = min(range.upperBound, size), from = max(0, range.lowerBound)
         guard from < to else { return Data() }
+        if let disc {
+            var out = Data(), at = from
+            while at < to, let p = Self.find(at, disc.parts) {
+                let n = min(p.left, to - at), d = try await disc.whole.read(p.at..<p.at + n)
+                guard Int64(d.count) == n else { throw ExternalError.badResponse }
+                if n == to - from { return d }
+                out.append(d)
+                at += n
+            }
+            return out
+        }
         if to <= Int64(head.count) { return head.subdata(in: Int(from)..<Int(to)) }
         if let copy { return try copy.read(from..<to, in: folder) }
         var out = Data(), failures = 0
@@ -124,8 +157,12 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
         return String(repeating: "0", count: 16 - x.count) + x
     }
 
-    /// 从某个位置起一直往下读到 upperBound（不给就到文件尾）
+    /// 从某个位置起一直往下读到 upperBound（不给就到文件尾；光盘里的只到这一截的末尾，给到哪儿见 end）
     func open(from: Int64, to: Int64? = nil) async throws -> ExternalBody {
+        if let disc {
+            guard let p = Self.find(from, disc.parts) else { throw ExternalError.server(416) }
+            return try await disc.whole.open(from: p.at, to: p.at + min(p.left, (to ?? size) - from))
+        }
         if let copy {
             let end = min(to ?? copy.size, copy.size)
             guard from < end else { throw ExternalError.server(416) }
@@ -240,6 +277,12 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
         return Int64(s.trimmingCharacters(in: .whitespaces)).map { $0 + 1 }
     }
 
+    /// 从第 from 个字节起要的这一回，说好给到第几个（不含）。照这份文件自己的数法：光盘里的，回应上写的是镜像里的位置
+    static func end(_ b: ExternalBody, from: Int64) -> Int64? {
+        guard let a = contentRange(b.response)?.start, let z = contentEnd(b.response), z > a else { return nil }
+        return from + z - a
+    }
+
     static func worthRetry(_ e: Error) -> Bool {
         switch e as? ExternalError {
         case .unreachable, .badResponse: return true
@@ -288,7 +331,7 @@ actor ExternalFeed {
                     // 等连接的这一会儿里有人跳到别处读去了：这条不要了
                     guard turn == round else { b.cancel(); throw ExternalError.cancelled }
                     body = b
-                    end = ExternalFileReader.contentEnd(b.response)
+                    end = ExternalFileReader.end(b, from: position)
                 }
                 mine = b
                 guard let d = try await b.next() else {

@@ -212,8 +212,8 @@ final class EngineReader {
         for _ in 0..<16 {
             guard let hi = after else { break }
             let span = hi.pos - lo.pos, reach = Int64(Double(span) * Double(t - lo.t) / Double(max(1, hi.t - lo.t)))
-            // 多读两三 MB 比再问一趟快
-            if reach < 3 * mega || span < 4 * mega { break }
+            // 多读两三 MB 比再问一趟快。有现成索引的本来就隔几 MB 一处
+            if reach < 3 * mega || span < (clock.isMapped ? 16 : 4) * mega { break }
             // 宁可落在前面
             let aim = lo.pos + max(mega, min(span - mega, reach - mega))
             if let p = try look(aim, clock), p.pos < hi.pos {
@@ -228,8 +228,14 @@ final class EngineReader {
 
     /// 这个位置往后第一个写着时间的画面
     func look(_ pos: Int64, _ clock: EngineClock) throws -> EngineClock.Point? {
-        guard let p = try first(after: pos), let t = clock.time(p.raw, at: p.pos, near: nil, turning: false) else { return nil }
-        return EngineClock.Point(pos: p.pos, t: t)
+        var from = pos
+        for _ in 0..<8 {
+            guard let p = try first(after: from) else { return nil }
+            if let t = clock.time(p.raw, at: p.pos, near: nil, turning: false) { return EngineClock.Point(pos: p.pos, t: t) }
+            // 两段的接口上多出来的几帧：再往后看
+            from = p.pos + 1
+        }
+        return nil
     }
 
     func first(after pos: Int64) throws -> (pos: Int64, raw: Int64)? {

@@ -613,7 +613,7 @@ func rules() {
 
     // 样片、太小的
     same(build([file("/dav/A.2020.mkv", 19_999_999), file("/dav/B.2020.mkv", 20_000_000), file("/dav/C.2020.mkv", nil), file("/dav/D.2020-sample.mkv"), file("/dav/Sample/E.2020.mkv"),
-                file("/dav/F.2020.avi"), file("/dav/G.2020.m2ts"), file("/dav/H.2020.iso")]).0.map(\.title).sorted(), ["B", "C", "F", "G"], "样片、太小的、放不了的不收")
+                file("/dav/F.2020.avi"), file("/dav/G.2020.m2ts"), file("/dav/H.2020.iso"), file("/dav/ubuntu-24.04-desktop-amd64.iso"), file("/dav/Windows 11 x64.iso")]).0.map(\.title).sorted(), ["B", "C", "F", "G", "H"], "样片、太小的、系统安装盘不收")
     same(ExternalNaming.build([file("/dav/A.2020.mkv", 5)], roots: ["/dav"], minimumSize: 0).movies.count, 1, "minimumSize 能改")
     ok(build([]).0.isEmpty && build([]).1.isEmpty && build([file("/dav/x.srt")]).0.isEmpty, "没有影片")
 

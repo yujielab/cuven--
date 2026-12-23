@@ -82,10 +82,12 @@ enum ExternalNaming {
     }()
     /// 系统的播放器打不开、由引擎来拆的（Engine/）
     private static let decoded: Set<String> = ["ts", "m2ts", "mts", "m2t", "tp", "trp", "avi", "divx", "wmv", "asf", "flv", "f4v", "mpg", "mpeg", "vob", "rm", "rmvb",
-                                               "3gp", "3g2", "ogm", "ogv", "wtv"]
+                                               "3gp", "3g2", "ogm", "ogv", "wtv", "iso"]
+    /// 同样是 .iso 的系统安装盘
+    private static let installer = try! NSRegularExpression(pattern: "(?i)(?<![a-z0-9])(windows[ ._-]?(xp|7|8|10|11|server)|win(7|8|10|11)|ubuntu|debian|centos|fedora|archlinux|x64|x86|x86_64|amd64|arm64|aarch64|i386)(?![a-z0-9])")
     private static let subtitles: Set<String> = ["srt", "ass", "ssa", "vtt"]
     /// 只切认得的后缀：「Vol.1」「Mr. Robot」「S01.2160p」后面那截不是后缀
-    private static let suffixes: Set<String> = videos.union(decoded).union(subtitles).union(["iso", "strm", "nfo", "sup", "idx", "sub"])
+    private static let suffixes: Set<String> = videos.union(decoded).union(subtitles).union(["strm", "nfo", "sup", "idx", "sub"])
 
     static func ext(_ name: String) -> String {
         guard let i = name.utf8.lastIndex(of: 0x2E), i > name.startIndex else { return "" }
@@ -93,7 +95,10 @@ enum ExternalNaming {
     }
 
     /// 放得了的：系统的播放器，加上本机换封装、解码
-    static func isVideo(_ name: String) -> Bool { videos.contains(ext(name)) }
+    static func isVideo(_ name: String) -> Bool {
+        let e = ext(name)
+        return videos.contains(e) && (e != "iso" || installer.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) == nil)
+    }
     static func isSubtitle(_ name: String) -> Bool { subtitles.contains(ext(name)) }
 
     private static func stem(_ name: String) -> String {
