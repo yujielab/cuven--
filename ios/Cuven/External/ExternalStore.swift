@@ -149,6 +149,7 @@ final class ExternalStore {
 
     private func close() {
         ExternalShare.shared.close()
+        ExternalPlayback.shared.forget()
         for j in jobs.values { j.cancel() }
         for j in logins.values { j.cancel() }
         for j in looking.values { j.cancel() }
@@ -304,6 +305,7 @@ final class ExternalStore {
         logins[id] = nil
         rerouting[id]?.cancel()
         rerouting[id] = nil
+        ExternalPlayback.shared.forget(id)
         links[id]?.shutdown()
         links[id] = nil
         synced[id] = nil
@@ -819,6 +821,15 @@ final class ExternalStore {
     func isProbed(_ path: String) -> Bool {
         guard let (id, key) = ExternalPath.split(path), let f = listed(id, key) else { return false }
         return f.container != "strm" && (f.size ?? 0) > 0
+    }
+
+    /// 服务器没探过的那一份，原文件从哪儿取（和 weigh 同一个地址）。探过的、不许放的、朋友分享来的没有
+    func unprobed(_ path: String) -> (http: ExternalHTTP, url: URL, headers: [String: String], modified: String?)? {
+        guard let (id, key) = ExternalPath.split(path), let s = server(id), s.kind.isMediaServer, s.policy?.plays != false, !isProbed(path),
+              !ExternalShare.shared.isBorrowed(path), !ExternalMore.shared.isExtra(path) else { return nil }
+        let f = listed(id, key), c = client(s), ids = key.split(separator: "~", maxSplits: 1).map(String.init)
+        guard let item = f?.item ?? ids.first, let u = c.raw(item, f?.source ?? (ids.count > 1 ? ids[1] : nil)) else { return nil }
+        return (http(s), u, c.headers, f?.modified)
     }
 
     /// 从翻库、搜索那里直接放的：收进清单，「继续观看」才有它

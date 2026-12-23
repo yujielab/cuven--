@@ -19,16 +19,22 @@ struct ExternalFilm: Sendable {
     /// MKV 直接换封装，MP4 原样放，别的（和这两种里系统解不了的）由引擎拆。
     /// 放不了的抛 unsupported。files：WebDAV 的文件；index：MKV 的索引从哪儿来（本机可能存着）；
     /// online：Cuven 在线找字幕的；decodes(是不是 AV1, 是不是只有杜比视界一种画面)：这台设备解不了就抛
-    /// disc：光盘镜像里的正片在哪儿（本机可能存着）
+    /// disc：光盘镜像里的正片在哪儿（本机可能存着）；known：放过的 MKV，索引在本机：不再读文件头。真去读时发现文件换过了，叫 changed(多大)
     static func open(_ path: String, _ stream: ExternalStream, files: Bool, http: ExternalHTTP, transcoding: Bool, online: ExternalOnline? = nil,
+                     known: RemuxIndex? = nil, changed: @escaping @Sendable (Int64) -> Void = { _ in },
                      disc look: (ExternalFileReader) async throws -> ExternalDisc = { try await ExternalDisc.open($0) },
                      index: (ExternalFileReader) async throws -> RemuxIndex, decodes: (Bool, Bool) throws -> Void) async throws -> ExternalFilm {
         guard let url = stream.url else { throw ExternalError.unsupported(stream.container) }
-        let whole = try await ExternalFileReader.open(http: http, url: url, headers: stream.headers, renew: stream.renew)
-        let disc = DiscVolume.isImage(try await whole.read(0..<min(whole.size, 24 * 2048))) ? try await look(whole) : nil
+        let old = url.isFileURL ? nil : known
+        let whole: ExternalFileReader
+        if let n = old?.size { whole = .known(http: http, url: url, headers: stream.headers, size: n, renew: stream.renew) { changed(n) } } else {
+            whole = try await ExternalFileReader.open(http: http, url: url, headers: stream.headers, renew: stream.renew)
+        }
+        let image = try await old == nil ? DiscVolume.isImage(whole.read(0..<min(whole.size, 24 * 2048))) : false
+        let disc = image ? try await look(whole) : nil
         let file = disc.map { whole.inside($0.extents) } ?? whole
-        // 光盘里接好的那份知道是什么，不用再去看一眼开头
-        let head = disc.map { ["m2ts", "vob"].contains($0.ext) } ?? false ? [] : [UInt8](try await file.read(0..<16))
+        // 放过的 MKV、光盘里接好的那份知道是什么，不用再去看一眼开头
+        let head: [UInt8] = old != nil ? [0x1A, 0x45, 0xDF, 0xA3] : disc.map { ["m2ts", "vob"].contains($0.ext) } ?? false ? [] : [UInt8](try await file.read(0..<16))
         // 一条能出声的音轨都没有：服务器能转码就请它转，不能就没有声音地放
         func hears(_ ok: Bool) async throws { if !ok, await stream.converts() { throw ExternalError.unsupported("sound") } }
         let began = Date()
@@ -49,7 +55,8 @@ struct ExternalFilm: Sendable {
         do {
             if head.starts(with: [0x1A, 0x45, 0xDF, 0xA3]) {
                 do {
-                    let x = try await index(file)
+                    let x: RemuxIndex
+                    if let old { x = old } else { x = try await index(file) }
                     return try await segmented(.remux(x), x, await subtitles, await found)
                 } catch let e as RemuxError {
                     // 画面系统解不了的，引擎解；没有索引的引擎也放得了，只是跳着看要读很多：服务器能转就请它转

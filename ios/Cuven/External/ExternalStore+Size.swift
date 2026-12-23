@@ -51,9 +51,13 @@ extension ExternalStore {
 extension EmbyClient {
     /// 不问 PlaybackInfo：那是要开始放了，.strm 还会让服务器先去探一遍整个文件
     func weigh(_ item: String, _ source: String?) async throws -> Int64? {
-        guard let http = transport as? ExternalHTTP,
-              let u = URL(string: "\(base)/Videos/\(Self.escape(item))/stream?static=true" + (source.map { "&mediaSourceId=\(Self.escape($0))" } ?? "")) else { return nil }
+        guard let http = transport as? ExternalHTTP, let u = raw(item, source) else { return nil }
         return try await http.weigh(u, headers)
+    }
+
+    /// 原文件
+    func raw(_ item: String, _ source: String?) -> URL? {
+        URL(string: "\(base)/Videos/\(Self.escape(item))/stream?static=true" + (source.map { "&mediaSourceId=\(Self.escape($0))" } ?? ""))
     }
 }
 

@@ -342,12 +342,55 @@ actor ExternalReel: ReelService {
         if case .engine(let e) = film { e.close() }
     }
 
+    /// 关了以后值得留一会儿的：引擎拆的占着解码器，不留
+    nonisolated var keeps: Bool { if case .engine = film { return false }; return true }
+
+    /// 播放器关了，一会儿可能又点开：索引、字幕、章节留着，读到一半的、拆好的分段和连接都放掉
+    func rest() {
+        for p in passes { p.cancel() }
+        passes = []
+        (shelf, shelfOrder, shelfBytes) = ([:], [], 0)
+        activeRaw = [:]
+        let open = feeds
+        feeds = []
+        for f in open { Task { await f.feed.close() } }
+    }
+
+    // MARK: 从哪儿起
+
+    /// 接着放的：地址里带上位置，主列表就叫播放器从那儿起（EXT-X-START），那一段也先读着。
+    /// 不带的话它先把开头下一遍才算准备好，再跳过去：片子大、服务器远的，白等好几秒
+    static func url(_ u: URL, from t: Double?) -> URL {
+        guard let t, t.isFinite, t > 1, u.lastPathComponent == "master.m3u8", var c = URLComponents(url: u, resolvingAgainstBaseURL: false) else { return u }
+        c.queryItems = [URLQueryItem(name: "t", value: RemuxMath.fixed3(t))]
+        return c.url ?? u
+    }
+
+    private static func start(_ query: String?) -> Double? {
+        query.flatMap { URLComponents(string: "?" + $0)?.queryItems?.first { $0.name == "t" }?.value }.flatMap(Double.init).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    }
+
+    /// 第 t 秒在哪一段
+    static func segment(_ index: RemuxIndex, at t: Double) -> Int? {
+        var end = 0.0
+        for (k, d) in index.durations.enumerated() {
+            end += d
+            if t < end { return k }
+        }
+        return nil
+    }
+
     // MARK: 播放器要什么
 
     /// rel：/e/<编号>/ 后面的那一截
     func respond(_ rel: String, query: String?, _ reply: ReelReply) async {
         do {
             guard !closed else { throw ExternalError.notFound }
+            if rel == "master.m3u8", !reply.headOnly, let index = film.index, let t = Self.start(query), let k = Self.segment(index, at: t), k > 0 {
+                if case .remux = film, !passes.contains(where: { $0.segment == k && !$0.failed }) { _ = begin(index, k, wants(index, k, video: true)) }
+                let list = try playlist("master", index).replacingOccurrences(of: "#EXT-X-INDEPENDENT-SEGMENTS", with: "#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=" + RemuxMath.fixed3(t))
+                return try await Self.send(Data(list.utf8), Self.m3u8, reply)
+            }
             try await serve(rel, reply)
         } catch {
             await Self.fail(error, reply)

@@ -199,7 +199,13 @@ final class ExternalPlayback {
         let mine = round, t0 = Date()
         var opened: ExternalStore.Opened
         if let kept { opened = kept } else if ahead { opened = try await ExternalStore.shared.open(path, name: name, ahead: true) } else {
+            // 服务器还没探过的（.strm）：问播放信息要等它把文件探一遍，好几秒。这会儿先自己把索引建好，两件事并着做
+            let warm = convert ? nil : ExternalStore.shared.unprobed(path).map { raw in
+                Task { if let f = try? await ExternalFileReader.open(http: raw.http, url: raw.url, headers: raw.headers) { _ = try? await ExternalIndexCache.index(path, f, modified: raw.modified) } }
+            }
+            defer { warm?.cancel() }
             opened = try await ExternalShare.shared.open(path, name: name)
+            if let warm { _ = await ExternalOnline.value(of: warm, within: 3) }
         }
         if ahead, opened.stream.isList || opened.stream.url == nil || !["mkv", "webm", "mp4", "m4v", "mov"].contains(opened.stream.container.lowercased()) { throw ExternalError.cancelled }
         let token = PrecacheServer.newToken()
@@ -208,6 +214,7 @@ final class ExternalPlayback {
         // 下载时连在线字幕一起存了的、没有网的，不去问；放本机那一份时本来马上就开，少等一会儿
         let online = opened.stream.subtitles.contains { $0.isOnline } || ExternalMore.shared.isExtra(path) || NetworkAuto.shared.currentPath?.online == false ? nil : ExternalStore.shared.online(path, opened)
         if kept != nil { online?.patience = 1.5 }
+        if let online { ExternalNotes.recall(path, opened, online) }
         if !convert, opened.stream.isList, let list = opened.stream.url {
             if await Self.isPlaylist(list, opened) {
                 async let beside = ExternalSubtitles.prepare(opened.stream, files: opened.client == nil, inside: false, http: opened.http)
@@ -327,14 +334,32 @@ final class ExternalPlayback {
 
     // MARK: 收拾
 
-    /// 播放器关了
+    /// 播放器关了。刚放着的那一部留两分钟：关了马上又点开的，不用再从头打开一遍
     func closed() {
         round += 1
         for j in opening.values { j.cancel() }
         opening = [:]
         early?.job.cancel()
         early = nil
-        for s in sessions { end(s) }
+        let last = reporting ?? sessions.filter { $0.unseen == nil }.max { $0.used < $1.used }
+        for s in sessions where s !== last { end(s) }
+        guard let s = last else { return }
+        guard !s.converted, s.opened.stream.url?.isFileURL == false, let reel = s.reel as? ExternalReel, reel.keeps else { return end(s) }
+        if reporting === s { stop(s) }
+        s.used = Date()
+        let stamp = s.used
+        Task {
+            await reel.rest()
+            try? await Task.sleep(for: .seconds(120))
+            if s.used == stamp, self.reporting !== s, self.sessions.contains(where: { $0 === s }) { self.end(s) }
+        }
+    }
+
+    /// 换了账户、移除了服务器：先打开着的、关了还留着的都收掉。正在放的由播放器自己收
+    func forget(_ server: String? = nil) {
+        early?.job.cancel()
+        early = nil
+        for s in sessions where s !== reporting && (server == nil || ExternalPath.server(of: s.path) == server) { end(s) }
     }
 
     private func end(_ s: Session) {
@@ -449,7 +474,10 @@ final class ExternalPlayback {
     }
 
     private nonisolated static func read(_ path: String, _ o: ExternalStore.Opened, _ online: ExternalOnline?) async throws -> ExternalFilm {
-        try await ExternalFilm.open(path, o.stream, files: o.stream.item == nil, http: o.http, transcoding: RemuxAudio.isAvailable, online: online) { file in
+        // 放过的 MKV：索引在本机，服务器说的大小也没变，不再为了知道多大、是什么去读一遍文件头
+        let known = o.stream.size.flatMap { ExternalIndexCache.known(path, size: $0, modified: o.file.modified) }
+        return try await ExternalFilm.open(path, o.stream, files: o.stream.item == nil, http: o.http, transcoding: RemuxAudio.isAvailable, online: online, known: known,
+                                           changed: { ExternalIndexCache.forget(path, size: $0, modified: o.file.modified) }) { file in
             try await ExternalIndexCache.disc(path, file, modified: o.file.modified, lasting: o.stream.duration)
         } index: { file in
             try await ExternalIndexCache.index(path, file, modified: o.file.modified)
@@ -457,6 +485,41 @@ final class ExternalPlayback {
             // AV1 只有带硬解的机型放得了；杜比视界 5 档没有别的机型能看的底子，照普通 HEVC 放颜色全是错的
             if av1, !VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) { throw ExternalError.unsupported("av1") }
             if dolbyOnly, !VTIsHardwareDecodeSupported(kCMVideoCodecType_DolbyVisionHEVC) { throw ExternalError.unsupported("dolby vision 5") }
+        }
+    }
+}
+
+/// 在线字幕上次问到的：有哪几条、文件的指纹（算它要读一次文件尾）。再放同一份时先用着，不等；后台照样再问一次，下次用新的
+@MainActor
+enum ExternalNotes {
+    struct Note: Codable, Sendable {
+        var hash: String?
+        var lines: [ExternalOnline.Line] = []
+        var at: Double
+    }
+
+    private static let file = "external-subs.json", most = 200
+    private static var all: [String: Note]?
+
+    private static func load() -> [String: Note] {
+        if let all { return all }
+        let l: [String: Note] = DiskCache.load([String: Note].self, file) ?? [:]
+        all = l
+        return l
+    }
+
+    static func recall(_ path: String, _ o: ExternalStore.Opened, _ online: ExternalOnline) {
+        guard let size = o.stream.size, size > 0 else { return }
+        let key = ExternalPath.hash("\(path)|\(size)|subs"), now = Date().timeIntervalSince1970
+        if let n = load()[key], now - n.at < 14 * 86400 { online.recall(hash: n.hash, lines: n.lines) }
+        online.heard = { hash, lines in
+            Task { @MainActor in
+                var l = load()
+                l[key] = Note(hash: hash ?? l[key]?.hash, lines: lines ?? l[key]?.lines ?? [], at: Date().timeIntervalSince1970)
+                if l.count > most { for k in l.sorted(by: { $0.value.at < $1.value.at }).prefix(l.count - most).map(\.key) { l[k] = nil } }
+                all = l
+                DiskCache.save(l, file)
+            }
         }
     }
 }
@@ -479,17 +542,27 @@ private enum ExternalIndexCache {
         return x
     }
 
+    private static func place(_ path: String, _ size: Int64, _ modified: String?) -> URL {
+        folder.appendingPathComponent(ExternalPath.hash("\(path)|\(size)|\(modified ?? "")") + ".json")
+    }
+
     static func index(_ path: String, _ file: ExternalFileReader, modified: String?) async throws -> RemuxIndex {
-        let at = folder.appendingPathComponent(ExternalPath.hash("\(path)|\(file.size)|\(modified ?? "")") + ".json")
-        if let d = try? Data(contentsOf: at), let x = try? JSONDecoder().decode(RemuxIndex.self, from: d),
-           x.version == RemuxIndex.current, x.size == file.size {
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: at.path)
-            return x
-        }
+        if let x = known(path, size: file.size, modified: modified) { return x }
         let x = try await RemuxIndex.build(from: file)
-        Task.detached(priority: .utility) { save(x, at) }
+        save(x, place(path, file.size, modified))
         return x
     }
+
+    /// 以前建好的。没有、文件换过的是 nil
+    static func known(_ path: String, size: Int64, modified: String?) -> RemuxIndex? {
+        let at = place(path, size, modified)
+        guard let d = try? Data(contentsOf: at), let x = try? JSONDecoder().decode(RemuxIndex.self, from: d), x.version == RemuxIndex.current, x.size == size else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: at.path)
+        return x
+    }
+
+    /// 真去读时发现文件换过了，服务器还没扫到
+    static func forget(_ path: String, size: Int64, modified: String?) { try? FileManager.default.removeItem(at: place(path, size, modified)) }
 
     private static func save<T: Encodable>(_ x: T, _ at: URL) {
         guard let d = try? JSONEncoder().encode(x) else { return }

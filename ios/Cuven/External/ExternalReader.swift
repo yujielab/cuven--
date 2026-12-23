@@ -25,6 +25,8 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
     private var renewed = Date.distantPast
     /// 直链连着被拒了几回；取到一次就清零。拒得多了就不再一遍遍问（反代记着旧的、网盘账户被限了）
     private var refusals = 0
+    /// 多大是照以前记的（known）：真去读时对不上，就是文件换过了
+    private var changed: (@Sendable () -> Void)?
 
     private static let headSize: Int64 = 512 << 10
     private static let directLife: TimeInterval = 240
@@ -46,6 +48,15 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
         (renew, http, url, headers, copy) = (nil, whole.http, whole.url, [:], nil)
         disc = (whole, parts)
         total = from
+    }
+
+    /// 放过的：多大、怎么分段都记着，不先读开头那一截，少一个来回。头一回真去读时对一下大小，不一样的叫 changed，这一份不能用了
+    static func known(http: ExternalHTTP, url: URL, headers: [String: String], size: Int64, renew: (@Sendable () async throws -> URL?)? = nil,
+                      changed: @escaping @Sendable () -> Void) -> ExternalFileReader {
+        let r = ExternalFileReader(http: http, url: url, headers: headers, renew: renew)
+        r.settle(Data(), size)
+        r.changed = changed
+        return r
     }
 
     /// 只看其中几截，接起来当一份文件
@@ -233,6 +244,7 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
         let code = body.response.statusCode
         if code == 206 {
             guard let c = Self.contentRange(body.response), c.start == range.lowerBound else { body.cancel(); throw ExternalError.badResponse }
+            if let changed, let n = c.total, n != size { body.cancel(); changed(); throw ExternalError.notFound }
             if let u = body.url, u != target { remember(u) }
             lock.withLock { refusals = 0 }
             ExternalBusy.clear(http.origin)

@@ -1023,7 +1023,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
         controller?.tabletop.model.keyframeSource = keyframes
 
-        let url = s.url
+        // 外接影片接着放：叫播放器一上来就读断点那一段（ExternalReel.url）。跳过去还是照旧在准备好以后做，落在同一处
+        let from = s.external && !s.converted && s.compatApplied == .off ? resumeOverride ?? WatchParty.shared.startPoint(for: req)?.pos ?? startPosition(req) : nil
+        let url = ExternalReel.url(s.url, from: from)
         let item = AVPlayerItem(asset: AVURLAsset(url: url))
         item.externalMetadata = metadata(req)
         // 账户页「网络速度」：往前缓冲多少秒（100% 交给系统；80% → 90 秒）。改了从下一个片源起生效。
@@ -1139,7 +1141,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 连续剧放到最后一分钟：下一集的签名、入口、资料先问好（自动接下一集时少等几个来回；本来接下一集时也要问这几次）
         let dur = item.duration.seconds
         if let next = current?.queue.first, autoplayNext || next.part != nil, prefetchTried != next.path, prefetchTask == nil,
-           dur.isFinite, dur > 0, t.isFinite, dur - t < 60 {
+           // 片尾常常有一两分钟：人在片尾开头就点「下一集」时，也已经备好了
+           dur.isFinite, dur > 0, t.isFinite, dur - t < min(150, dur / 4) {
             prefetchNext(next)
         }
         // 外接的剧放到这一季最后几分钟：看看后面还有没有一季

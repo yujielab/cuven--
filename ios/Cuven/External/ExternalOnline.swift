@@ -17,7 +17,7 @@ final class ExternalOnline: @unchecked Sendable {
     }
 
     /// 菜单里的一条
-    struct Line: Equatable, Sendable {
+    struct Line: Codable, Equatable, Sendable {
         /// 空的是主的那条（给它找的中文）；别的是语言代码，有人选了才去下载
         var code: String
         /// zh-Hans、en…
@@ -49,6 +49,9 @@ final class ExternalOnline: @unchecked Sendable {
     private var hash: String?
     private var looking: Task<[Line], Never>?
     private var ahead: Task<Data?, Never>?
+    /// 上次放这一份时问到的（ExternalNotes）：先拿来用，不等；这回算出来的指纹、问到的几条交给 heard 记着
+    private var saved: [Line]?
+    var heard: (@Sendable (_ hash: String?, _ lines: [Line]?) -> Void)?
 
     /// name：文件名，只在这里看出是蓝光还是网络版，不发
     init(_ work: Work, name: String, duration: Double?, ask: @escaping Ask) {
@@ -60,6 +63,14 @@ final class ExternalOnline: @unchecked Sendable {
 
     private func sync<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
 
+    /// 指纹不会变；几条里有给它找的中文的，才不等这回的
+    func recall(hash: String?, lines: [Line]) {
+        sync {
+            self.hash = hash
+            if lines.contains(where: \.isMain) { saved = lines }
+        }
+    }
+
     // MARK: 有哪几条
 
     /// 和打开影片同时问。file：算指纹用的，没有原文件可读的（服务器转码）是 nil。
@@ -69,11 +80,15 @@ final class ExternalOnline: @unchecked Sendable {
             if let looking { return looking }
             let t = Task {
                 let list = await self.look(file)
-                if now, let main = list.first(where: \.isMain) { self.sync { self.ahead = Task { await self.get(main, fps: nil, times: nil) } } }
+                if now, let main = list.first(where: \.isMain) { self.sync { if self.ahead == nil { self.ahead = Task { await self.get(main, fps: nil, times: nil) } } } }
                 return list
             }
             looking = t
             return t
+        }
+        if let saved = sync({ saved }) {
+            if now, let main = saved.first(where: \.isMain) { sync { if ahead == nil { ahead = Task { await self.get(main, fps: nil, times: nil) } } } }
+            return saved
         }
         return await Self.value(of: job, within: seconds ?? patience) ?? []
     }
@@ -89,19 +104,22 @@ final class ExternalOnline: @unchecked Sendable {
     }
 
     private func look(_ file: ExternalFileReader?) async -> [Line] {
-        if let file {
+        if let file, sync({ hash }) == nil {
             // 末尾那 64 KB 要另读一次：服务器慢的不等它，先按编号找
             let h = await Self.value(of: Task { try? await file.fingerprint() }, within: 1.5) ?? nil
             sync { hash = h }
+            if h != nil { heard?(h, nil) }
         }
         guard hash != nil || work.tmdb != nil || work.imdb != nil,
               let r = await ask("/api/subs/ext", query, nil, 8), r.code == 200, let a = try? JSONDecoder().decode(Answer.self, from: r.data) else { return [] }
-        return (a.subs ?? []).compactMap { s in
+        let l = (a.subs ?? []).compactMap { s -> Line? in
             guard let lang = s.srclang, !lang.isEmpty, let label = s.label, !label.isEmpty else { return nil }
             let code = s.main == true ? "" : s.id ?? ""
             guard s.main == true || !code.isEmpty else { return nil }
             return Line(code: code, lang: lang, label: label)
         }
+        heard?(sync { hash }, l)
+        return l
     }
 
     /// 打开详情页时先让那边去找着（不下载、不等）。true：已经找好了，以后不用再问
