@@ -288,6 +288,7 @@ final class ExternalStore {
         barred[id] = nil
         refusals[id] = nil
         ExternalPages.shared.drop(id)
+        ServerMemory.shared.forget(id)
         ExternalPool.shared.forget(id)
         ExternalVault.delete(user, id)
         DiskCache.remove(Self.catalogFile(id))

@@ -193,3 +193,22 @@ extension ExternalStore {
         return (catalogs[id]?.movie(String(key.prefix { $0 != "~" }))?.parts ?? 1) > 1
     }
 }
+
+/// 详情页「导演」「出品」点进去看的：那台服务器上他的、它的别的作品
+struct ExternalMakers: Hashable {
+    var director: Route?
+    var studio: String?
+    var studioRoute: Route?
+}
+
+extension ExternalStore {
+    /// 仿 Emby 的服务不认按人、按出品方问的：没有
+    func makers(of path: String) -> ExternalMakers? {
+        guard !DemoData.enabled, let (id, key) = ExternalPath.split(path), let s = server(id), s.kind.isMediaServer, s.loose != true else { return nil }
+        let show = ExternalPath.tv(path).flatMap { catalogs[id]?.show($0.show) }, film = show == nil ? catalogs[id]?.movie(String(key.prefix { $0 != "~" })) : nil
+        let studio = (show?.studios ?? film?.studios)?.first
+        guard studio != nil || film?.directorID != nil else { return nil }
+        return ExternalMakers(director: film?.directorID.map { .person(CastMember(name: film?.director ?? "", place: ExternalPath.file(id, "person/\($0)"))) },
+                              studio: studio?.name, studioRoute: studio.map { .serverLibrary(id, ExternalRoot(id: $0.id, name: $0.name, type: "studio")) })
+    }
+}

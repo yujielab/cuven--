@@ -173,6 +173,7 @@ struct MovieDetailView: View {
         .modifier(MovieDetailChrome(video: video, title: model.title(given), runtime: meta?.runtime, tmdbID: meta?.id, arc: arc,
                                     alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta, resume: resume),
                                     onShare: shareAction(meta), sharing: sharing))
+        .environment(\.detailMakers, ExternalStore.shared.makers(of: video.path))
         .background { DetailResumeWatch(path: video.path, hasResume: $hasResume) }
         .background { DownloadRefusal(path: video.path, alert: $precacheAlert) }
         .alert(precacheAlert?.title ?? "", isPresented: Binding(get: { precacheAlert != nil }, set: { if !$0 { precacheAlert = nil } }),
@@ -566,6 +567,7 @@ struct SeriesDetailView: View {
         ) { m in
             episodes(m, fallbackArt: fallbackArt)
         }
+        .environment(\.detailMakers, ExternalStore.shared.makers(of: current.path))
         .background {
             SeriesNextWatch(files: files, seriesPath: current.path, value: $nextUp)
                 .modifier(ExternalSharingModifier(sharing: sharing))

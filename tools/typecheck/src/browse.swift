@@ -100,8 +100,76 @@ import FoundationNetworking
         T.ok(store.real(of: v[1].path) == nil && model.video(path: v[1].path) == nil, "哪个库里都没有的片二：不进片库")
         await store.open(film: v[2].path)
         T.ok(store.real(of: v[2].path) == nil && model.video(path: v[2].path) != nil, "真有的照旧")
+        await rows(id, roots, model, set, same)
         await PoolCheck.run(env, model)
         print("browse: \(T.pass) passed, \(T.fail) failed")
         exit(T.fail == 0 ? 0 : 1)
+    }
+
+    /// 库以外的那几排、记着的次序、点进去看出品方
+    private static func rows(_ id: String, _ roots: [ExternalRoot], _ model: AppModel, _ set: (String) async -> [String], _ same: (String, String, String) -> Void) async {
+        let store = ExternalStore.shared, memory = ServerMemory.shared
+        func loose(_ on: Bool?) { if let i = store.servers.firstIndex(where: { $0.id == id }) { store.servers[i].loose = on } }
+        let was = store.server(id)?.loose
+        loose(false)
+        defer { loose(was) }
+        // ── 怎么排、只看哪些：记在本机，又点一下反过来 ──
+        let films = roots[1]
+        var c = memory.choice(id, films)
+        T.ok(c == ServerMemory.Choice(), "没选过的是平常的")
+        c.pick(.runtime); same("\(c.sort) \(c.isAscending)", "runtime false", "长的在前")
+        c.pick(.runtime); same("\(c.sort) \(c.isAscending)", "runtime true", "又点一下反过来")
+        c.filter.unplayed = true; c.filter.years = [2024]
+        memory.keep(c, id, films)
+        T.ok(memory.choice(id, films) == c && memory.choice(id, roots[3]) == ServerMemory.Choice(), "一个库一份")
+        T.ok(UserDefaults.standard.data(forKey: "cuven.external.choices").map { !String(decoding: $0, as: UTF8.self).contains(store.server(id)!.host) } == true, "存下来了，里面没有地址")
+        loose(true)
+        let plain = memory.choice(id, films)
+        T.ok(plain.sort == .added && plain.filter.years.isEmpty && plain.filter.unplayed, "后来才知道是仿的：不认的不拿去问", plain)
+        loose(false)
+        memory.keep(ServerMemory.Choice(), id, films)
+        T.ok(memory.choice(id, films) == ServerMemory.Choice() && UserDefaults.standard.data(forKey: "cuven.external.choices") == nil, "改回平常的就不记了")
+
+        // ── 推荐：一天只问一次 ──
+        _ = await set("")
+        async let one = memory.picks(id)
+        async let two = memory.picks(id)
+        let l = await one, again = await two
+        same(l.map { "\($0.name) \($0.titles.count)" }.joined(), "片甲 3", "因为你看过《片甲》")
+        T.ok(l == again && l.first?.titles.first?.images?.poster?.hasPrefix("http") == true, "两处一起要的一样，图接上了地址", l)
+        _ = await memory.picks(id)
+        same("\(await set("").filter { $0 == "推荐" }.count)", "1", "只问了一次")
+        T.ok(await store.host(id, l.first?.titles ?? []).count == 3, "换得成卡片")
+        loose(true); T.ok(await memory.picks(id).isEmpty, "仿的不问"); loose(false)
+
+        // ── 用户在 Emby 上排过的主页 ──
+        let home = await memory.arrange(id, roots)
+        same(home?.map(\.name).joined(separator: ",") ?? "没有", "周末看,电影,热门剧,热门电影,剧集", "照他的先后和名字，别的库接在后面")
+        T.ok(memory.home(id) == home, "记着，下次先画它")
+        let week = ServerFeed(.library(server: id, root: home?.first, sort: .added), size: 20)
+        await week.more()
+        same("\(week.entries.count) \(week.done)", "2 true", "自己加的那一排")
+        // 播放列表
+        let sets = ServerFeed(.library(server: id, root: .playlists, sort: .added), size: 20)
+        await sets.more()
+        same(sets.sets.map(\.root.name).joined(), "片单", "播放列表")
+
+        // ── 继续观看：只有这一台上的 ──
+        let film = ExternalPath.file(id, "w3")
+        model.playback.update(WatchEntry(path: film, name: "w3.mkv", title: "片三", subtitle: nil, artwork: nil, position: 900, duration: 6000, updated: Date()))
+        model.playback.update(WatchEntry(path: "/ram/别的.mkv", name: "别的.mkv", title: "别的", subtitle: nil, artwork: nil, position: 900, duration: 6000, updated: Date()))
+        same(store.watching(id).map(\.path).joined(separator: ","), film, "继续观看里只有这台的")
+
+        // ── 导演、出品方 ──
+        let m = store.makers(of: film)
+        same(m?.studio ?? "没有", "某厂", "出品方")
+        T.ok(m?.studioRoute == .serverLibrary(id, ExternalRoot(id: "77", name: "某厂", type: "studio")) && m?.director == .person(CastMember(name: "某导演", place: ExternalPath.file(id, "person/88"))), "点进去看这台服务器上的", m as Any)
+        loose(true); T.ok(store.makers(of: film) == nil, "仿的不给点"); loose(false)
+        // 随机
+        let r = try? await store.surprise(id, roots[3], ExternalFilter())
+        T.ok(r?.id == "m:" + ExternalPath.file(id, "m1"), "随机一部", r as Any)
+        memory.keep({ var c = ServerMemory.Choice(); c.pick(.name); return c }(), id, films)
+        memory.forget(id)
+        T.ok(memory.home(id) == nil && memory.choice(id, films) == ServerMemory.Choice(), "移除了服务器：都不留")
     }
 }

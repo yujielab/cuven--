@@ -153,6 +153,11 @@ struct DetailGroupTitle: View {
 
 // MARK: - 简介卡
 
+extension EnvironmentValues {
+    /// 「导演」「出品」点进去看什么（用户服务器上的才有：ExternalStore.makers）
+    @Entry var detailMakers: ExternalMakers? = nil
+}
+
 /// 几行简介（点开看全文）+ 分隔线 + 「导演」一行（参考图第三张：说明 + 开发者）
 struct DetailDescriptionCard: View {
     let title: String
@@ -161,6 +166,7 @@ struct DetailDescriptionCard: View {
     /// 「导演」那一行：nil 就不画
     let director: String?
     let palette: DetailPalette
+    @Environment(\.detailMakers) private var makers
     @Namespace private var ns
     @State private var open: DetailAboutCard?
 
@@ -192,35 +198,67 @@ struct DetailDescriptionCard: View {
             .accessibilityIdentifier("about-synopsis")
             if let director, !director.isEmpty {
                 DetailCardDivider()
-                // 「导演」一行收小（用户要求精致）：首字圆章 58 → 38 点，「导演」Callout → Footnote，名字 Title 3 → Headline，上下 18 → 12
-                HStack(spacing: 12) {
-                    Text(String(director.prefix(1)))
-                        .font(.system(size: 17, weight: .heavy, design: .rounded))
-                        .foregroundStyle(palette.badge)
-                        .frame(width: 38, height: 38)
-                        .background(Circle().fill(palette.badge.opacity(0.16)))
-                        .overlay(Circle().strokeBorder(palette.badge.opacity(0.5), lineWidth: 1))
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(L("导演"))
-                            .font(.footnote)
-                            .foregroundStyle(palette.ink2)
-                        Text(director)
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, DetailSurface.inset)
-                .padding(.vertical, 12)
-                .accessibilityElement(children: .combine)
+                DetailMakerRow(role: L("导演"), name: director, route: makers?.director, palette: palette)
+            }
+            if let studio = makers?.studio {
+                DetailCardDivider()
+                DetailMakerRow(role: L("出品"), name: studio, route: makers?.studioRoute, palette: palette)
             }
         }
         .sheet(item: $open) { c in
             DetailAboutSheet(card: c)
                 .navigationTransition(.zoom(sourceID: "synopsis", in: ns))
         }
+    }
+}
+
+/// 「导演」「出品」一行：能点进去的右边一枚「›」
+private struct DetailMakerRow: View {
+    let role: String
+    let name: String
+    let route: Route?
+    let palette: DetailPalette
+
+    var body: some View {
+        if let route {
+            NavigationLink(value: route) { row(chevron: true) }
+                .buttonStyle(DetailRowPress())
+        } else {
+            row(chevron: false)
+        }
+    }
+
+    /// 收小（用户要求精致）：首字圆章 58 → 38 点，「导演」Callout → Footnote，名字 Title 3 → Headline，上下 18 → 12
+    private func row(chevron: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text(String(name.prefix(1)))
+                .font(.system(size: 17, weight: .heavy, design: .rounded))
+                .foregroundStyle(palette.badge)
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(palette.badge.opacity(0.16)))
+                .overlay(Circle().strokeBorder(palette.badge.opacity(0.5), lineWidth: 1))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(role)
+                    .font(.footnote)
+                    .foregroundStyle(palette.ink2)
+                Text(name)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if chevron {
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.ink2)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, DetailSurface.inset)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
