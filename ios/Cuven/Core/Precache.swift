@@ -263,6 +263,8 @@ final class Precache {
         var label: String?
         /// 那台服务器不让下载，停下的
         var refused: Bool?
+        /// 整季一起下的：整季叫什么（「剧名 · 第 1 季」）。都有了结果才发一条通知，不一集响一次
+        var batch: String?
 
         /// 用户自己的服务器上的
         var isExternal: Bool { ExternalPath.isExternal(path) }
@@ -481,26 +483,55 @@ final class Precache {
         guard !DemoData.enabled, downloadable(path) else { return .unavailable }
         boot()
         PrecacheNotice.requestPermission()
+        let r = place(path: path, name: name, title: title, size: size, series: series, episode: episode, used: Date().timeIntervalSince1970, space: Self.freeSpace())
+        guard case .started = r else { return r }
+        save()
+        Perf.log("precache: download (\((size ?? 0) >> 20) MB)")
+        kick(key(path))
+        return r
+    }
+
+    /// 一季里的几集一次都排上，照先后一集接一集地下。name：整季叫什么（下完只发一条通知，写它）。
+    /// 空间不够全下的，前面放得下的照下，回第一集放不下的那一集和它要多少
+    func download(season files: [EpisodeFile], of series: String, name: String, title: (EpisodeFile) -> String) -> (started: Int, lacking: (file: EpisodeFile, needed: Int64)?) {
+        let files = DemoData.enabled ? [] : files.filter { downloadable($0.path) }
+        guard !files.isEmpty else { return (0, nil) }
+        boot()
+        PrecacheNotice.requestPermission()
+        // 可用空间只问一次、名单只存一次。排着的谁最近按的谁先下（pump）：第一集记成最近的
+        let space = Self.freeSpace(), now = Date().timeIntervalSince1970
+        var ids: [String] = [], lacking: (file: EpisodeFile, needed: Int64)?
+        for (i, f) in files.enumerated() {
+            let r = place(path: f.path, name: f.name, title: title(f), size: f.size, series: series, episode: f,
+                          used: now + Double(files.count - i) / 1000, space: space, batch: name)
+            if case .noSpace(let n) = r { lacking = (f, n); break }
+            ids.append(key(f.path))
+        }
+        save()
+        Perf.log("precache: season (\(ids.count))")
+        for id in ids { kick(id) }
+        return (ids.count, lacking)
+    }
+
+    /// 记上这一部：整部都下。放不下的不记，回要多少空间
+    private func place(path: String, name: String, title: String, size: Int64?, series: String?, episode: EpisodeFile?, used: Double, space: (free: Int64, total: Int64), batch: String? = nil) -> StartResult {
         let id = key(path)
         let fileSize = max(0, size ?? items[id]?.size ?? 0)
-        if let need = lacking(fileSize, id) { return .noSpace(needed: need) }
-        let now = Date().timeIntervalSince1970
+        if let need = lacking(fileSize, id, space) { return .noSpace(needed: need) }
         if var it = items[id] {
             it.full = true
             it.target = max(it.target, fileSize)
             it.start = 0
             if it.phase != .downloading { it.phase = .queued }
-            it.used = now
+            it.used = used
+            it.batch = batch
             items[id] = it
             again(id)
         } else {
             items[id] = Item(id: id, path: path, name: name, size: fileSize, target: max(1, fileSize), start: 0, cursor: 0,
-                             phase: .preparing, created: now, used: now, idh: nil, title: title, notified: nil, full: true, series: series, episode: episode?.ep, last: episode?.last, label: episode?.label)
+                             phase: .preparing, created: used, used: used, idh: nil, title: title, notified: nil, full: true, series: series, episode: episode?.ep, last: episode?.last, label: episode?.label, batch: batch)
             try? FileManager.default.createDirectory(at: PrecacheFiles.dir(id), withIntermediateDirectories: true)
         }
-        save()
-        Perf.log("precache: download (\(fileSize >> 20) MB)")
-        kick(id)
         return .started
     }
 
@@ -843,7 +874,9 @@ final class Precache {
     private func notifyIfReady(_ id: String) {
         guard let it = items[id], it.notified != true, it.ready else { return }
         items[id]?.notified = true
-        if playingID != id {
+        if it.batch != nil {
+            seasonReady(it)
+        } else if playingID != id {
             PrecacheNotice.ready(id: id, title: it.title ?? FileName.title(it.name), whole: it.isExternal, series: it.series)
             Perf.log("precache: ready notice")
         }
@@ -1030,21 +1063,6 @@ final class Precache {
         kick(it.id)
     }
 
-    /// 一季里的几集一次都排上，照先后一集接一集地下。空间不够全下的，前面放得下的照下，回第一集放不下的那一集和它要多少
-    func download(season files: [EpisodeFile], of series: String, title: (EpisodeFile) -> String, runtime: (EpisodeFile) -> Int?) -> (started: Int, lacking: (file: EpisodeFile, needed: Int64)?) {
-        var ids: [String] = [], lacking: (file: EpisodeFile, needed: Int64)?
-        for f in files {
-            let r = download(path: f.path, name: f.name, title: title(f), size: f.size, runtime: runtime(f), series: series, episode: f)
-            if case .noSpace(let n) = r { lacking = (f, n); break }
-            if case .started = r { ids.append(key(f.path)) }
-        }
-        // 排着的谁最近按的谁先下（pump）：第一集记成最近的
-        let now = Date().timeIntervalSince1970
-        for (i, id) in ids.enumerated() { items[id]?.used = now + Double(ids.count - i) / 1000 }
-        save()
-        return (ids.count, lacking)
-    }
-
     private func prepare(_ id: String) async {
         guard let it = items[id] else { return }
         if it.isExternal { return await prepareFilm(id) }
@@ -1139,8 +1157,19 @@ final class Precache {
         guard let it = items[id], Self.running(it.phase) else { return }
         cancelTasks(id)
         items[id]?.phase = .failed
+        seasonReady(it)
         Perf.log("precache: gave up")
         save()
+    }
+
+    /// 整季一起下的，最后一集也有了结果（下不了的几集不等）：发一条通知
+    private func seasonReady(_ it: Item) {
+        let all = items.values.filter { $0.batch != nil && $0.series == it.series }
+        guard let name = it.batch, all.contains(where: \.isWhole), all.allSatisfy({ $0.isWhole || $0.phase == .failed }) else { return }
+        for x in all { items[x.id]?.batch = nil }
+        guard playingID != it.id else { return }
+        PrecacheNotice.ready(id: it.id, title: name, whole: true, series: it.series)
+        Perf.log("precache: season ready notice")
     }
 
     /// 从头算（人按了下载 / 继续、开始放）：连着失败的记录清掉，不用再歇
@@ -1737,8 +1766,8 @@ final class Precache {
     }
 
     /// 整部放不放得下：放不下回至少要多少可用空间（大小还不知道的先不拦）
-    private func lacking(_ fileSize: Int64, _ id: String) -> Int64? {
-        let space = Self.freeSpace()
+    private func lacking(_ fileSize: Int64, _ id: String, _ space: (free: Int64, total: Int64)? = nil) -> Int64? {
+        let space = space ?? Self.freeSpace()
         let need = max(0, fileSize - (items[id]?.bytes ?? 0)) + max(Int64(5) << 30, space.total / 10) + plannedRemaining(excluding: id)
         return fileSize > 0 && space.total > 0 && space.free < need ? need : nil
     }

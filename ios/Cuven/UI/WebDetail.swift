@@ -621,11 +621,9 @@ struct SeriesDetailView: View {
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                if seasons.count > 1 || !wanted.isEmpty || sources.count > 1 || !files.isEmpty && current.isExternal { seasonMenu }
+                if seasons.count > 1 || !wanted.isEmpty || sources.count > 1 || !files.isEmpty && (ExternalStore.shared.canMark(current.path) || files.contains { ExternalStore.shared.hasOriginal($0.path) }) { seasonMenu }
             }
             .padding(.horizontal, m.margin)
-            .modifier(SeasonDownloadQuestion(series: current.path, title: { current.displayTitle(model.seriesMetas[current.path]) + " · " + Self.badge($0) },
-                                             runtime: { f in f.ep.flatMap { info[$0]?.runtime } }, asking: $download))
 
             if files.isEmpty {
                 if loading {
@@ -724,6 +722,7 @@ struct SeriesDetailView: View {
         .accessibilityLabel(L("选择季"))
         .accessibilityValue(Self.seasonName(current))
         .accessibilityIdentifier("season-menu")
+        .modifier(SeasonDownloadQuestion(series: current, show: current.displayTitle(model.seriesMetas[current.path]), season: Self.seasonName(current), asking: $download))
     }
 
     /// 「第 1 集」（没有集号就用从文件名里读出来的名字：不给用户看原始文件名里的发布组、编码这些标记，2026-12-19 发行前文案整理）

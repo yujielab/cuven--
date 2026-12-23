@@ -207,9 +207,9 @@ struct SeasonDownload: Identifiable {
 
 /// 「下载这一季」先问一句要占多少；放不下全部的说下到哪一集
 struct SeasonDownloadQuestion: ViewModifier {
-    let series: String
-    let title: (EpisodeFile) -> String
-    let runtime: (EpisodeFile) -> Int?
+    let series: Series
+    /// 「剧名」；「第 1 季」
+    let show: String, season: String
     @Binding var asking: SeasonDownload?
     @State private var alert: PrecacheAlert?
 
@@ -229,7 +229,7 @@ struct SeasonDownloadQuestion: ViewModifier {
     }
 
     private func start(_ s: SeasonDownload) {
-        let r = Precache.shared.download(season: s.files, of: series, title: title, runtime: runtime)
+        let r = Precache.shared.download(season: s.files, of: series.path, name: show + " · " + season, title: { show + " · " + SeriesDetailView.badge($0) })
         guard let no = r.lacking else { return Haptics.light() }
         Haptics.error()
         let clean = L("可前往「设置」>「通用」>「\(DetailDownloadStarter.deviceName) 储存空间」清理后再试。")

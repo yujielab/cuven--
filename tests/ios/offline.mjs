@@ -1339,16 +1339,18 @@ ${step('func offlineSource(')}
         }
         func all(_ k: Precache.Phase) -> Int { Precache.shared.items.values.filter { $0.phase == k }.count }
         func asks() -> [String] { World.links.map { String($0.path.split(separator: "/").last!) } }
-        let r = Precache.shared.download(season: eps(1...5, 1 << 30), of: season, title: { "剧 · " + $0.name }, runtime: { _ in 40 })
+        let r = Precache.shared.download(season: eps(1...5, 1 << 30), of: season, name: "剧 · 第 1 季", title: { "剧 · " + $0.name })
         await Clock.run(5)
         ok(r.started == 5 && r.lacking == nil && asks() == ["E1"] && all(.downloading) == 1 && all(.queued) == 4, "一上来只问第一集，别的排着（\\(asks())，\\(all(.queued))）")
         await Clock.run(3600, until: { all(.done) == 5 })
         ok(all(.done) == 5 && asks() == ["E1", "E2", "E3", "E4", "E5"], "照先后一集接一集（\\(asks())）")
         ok(Precache.shared.items.values.allSatisfy { $0.series == season && $0.episode != nil }, "都记着是哪一季第几集")
+        await Clock.run(5)
+        ok(PrecacheNotice.sent == ["整部 剧 · 第 1 季 " + season], "一季只发一条通知（\\(PrecacheNotice.sent)）")
 
         // 中间重开 App：还是一次只问一集
         World.reset()
-        _ = Precache.shared.download(season: eps(1...4, 1 << 30), of: season, title: { $0.name }, runtime: { _ in 40 })
+        _ = Precache.shared.download(season: eps(1...4, 1 << 30), of: season, name: "剧 · 第 1 季", title: { $0.name })
         await Clock.run(3)
         World.relaunch(); await Clock.run(4)
         ok(World.signs <= 1 && all(.queued) + all(.preparing) >= 3, "重开 App：没有一下子把排着的都问一遍（\\(World.signs) 次）")
@@ -1357,7 +1359,7 @@ ${step('func offlineSource(')}
 
         // 排着的时候又点了别的一部：手上这集下完就轮到它
         World.reset()
-        _ = Precache.shared.download(season: eps(1...3, 2 << 30), of: season, title: { $0.name }, runtime: { _ in 40 })
+        _ = Precache.shared.download(season: eps(1...3, 2 << 30), of: season, name: "剧 · 第 1 季", title: { $0.name })
         await Clock.run(5)
         _ = add("插队")
         await Clock.run(3600, until: { all(.done) == 4 })
@@ -1367,9 +1369,26 @@ ${step('func offlineSource(')}
         World.reset()
         let l = eps(1...3, 1 << 30)
         World.remotes[path("E2")] = nil
-        _ = Precache.shared.download(season: l, of: season, title: { $0.name }, runtime: { _ in 40 })
+        _ = Precache.shared.download(season: l, of: season, name: "剧 · 第 1 季", title: { $0.name })
         await Clock.run(6 * 3600, until: { all(.done) == 2 && all(.failed) == 1 })
         ok(all(.done) == 2 && asks() == ["E1", "E3"], "有一集没有了：别的照下（\\(asks())，没下完 \\(all(.failed))）")
+        await Clock.run(5)
+        ok(PrecacheNotice.sent.count == 1, "下不了的那集不等，还是只发一条（\\(PrecacheNotice.sent)）")
+
+        // 放得下几集下几集，说清楚到哪儿为止
+        World.reset()
+        let keep = World.space
+        World.space = (free: 112 << 30, total: 1000 << 30)
+        let tight = Precache.shared.download(season: eps(1...6, 4 << 30), of: season, name: "剧 · 第 1 季", title: { $0.name })
+        ok(tight.started == 3 && tight.lacking?.file.ep == 4 && Precache.shared.items.count == 3, "空间只够三集：先下三集，说第 4 集放不下（\\(tight.started)，\\(tight.lacking?.file.ep ?? 0)）")
+        World.space = keep
+
+        // 几百集的一季：排上不卡
+        World.reset()
+        let many = eps(1...600, 1 << 20), clock = ContinuousClock.now
+        let lot = Precache.shared.download(season: many, of: season, name: "剧 · 第 1 季", title: { $0.name })
+        let took = clock.duration(to: .now)
+        ok(lot.started == 600 && took < .seconds(3), "600 集一次排上（\\(took)）")
     }
 
     // 服务器移除了、服务器上没有了：下好的列出来、还放得了；没下完的停下
