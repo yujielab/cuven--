@@ -2,12 +2,17 @@ import Foundation
 
 /// 媒体服务器的一轮：最新的一小批，加上「用过的那几部还在不在」。要几部问几部，和服务器有多大没有关系
 extension EmbyClient {
-    /// 一部剧的资料和有哪几季，两个一起问。没有了的是 nil
-    func show(_ id: String) async throws -> ExternalShow? {
+    /// 一部剧的资料和有哪几季，两个一起问。没有了的是 nil。
+    /// 榜单那样拼出来的库里，列表上有、按编号问资料却是空的，季可能问得到：资料用列表上的那一份（card）。
+    /// 问季的说没有这部剧，当一季都没有：真的那一份可能在别的库里，点开时再去找（ExternalStore.seasons(opening:)）
+    func show(_ id: String, card: ExternalShow? = nil) async throws -> ExternalShow? {
         async let info = titles([id])
         async let list = seasons(of: id)
-        guard var s = try await info.lazy.compactMap(\.show).first else { return nil }
-        s.seasons = try await list
+        let one: ExternalShow?, found: [ExternalSeason]
+        do { one = try await info.lazy.compactMap(\.show).first } catch ExternalError.notFound { one = nil }
+        do { found = try await list } catch ExternalError.notFound { found = [] }
+        guard var s = one ?? (found.isEmpty ? nil : card) else { return nil }
+        s.seasons = found
         return s
     }
 
@@ -17,7 +22,12 @@ extension EmbyClient {
         let at = list.indices.filter { list[$0].show != nil }
         for pair in stride(from: 0, to: at.count, by: 2).map({ at[$0..<min($0 + 2, at.count)] }) {
             try await withThrowingTaskGroup(of: (Int, [ExternalSeason]).self) { g in
-                for i in pair { g.addTask { (i, try await self.seasons(of: list[i].key)) } }
+                for i in pair {
+                    g.addTask {
+                        // 其中一个条目是空的，不耽误别的
+                        do { return (i, try await self.seasons(of: list[i].key)) } catch ExternalError.notFound { return (i, []) }
+                    }
+                }
                 for try await (i, l) in g {
                     guard var s = out[i].show else { continue }
                     s.seasons = l

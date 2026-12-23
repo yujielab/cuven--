@@ -2204,8 +2204,13 @@ final class AppModel {
         if let t = Self.nonEmpty(a?.tall), let logo { return (URL(string: AppleImage.sized(t, width: px) ?? t), logo, false) }
         if let c = Self.nonEmpty(m?.posterClean), let logo { return (TMDBImage.url(c, size), logo, false) }
         if let p = Self.nonEmpty(a?.poster) { return (URL(string: AppleImage.sized(p, width: px) ?? p), nil, false) }
+        if v.isExternal, let c = Self.untitled(m) { return (TMDBImage.url(c, size), nil, true) }
         return (TMDBImage.url(m?.poster ?? m?.posterClean, size), nil, Self.isBare(m))
     }
+
+    /// 用户服务器上的、问过了没有字标的：TMDB 的主海报印没印片名说不准（没有当地语言的海报时，给的常常是没有字的那张），
+    /// 用确实没有字的那张，片名写上去。不然卡上什么字都没有，认不出是哪一部（用户真机 2026-12-23 IMG_4340）
+    private static func untitled(_ m: Meta?) -> String? { m?.logoChecked == true && nonEmpty(m?.logo) == nil ? nonEmpty(m?.posterClean) : nil }
 
     /// 没有海报，或者主海报就是没有字的那张（TMDB 上没有当地语言的海报时，给的常常是它）
     private static func isBare(_ m: Meta?) -> Bool {
@@ -2451,6 +2456,7 @@ final class AppModel {
         let m = seriesMetas[s.path]
         let size = width * 3 > 342 ? "w500" : "w342"
         if let c = Self.nonEmpty(m?.posterClean), let l = Self.nonEmpty(m?.logo) { return (TMDBImage.url(c, size), TMDBImage.url(l, "w500"), false) }
+        if s.isExternal, let c = Self.untitled(m) { return (TMDBImage.url(c, size), nil, true) }
         return (TMDBImage.url(m?.poster ?? m?.posterClean, size), nil, Self.isBare(m))
     }
 

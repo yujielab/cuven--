@@ -82,9 +82,33 @@ extension ExternalStore {
         let item = String(key.prefix { $0 != "~" }), have = catalogs[id]?.movie(item)
         if let have, have.brief != true, Date().timeIntervalSince1970 - (have.opened ?? 0) < Self.fresh { return }
         // 翻库、搜索时看到的：先按手上的收进来，页面上马上就是片库里的一部
-        if have == nil, let t = guests[ExternalPath.file(id, item)] { await put([t], id) }
-        guard let t = try? await media(s, { try await $0.titles([item]).first }) else { return }
-        await put([t], id)
+        let card = guests[ExternalPath.file(id, item)]
+        if have == nil, let card { await put([card], id) }
+        guard let got = try? await media(s, { try await $0.titles([item]) }) else { return }
+        if let t = got.first {
+            vacant.remove(ExternalPath.file(id, item))
+            return await put([t], id)
+        }
+        vacant.insert(ExternalPath.file(id, item))
+        // 列表上有、按编号却没有（榜单那样拼出来的库）：真的那一份在别的库里，找到了就不留这张空的
+        guard let t = card ?? have.map({ .movie($0) }), let real = try? await everywhere(ExternalWanted(t), on: s).filter({ $0.key != t.key }) else { return }
+        // 没找到的，刚才先收进来的那张也拿掉：放不了的不进片库
+        guard have == nil || !real.isEmpty else { return }
+        catalogs[id]?.movies.removeAll { $0.key == t.key }
+        if real.isEmpty { changed(id); await shelve() } else { await put(real, id) }
+    }
+
+    /// 列表上有、按编号问却说没有的
+    func isVacant(_ path: String) -> Bool { vacant.contains(String(path.prefix { $0 != "~" })) }
+
+    /// 整台服务器上找这一部，不管用户挑了哪几个库：人点开的就是它
+    private func everywhere(_ w: ExternalWanted, on s: ExternalServer) async throws -> [ExternalTitle] {
+        // 先按编号，再按名字（真的那一份可能没写编号；没有年份的对不上，不搜）
+        for asked in [w.tmdb == nil ? nil : w, w.year == nil || w.names.isEmpty ? nil : ExternalWanted(isMovie: w.isMovie, names: w.names, year: w.year)].compactMap({ $0 }) {
+            let l = try await media(s) { c in try await c.filled(try await c.matching([asked], in: [], full: true)) }.filter { w.isSame($0) && $0.show?.seasons.isEmpty != true }
+            if !l.isEmpty { return l }
+        }
+        return []
     }
 
     /// 点开了一部剧：有哪几季
@@ -97,10 +121,10 @@ extension ExternalStore {
             throw ExternalError.notFound
         }
         guard s.kind.isMediaServer else { return }
-        let have = catalogs[s.id]?.show(t.show), known = have?.seasons.isEmpty == false
+        let have = catalogs[s.id]?.show(t.show), known = have?.seasons.isEmpty == false, card = guests[ExternalPath.show(s.id, t.show)]?.show ?? have
         if let have, known, Date().timeIntervalSince1970 - (have.opened ?? 0) < Self.fresh { return }
         do {
-            guard let one = try await media(s, { try await $0.show(t.show) }) else { throw ExternalError.notFound }
+            guard let one = try await media(s, { try await $0.show(t.show, card: card) }) else { throw ExternalError.notFound }
             await put([.show(one)], s.id)
         } catch {
             if !known { throw Self.plain(error) }          // 上次问到过的先用着
@@ -136,12 +160,15 @@ extension ExternalStore {
         if let job = looking[ask] { return await job.value }
         if let at = looked[ask], Date().timeIntervalSince(at) < Self.fresh { return }
         looked[ask] = Date()
+        unlooked[ask] = nil
         let job = Task { [ask] in
             await withTaskGroup(of: Void.self) { g in
                 for s in self.reachable {
                     g.addTask {
-                        guard let l = try? await self.matching([ask], on: s, full: true) else { return await self.forget(ask) }
-                        await self.put(l.filter { w.isSame($0) }, s.id)
+                        do {
+                            let l = try await self.matching([ask], on: s, full: true)
+                            await self.put(l.filter { w.isSame($0) }, s.id)
+                        } catch { await self.forget(ask, Self.plain(error)) }
                     }
                 }
             }
@@ -171,13 +198,28 @@ extension ExternalStore {
             if byName, w.tmdb == nil || w.year == nil { continue }
             await look(for: w, byName: byName)
         }
-        let all = seasons(known: path, w)
-        if all.isEmpty, let problem { throw problem }
+        var all = seasons(known: path, w)
+        // 挑过库、藏过库的，上面只在那几个库里找；榜单那样拼出来的库，问它要哪一部都只回它自己那几条。再在整台上找一次
+        if all.isEmpty, let s = server(ExternalPath.server(of: path)), s.kind.isMediaServer, rooms[s.id]?.isEmpty != true, !Task.isCancelled {
+            do {
+                await put(try await everywhere(w, on: s), s.id)
+                all = seasons(known: path, w)
+            } catch { unlooked[w] = Self.plain(error) }
+        }
+        // 说「没有」之前：有哪一步没问成的，说那一步的错
+        if all.isEmpty, let problem {
+            var asks = [w, w]
+            asks[1].tmdb = nil
+            throw Self.plain(problem) == .notFound ? asks.lazy.compactMap { self.unlooked[$0] }.first ?? problem : problem
+        }
         return all
     }
 
     /// 没问成：下次点开再问
-    private func forget(_ w: ExternalWanted) { looked[w] = nil }
+    private func forget(_ w: ExternalWanted, _ why: ExternalError) {
+        looked[w] = nil
+        if why != .cancelled { unlooked[w] = why }
+    }
 
     func matching(_ w: [ExternalWanted], on s: ExternalServer, full: Bool) async throws -> [ExternalTitle] {
         let roots = try await room(s)
@@ -235,13 +277,36 @@ extension ExternalStore {
         }
     }
 
-    /// 片名、海报和片库里别的一样用 TMDB 的（只发编号）。最多等一秒多：等不到就用服务器自己的，不先出一张又换一张
+    /// 片名、海报和片库里别的一样用 TMDB 的（只发编号）。最多等一秒多：等不到就用服务器自己的，不先出一张又换一张。
+    /// 服务器没写编号的（用户 2026-12-23「如果emby不提供改用Cuven Max Cloud提供」「仅补封面和海报logo」）：同意过 Cuven Max Cloud 的，
+    /// 拿片名和年份去认是哪一部，只用它的画面和字标（ExternalShelf.art），片名、简介还是服务器自己的
     private func facts(_ titles: [ExternalTitle]) async {
         let lang = ContentLanguage.current, now = Date().timeIntervalSince1970, uid = user
         let want = titles.compactMap { t in ExternalShelf.known(t.tmdb).map { (kind: t.isMovie ? ExternalBook.Kind.movie : .tv, id: $0) } }
             .filter { book.wants($0.kind, $0.id, english: lang != nil, now: now) }
-        guard !want.isEmpty else { return }
+        let bare = !ExternalCloud.shared.agreed ? [] : titles.filter { t in
+            ExternalShelf.known(t.tmdb) == nil && !t.isClip && t.year != nil && book.wantsName(t.isMovie ? .movie : .tv, t.title, t.year, now: now)
+        }
+        guard !want.isEmpty || !bare.isEmpty else { return }
         let job = Task {
+            if !bare.isEmpty {
+                let asked = Dictionary(bare.map { (ExternalBook.query($0.isMovie ? .movie : .tv, $0.title, $0.year), $0) }) { a, _ in a }
+                if let got = try? await APIClient.shared.metaBatch(Array(asked.keys), lang: lang), uid == user {
+                    var fresh = Set<String>()
+                    for (q, t) in asked {
+                        guard let answer = got[q] else { continue }
+                        let k = t.isMovie ? ExternalBook.Kind.movie : .tv, hit = answer.flatMap { m in (m.type == "tv") == (k == .tv) && (m.id ?? 0) > 0 ? m : nil }
+                        book.name(k, t.title, t.year, is: hit?.id, now: now)
+                        guard let hit, let id = hit.id else { continue }
+                        book.put(hit, k, id)
+                        fresh.insert(ExternalBook.key(k, id))
+                        queue(k, id, front: false)
+                    }
+                    // 等不及先出了卡的那几张，跟着换；字标接着问
+                    renew(fresh)
+                    logos()
+                }
+            }
             for chunk in Self.chunks(want, 80) {
                 let got = try await APIClient.shared.metaByID(chunk.map { (type: $0.kind.rawValue, id: $0.id) }, logo: false, lang: lang)
                 guard got.byId, uid == user else { return }
@@ -259,38 +324,96 @@ extension ExternalStore {
     /// 用户真机 2026-12-23「没有logo 需要进详情页加载才有」：海报先出来，字标跟着在后台问，问到一批就加到卡上。
     /// 问过的记在册子里，下次直接有
     private func dress(_ c: ExternalCatalog) {
-        let english = ContentLanguage.current != nil, now = Date()
-        for (k, given) in c.movies.map({ (ExternalBook.Kind.movie, $0.tmdb) }) + c.shows.map({ (.tv, $0.tmdb) }) {
-            guard let id = ExternalShelf.known(given), book.wantsLogo(k, id, english: english, now: now.timeIntervalSince1970) else { continue }
-            let key = ExternalBook.key(k, id)
-            // 刚没问成的过一分钟再问
-            if let at = logoAsked[key], now.timeIntervalSince(at) < 60 { continue }
-            logoAsked[key] = now
-            logoQueue.append((k, id))
+        for t in c.movies.map({ ExternalTitle.movie($0) }) + c.shows.map({ .show($0) }) {
+            if let id = number(t) { queue(t.isMovie ? .movie : .tv, id, front: false) }
         }
         logos()
     }
 
-    /// 一次十部，最多三批一起；后排进来的先问：那是人现在看着的一排
+    /// 服务器页上的一张卡露出来了（ServerViews）：还没有字标的排到最前面。一页几百部，照排进来的先后问，
+    /// 人正看着的那几张要等一两分钟（用户真机 2026-12-23 第二次说「fix」）
+    func showing(_ e: HomeEntry) {
+        let path: String
+        switch e {
+        case .movie(let v): path = v.path
+        case .series(let s): path = s.path
+        }
+        guard let (id, key) = ExternalPath.split(path) else { return }
+        let show = ExternalPath.tv(path)?.show, kind: ExternalBook.Kind = show == nil ? .movie : .tv
+        // 翻到的，和清单里的（最新的一小批、用过的）
+        let own: ExternalTitle? = show.flatMap { catalogs[id]?.show($0).map { .show($0) } } ?? catalogs[id]?.movie(String(key.prefix { $0 != "~" })).map { .movie($0) }
+        guard let t = own ?? guests[path], let tmdb = number(t), queue(kind, tmdb, front: true) else { return }
+        if own != nil { logoShelf.insert(ExternalBook.key(kind, tmdb)) }
+        logos()
+    }
+
+    /// TMDB 编号：服务器写的，没写的看认没认出来
+    private func number(_ t: ExternalTitle) -> Int? { ExternalShelf.known(t.tmdb) ?? (t.isClip ? nil : book.id(t.isMovie ? .movie : .tv, t.title, t.year)) }
+
+    /// 要问的才排：没有字标、没在问着、不是刚没问成的
+    @discardableResult
+    private func queue(_ k: ExternalBook.Kind, _ id: Int, front: Bool) -> Bool {
+        let key = ExternalBook.key(k, id), now = Date()
+        if let i = logoQueue.firstIndex(where: { $0.kind == k && $0.id == id }) {
+            if front { logoQueue.append(logoQueue.remove(at: i)) }
+            return front
+        }
+        guard book.wantsLogo(k, id, english: ContentLanguage.current != nil, now: now.timeIntervalSince1970), logoAsked[key].map({ $0 <= now }) ?? true else { return false }
+        // 问着的这会儿里不再排
+        logoAsked[key] = now.addingTimeInterval(60)
+        logoQueue.append((k, id))
+        return true
+    }
+
+    /// 一次十部，最多三批一起，排在后面的先问。一排卡片是一张张露出来的：等一下，凑成一批
     private func logos() {
-        while logoJobs < 3, !logoQueue.isEmpty {
-            let chunk = Array(logoQueue.suffix(10)), lang = ContentLanguage.current, uid = user
-            logoQueue.removeLast(chunk.count)
-            logoJobs += 1
-            Task {
-                let got = try? await APIClient.shared.metaByID(chunk.map { (type: $0.kind.rawValue, id: $0.id) }, logo: true, lang: lang)
-                logoJobs -= 1
-                if let got, got.byId, uid == user {
-                    var fresh = Set<String>()
-                    for k in chunk {
-                        let key = ExternalBook.key(k.kind, k.id)
-                        guard let answer = got.items[key] else { continue }
-                        if let m = answer { book.put(m, k.kind, k.id); fresh.insert(key) } else { book.miss(k.kind, k.id, now: Date().timeIntervalSince1970) }
-                    }
-                    renew(fresh)
+        guard logoWait == nil else { return }
+        logoWait = Task {
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            logoWait = nil
+            while logoJobs < 3, !logoQueue.isEmpty {
+                let chunk = Array(logoQueue.suffix(10))
+                logoQueue.removeLast(chunk.count)
+                logoJobs += 1
+                Task {
+                    await logos(chunk)
+                    logoJobs -= 1
+                    logos()
                 }
-                logos()
             }
+        }
+    }
+
+    /// 问一批。没问成的（后端忙、超时、TMDB 那边没答）过一会儿再问，一部最多四次：不然这一页上就一直没有
+    private func logos(_ chunk: [(kind: ExternalBook.Kind, id: Int)]) async {
+        let lang = ContentLanguage.current, uid = user
+        let got = try? await APIClient.shared.metaByID(chunk.map { (type: $0.kind.rawValue, id: $0.id) }, logo: true, lang: lang)
+        guard uid == user else { return }
+        var fresh = Set<String>(), left: [(kind: ExternalBook.Kind, id: Int)] = []
+        for k in chunk {
+            let key = ExternalBook.key(k.kind, k.id)
+            guard let got, got.byId, let answer = got.items[key] else { left.append(k); continue }
+            if let m = answer { book.put(m, k.kind, k.id); fresh.insert(key) } else { book.miss(k.kind, k.id, now: Date().timeIntervalSince1970) }
+        }
+        renew(fresh)
+        if !logoShelf.isDisjoint(with: fresh) {
+            logoShelf.subtract(fresh)
+            Task { await shelve() }
+        }
+        left = left.filter { k in
+            let key = ExternalBook.key(k.kind, k.id), n = (logoTries[key] ?? 0) + 1
+            logoTries[key] = n
+            return n < 4
+        }
+        guard !left.isEmpty, let n = left.compactMap({ logoTries[ExternalBook.key($0.kind, $0.id)] }).max() else { return }
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64([5.0, 20, 60][min(n, 3) - 1] * 1e9))
+            guard uid == user else { return }
+            for k in left {
+                logoAsked[ExternalBook.key(k.kind, k.id)] = nil
+                queue(k.kind, k.id, front: false)
+            }
+            logos()
         }
     }
 
@@ -299,7 +422,7 @@ extension ExternalStore {
         guard !keys.isEmpty, let model else { return }
         var some: [String: ExternalCatalog] = [:]
         for (path, t) in guests {
-            guard let id = ExternalShelf.known(t.tmdb), keys.contains(ExternalBook.key(t.isMovie ? .movie : .tv, id)), let s = ExternalPath.server(of: path) else { continue }
+            guard let id = number(t), keys.contains(ExternalBook.key(t.isMovie ? .movie : .tv, id)), let s = ExternalPath.server(of: path) else { continue }
             switch t {
             case .movie(let m): some[s, default: ExternalCatalog()].movies.append(m)
             case .show(let x): some[s, default: ExternalCatalog()].shows.append(x)
@@ -316,6 +439,11 @@ extension AppModel {
 }
 
 extension ExternalWanted {
+    /// 服务器上的这一条
+    init(_ t: ExternalTitle) {
+        self.init(isMovie: t.isMovie, tmdb: ExternalShelf.known(t.tmdb), names: [t.title, t.original].compactMap { $0 }, year: t.year)
+    }
+
     /// 片库里的这部剧
     @MainActor
     init(_ s: Series, _ model: AppModel) {

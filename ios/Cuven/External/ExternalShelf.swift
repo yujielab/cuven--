@@ -43,7 +43,7 @@ struct ExternalShelf: Codable, Equatable, Sendable {
     static func build(_ list: [(server: ExternalServer, catalog: ExternalCatalog)], book: ExternalBook, english: Bool,
                       films: [String: Meta] = [:], shows: [String: Meta] = [:]) -> ExternalShelf {
         var out = ExternalShelf(), alike: [String: [Video]] = [:]
-        let same = ExternalSame(list.map(\.catalog), book, films, shows)
+        let same = ExternalSame(list.map { ($0.server.kind.isMediaServer, $0.catalog) }, book, films, shows)
         for (server, catalog) in list {
             for m in catalog.movies {
                 // 自己拍的、音乐视频：记着放得出来、看到哪儿了就行，不和同名的电影认成一部
@@ -57,8 +57,10 @@ struct ExternalShelf: Codable, Equatable, Sendable {
                     }
                     continue
                 }
-                let id = known(m.tmdb) ?? book.id(.movie, m.title, m.year) ?? same.id(.movie, m.title, m.original, m.year)
-                let meta = Self.meta(m, id: id, book: book, english: english, on: server.id)
+                let named = known(m.tmdb) == nil ? book.id(.movie, m.title, m.year) : nil
+                let id = known(m.tmdb) ?? (server.kind.isMediaServer ? nil : named) ?? same.id(.movie, m.title, m.original, m.year)
+                var meta = Self.meta(m, id: id, book: book, english: english, on: server.id)
+                if id == nil, let named { meta = Self.art(meta, book.meta(.movie, named, english: english)) }
                 let files = m.files.map { f in
                     Video(name: f.name, path: ExternalPath.file(server.id, f.key), size: book.size(f, server.id), modified: f.modified, added: m.added ?? f.modified)
                 }
@@ -67,8 +69,11 @@ struct ExternalShelf: Codable, Equatable, Sendable {
                 if id == nil { alike[m.year.map { "\(TitleText.bare(m.title))|\($0)" } ?? "\(server.id)/\(m.key)", default: []] += files }
             }
             for s in catalog.shows {
-                let id = known(s.tmdb) ?? book.id(.tv, s.title, s.year) ?? same.id(.tv, s.title, s.original, s.year)
-                let meta = Self.meta(s, id: id, book: book, english: english, on: server.id), seasons = s.seasons.filter { $0.count > 0 }
+                let named = known(s.tmdb) == nil ? book.id(.tv, s.title, s.year) : nil
+                let id = known(s.tmdb) ?? (server.kind.isMediaServer ? nil : named) ?? same.id(.tv, s.title, s.original, s.year)
+                var meta = Self.meta(s, id: id, book: book, english: english, on: server.id)
+                if id == nil, let named { meta = Self.art(meta, book.meta(.tv, named, english: english)) }
+                let seasons = s.seasons.filter { $0.count > 0 }
                 for n in seasons {
                     let path = ExternalPath.season(server.id, s.key, n.number)
                     var one = Series(id: path, path: path, title: s.title, en: s.original, season: n.number,
@@ -162,10 +167,25 @@ struct ExternalShelf: Codable, Equatable, Sendable {
         return list.map { p in CastMember(name: p.name, character: p.role, profilePath: p.image, place: p.id.flatMap { i in server.map { ExternalPath.file($0, "person/" + i) } }) }
     }
 
+    /// 媒体服务器没写编号、靠片名认出来的（用户 2026-12-23「如果emby不提供改用Cuven Max Cloud提供」「Cuven Max Cloud仅补封面和海报logo」）：
+    /// 服务器没给的封面、字标用认出来的那一部的；片名、简介、是不是片库里的哪一部都不看它，认错了也只是一张图
+    static func art(_ own: Meta, _ found: Meta?) -> Meta {
+        guard let f = found else { return own }
+        var m = own
+        m.poster = pick(own.poster, f.poster)
+        m.backdrop = pick(own.backdrop, f.backdrop)
+        m.logo = pick(own.logo, f.logo)
+        m.posterClean = f.posterClean
+        m.backdropClean = f.backdropClean
+        m.logoChecked = f.logoChecked
+        return m
+    }
+
+    private static func pick(_ a: String?, _ b: String?) -> String? { (a ?? "").isEmpty ? b : a }
+
     /// TMDB 有的用 TMDB 的（片名、简介跟着界面语言，和片库里别的一致），没有的拿服务器自己的补
     static func merge(_ own: Meta, _ found: Meta?) -> Meta {
         guard var m = found else { return own }
-        func pick(_ a: String?, _ b: String?) -> String? { (a ?? "").isEmpty ? b : a }
         m.id = own.id ?? m.id
         m.title = pick(m.title, own.title)
         m.en = pick(m.en, own.en)
@@ -191,14 +211,15 @@ struct ExternalSame {
     private var ids: [String: Int] = [:]
     private let isNeeded: Bool
 
-    init(_ list: [ExternalCatalog], _ book: ExternalBook, _ films: [String: Meta], _ shows: [String: Meta]) {
+    /// media：媒体服务器（Emby、Jellyfin）。那上面靠片名认出来的只补画面，不算有编号
+    init(_ list: [(media: Bool, catalog: ExternalCatalog)], _ book: ExternalBook, _ films: [String: Meta], _ shows: [String: Meta]) {
         // 都有编号的（多半是这样）：不用算
-        isNeeded = list.contains { c in
-            c.movies.contains { $0.clip != true && ExternalShelf.known($0.tmdb) == nil && book.id(.movie, $0.title, $0.year) == nil }
-                || c.shows.contains { ExternalShelf.known($0.tmdb) == nil && book.id(.tv, $0.title, $0.year) == nil }
+        isNeeded = list.contains { media, c in
+            c.movies.contains { $0.clip != true && ExternalShelf.known($0.tmdb) == nil && (media || book.id(.movie, $0.title, $0.year) == nil) }
+                || c.shows.contains { ExternalShelf.known($0.tmdb) == nil && (media || book.id(.tv, $0.title, $0.year) == nil) }
         }
         guard isNeeded else { return }
-        for c in list {
+        for (_, c) in list {
             for m in c.movies { add(.movie, [m.title, m.original], m.year, ExternalShelf.known(m.tmdb)) }
             for t in c.shows { add(.tv, [t.title, t.original], t.year, ExternalShelf.known(t.tmdb)) }
         }
@@ -227,7 +248,8 @@ struct ExternalSame {
 }
 
 /// 外接影片在 TMDB 上是哪一部、资料是什么：存在本机，不每次打开都重新问。
-/// 有编号的只拿编号去问；WebDAV 上没写编号的，只拿整理过的片名和年份去认（不发文件名、路径、服务器地址）
+/// 有编号的只拿编号去问；没写编号的，只拿整理过的片名和年份去认（不发文件名、路径、服务器地址）：
+/// WebDAV 上的都认；媒体服务器上的，同意过 Cuven Max Cloud 才认，而且只补封面和字标（ExternalShelf.art）
 struct ExternalBook: Codable, Equatable, Sendable {
     enum Kind: String, Sendable { case movie, tv }
 

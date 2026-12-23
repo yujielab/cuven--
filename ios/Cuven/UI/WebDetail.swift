@@ -235,6 +235,9 @@ struct MovieDetailView: View {
         guard !ExternalMore.shared.isClip(given.path) else { return }
         let m = model.meta(given)
         await ExternalStore.shared.look(for: ExternalWanted(isMovie: true, tmdb: ExternalShelf.known(m?.id), names: [m?.title, m?.originalTitle, m?.en].compactMap { $0 }, year: model.year(given)))
+        // 服务器的列表上有、按编号却说没有的（榜单那样拼出来的库）：换成那台服务器上真有的那一份
+        let store = ExternalStore.shared
+        if picked == nil, store.isVacant(given.path), let v = model.versions(of: given).first(where: { $0.isExternal && !store.isVacant($0.path) }) { picked = v }
         let found = await ExternalMore.shared.bonus(of: servers)
         if !Task.isCancelled { bonus = found }
     }
@@ -941,7 +944,8 @@ struct SeriesDetailView: View {
             _ = try await ExternalStore.shared.seasons(opening: path, seeking())
         } catch {
             guard !Task.isCancelled, current.path == path else { return }
-            failed = L("无法载入剧集。\(FriendlyError.message(error))")
+            // 哪个库里都没有它的集：说清楚是服务器上没有，不说「找不到此内容」
+            failed = ExternalStore.plain(error) == .notFound ? L("你的服务器上还没有这部剧的剧集。") : L("无法载入剧集。\(FriendlyError.message(error))")
         }
         guard !Task.isCancelled, current.path == path else { return }
         // 换了一季：上面的 task 接着取这一季的分集

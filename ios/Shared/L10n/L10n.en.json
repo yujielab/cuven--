@@ -313,6 +313,7 @@
   "你的 %@ 部": "Your %@ {title|titles}",
   "你的 Cuven 账户已在这些设备上登录。如果有不认识的设备，请让它退出登录并更改密码。": "Your Cuven account is signed in on these devices. If you don’t recognize a device, sign it out and change your password.",
   "你的密码会以明文发送，经过的网络都可能看到它。": "Your password will be sent without encryption and could be seen by others on the network.",
+  "你的服务器上还没有这部剧的剧集。": "Your server doesn’t have any episodes of this show yet.",
   "你的登录信息会以明文发送，经过的网络都可能看到它。": "Your sign-in information will be sent unencrypted. Networks along the way may be able to see it.",
   "你的网络较慢，大家先继续播放了，正在追上…": "Your connection is slow, so everyone went ahead. Catching up…",
   "你的选择": "Your Choices",

@@ -31,7 +31,11 @@ struct EntryGrid: View {
         LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: metrics.gutter, alignment: .top), count: n),
                   alignment: .leading, spacing: metrics.gridRowGap) {
             ForEach(entries) { e in
-                cell(e, width: w).onAppear { if tail.contains(e.id) { next() } }
+                cell(e, width: w).onAppear {
+                    if tail.contains(e.id) { next() }
+                    // 露出来的这几张，字标先问
+                    if feed != nil { ExternalStore.shared.showing(e) }
+                }
             }
             if let feed, !feed.done, feed.failed == nil {
                 // 占位：补满这一行，再垫一行（一张都还没有时两行）。编号跟着第几页走：取回来的全是有过的、占位还在屏上时，

@@ -181,7 +181,7 @@ private struct ServerShelf: View {
                         } else if root.isSets {
                             ForEach(feed.sets) { ServerSetCard(server: server, set: $0, width: size.width, slot: "server-shelf-\(root.id)") }
                         } else {
-                            ForEach(feed.entries) { card($0) }
+                            ForEach(feed.entries) { e in card(e).onAppear { ExternalStore.shared.showing(e) } }
                         }
                     }
                 }

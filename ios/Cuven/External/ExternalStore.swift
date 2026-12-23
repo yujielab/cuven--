@@ -43,9 +43,17 @@ final class ExternalStore {
     @ObservationIgnored var guests: [String: ExternalTitle] = [:]
     @ObservationIgnored var looked: [ExternalWanted: Date] = [:]
     @ObservationIgnored var looking: [ExternalWanted: Task<Void, Never>] = [:]
+    /// 电影：服务器的列表上有、按编号问却说没有的
+    @ObservationIgnored var vacant = Set<String>()
+    /// 找的时候没问成的：为什么
+    @ObservationIgnored var unlooked: [ExternalWanted: ExternalError] = [:]
     /// 翻库、搜索时看到的那些，字标排队问（ExternalBrowse.dress）：还没问的；排着、问着、刚没问成的；几批在问
     @ObservationIgnored var logoQueue: [(kind: ExternalBook.Kind, id: Int)] = []
     @ObservationIgnored var logoAsked: [String: Date] = [:]
+    @ObservationIgnored var logoTries: [String: Int] = [:]
+    /// 其中在清单里的：问到了片库那边也要跟着换
+    @ObservationIgnored var logoShelf = Set<String>()
+    @ObservationIgnored var logoWait: Task<Void, Never>?
     @ObservationIgnored var logoJobs = 0
     /// 正在问的、刚问过的文件大小（ExternalStore+Size）
     @ObservationIgnored var weighing: [String: Task<Int64?, Never>] = [:]
@@ -151,7 +159,7 @@ final class ExternalStore {
         jobs = [:]; logins = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
         servers = []; status = [:]; catalogs = [:]; synced = [:]; seasons = [:]; files = [:]
         barred = [:]; refusals = [:]; rerouting = [:]; rerouted = [:]
-        rooms = [:]; guests = [:]; looked = [:]; looking = [:]; newcomers = [:]; logoQueue = []; logoAsked = [:]
+        rooms = [:]; guests = [:]; looked = [:]; looking = [:]; unlooked = [:]; vacant = []; newcomers = [:]; logoQueue = []; logoAsked = [:]; logoTries = [:]; logoShelf = []
         book = ExternalBook()
         ready = false
         trustImages()
@@ -618,8 +626,8 @@ final class ExternalStore {
             func note(_ k: ExternalBook.Kind, _ given: Int?, _ title: String, _ year: Int?, _ added: String?) {
                 let tmdb = ExternalShelf.known(given)
                 if let id = tmdb ?? book.id(k, title, year) { ids.append((k, id, added ?? "")) }
-                // 媒体服务器自己有资料：没编号的不拿名字去猜
-                if tmdb == nil, !s.kind.isMediaServer { names[Title(kind: k, title: title, year: year)] = added ?? "" }
+                // 媒体服务器自己有资料：没编号的，同意过 Cuven Max Cloud 才拿片名、年份去认，只为补画面和字标（ExternalShelf.art）
+                if tmdb == nil, !s.kind.isMediaServer || year != nil && ExternalCloud.shared.agreed { names[Title(kind: k, title: title, year: year)] = added ?? "" }
             }
             for m in c.movies where m.clip != true { note(.movie, m.tmdb, m.title, m.year, m.added) }
             for t in c.shows { note(.tv, t.tmdb, t.title, t.year, t.added) }

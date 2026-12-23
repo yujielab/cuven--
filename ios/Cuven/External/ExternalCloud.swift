@@ -212,6 +212,8 @@ final class ExternalCloud {
         stamp()
         save()
         kick(pull: true)
+        // 服务器没写编号的那些，封面和字标这就可以补了
+        ExternalStore.shared.ask()
     }
 
     /// 关掉：本机先停，再让云端把存的全部删掉。没删成的（没网）记着，连上了接着删
