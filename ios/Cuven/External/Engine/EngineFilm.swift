@@ -12,9 +12,10 @@ enum Engine {
         #endif
     }
 
-    static func open(_ file: ExternalFileReader, name: String) async throws -> ReelEngine {
+    /// disc：光盘镜像里的正片（file 已经是接好的那一份）
+    static func open(_ file: ExternalFileReader, name: String, disc: ExternalDisc? = nil) async throws -> ReelEngine {
         #if canImport(CuvenVx)
-        return try await EngineFilm.open(file, name: name)
+        return try await EngineFilm.open(file, name: name, disc: disc)
         #else
         throw ExternalError.unsupported("no engine")
         #endif
@@ -50,12 +51,19 @@ final class EngineFilm: ReelEngine, @unchecked Sendable {
         soundLane = EngineLane("cuven.engine.sound", source)
     }
 
-    static func open(_ file: ExternalFileReader, name: String) async throws -> EngineFilm {
+    static func open(_ file: ExternalFileReader, name: String, disc: ExternalDisc? = nil) async throws -> EngineFilm {
         let source = EngineSource(file), lane = EngineLane("cuven.engine.picture", source)
         do {
             return try await lane.run { stop in
                 let media = try EngineMedia(source, name: name, stop)
-                let plan = try EnginePlan(media, source: source, encoder: encoder)
+                let plan: EnginePlan
+                do { plan = try EnginePlan(media, source: source, disc: disc, encoder: encoder) } catch {
+                    // 播放列表写的和文件对不上：不照它的，当普通的 TS 自己看
+                    guard var plain = disc, !plain.joints.isEmpty, !stop.isSet else { throw error }
+                    plain.joints = []
+                    try media.seek(byte: 0)
+                    plan = try EnginePlan(media, source: source, disc: plain, encoder: encoder)
+                }
                 return EngineFilm(plan, media, source, lane, name: name)
             }
         } catch {
@@ -407,6 +415,8 @@ private final class EngineSounds {
     private var following: [Int: Double] = [:]
     /// 连着几帧写的时间和该到的对不上
     private var astray: [Int: Int] = [:]
+    /// 光盘的：每条流刚读到的那一帧
+    private var newest: [Int: Sample] = [:]
     /// 画面走到哪儿了：声音断了一截的，靠它知道不用再等
     private var pace: Int64 = .min
     private var ended = false
@@ -474,7 +484,7 @@ private final class EngineSounds {
         let watch = zip(plan.sounds, plan.index.audio).filter { need.contains($0.0.stream) && Double($0.1.anchor) / Double(max(1, $0.1.timescale)) * 1e6 <= Double(a) }.map(\.0.stream)
         var back: Int64 = 1_000_000
         for attempt in 0..<3 {
-            (tails, reached, following, astray, pace, ended) = ([:], [:], [:], [:], .min, false)
+            (tails, reached, following, astray, newest, pace, ended) = ([:], [:], [:], [:], [:], .min, false)
             for d in decoders.values { vx_audio_flush(d) }
             try reader.seek(max(0, a) - back)
             while !ended, pace < max(0, a), watch.contains(where: { reached[$0] == nil }) { try read() }
@@ -527,20 +537,44 @@ private final class EngineSounds {
         }
         // 写的时间常常忽早忽晚（VOB 里一帧跨两包的、WMA）：差得不多就照采样数接着往后排，不重不漏，接缝处也没有轻响。
         // 差了又一直差下去的是真的挪了位置（或者开头那一帧就写错了），照写的来
-        let length = x.mode == .copy ? Double(x.frameSamples) * 1e6 / Double(x.timescale) : x.source.map { RemuxTranscode.advance($0, s.data) / 1000 } ?? 0
+        let length = x.mode == .copy ? Double(x.frameSamples) * 1e6 / Double(x.timescale) : x.source.map { RemuxTranscode.span($0, s.data) / 1000 } ?? 0
+        if plan.clock?.isMapped == true, x.mode == .copy, length > 0 {
+            // 光盘里每一段写的时间都准，只是段和段的接口上帧对不齐：和前一帧撞在一格的不要，空了一格的把前一帧再放一遍（空着就是「嗒」的一声）
+            following[stream] = Double(t) + length
+            s.t = slot(t, x)
+            if let p = newest[stream] {
+                let n = (Double(s.t - p.t) / length).rounded()
+                if n < 1 { return }
+                if n == 2 { tails[stream, default: []].append(Sample(t: slot(p.t + Int64(length), x), key: true, data: p.data)) }
+            }
+            newest[stream] = s
+            tails[stream, default: []].append(s)
+            reached[stream] = max(reached[stream] ?? .min, s.t)
+            return
+        }
+        if plan.clock?.isMapped == true, plan.sounds[i].way == .plain {
+            // 转码的也照写的来，一帧准确多长由转码那边算
+            following[stream] = Double(t) + length
+            tails[stream, default: []].append(s)
+            reached[stream] = max(reached[stream] ?? .min, s.t)
+            return
+        }
         let written = Double(t), due = following[stream] ?? written
         astray[stream] = plan.sounds[i].way != .decode && abs(due - written) > length / 2 ? (astray[stream] ?? 0) + 1 : 0
         let start = abs(due - written) < 40_000 && astray[stream] ?? 0 < 6 ? due : written
         t = Int64(start.rounded())
         s.t = t
         following[stream] = start + (length > 0 ? length : 4096 * 1e6 / Double(x.timescale))
-        if x.mode == .copy {
-            // 吸到采样网格上再分段：差一两微秒不会让一帧落到两段里，或者哪段都没有
-            let rate = Double(x.timescale), n = Double(x.frameSamples)
-            if n > 0 { s.t = Int64(((Double(x.anchor) + ((Double(t) * rate / 1e6 - Double(x.anchor)) / n).rounded() * n) * 1e6 / rate).rounded()) }
-        }
+        if x.mode == .copy { s.t = slot(t, x) }
         tails[stream, default: []].append(s)
         reached[stream] = max(reached[stream] ?? .min, s.t)
+    }
+
+    /// 吸到采样网格上再分段：差一两微秒不会让一帧落到两段里，或者哪段都没有
+    private func slot(_ t: Int64, _ x: RemuxIndex.Audio) -> Int64 {
+        let rate = Double(x.timescale), n = Double(x.frameSamples)
+        guard n > 0 else { return t }
+        return Int64(((Double(x.anchor) + ((Double(t) * rate / 1e6 - Double(x.anchor)) / n).rounded() * n) * 1e6 / rate).rounded())
     }
 
     /// 转码库不认的：解成交错的 32 位浮点

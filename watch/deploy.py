@@ -4,12 +4,14 @@
     CLOUDFLARE_API_TOKEN=… python3 watch/deploy.py --check    # 只看线上的状态，不改
 
 · 绑定：WATCH（Durable Object，类 WatchRoom，SQLite 存储，每个房间一个）；INBOX（类 WatchInbox，每个账户一个收件箱，@ 邀请实时送到）；
+  VAULT（类 ServerVault）、SERVERS（类 ServerIndex）、POOL（类 ServerPool）：见下面的迁移；
   SECURITY（服务绑定到 cuven-security：/v1/me 认人、/v1/watch/invite 认被邀请的人并发邮件）；KNOCK（数一数谁在猜房间码：一个网络、一个账户一分钟 30 次）。
 · 房间服务不碰口令和令牌签名，只把客户端的令牌、User-Agent、IP 原样转给账户服务问「这是谁」。
   机密两个，发布时原样留着（keep_bindings），不写在这里：WATCH_ADMIN_KEY（在 Cloudflare 上设，和账户服务那边同一个值）、
   VAULT_KEY（给用户的服务器信息加密；线上没有时这个脚本当场编一个放上去，不打印）。丢了、换了，云端存着的就读不出来。
-· 迁移：v1 新建 WatchRoom，v2 新建 WatchInbox，v3 新建 ServerVault（外接服务器的保管，每个账户一个）和 ServerIndex（合计）。
-  线上是旧的就补上差的那几个；什么都没有就一次建齐；已经是 v3 只换代码。
+· 迁移：v1 新建 WatchRoom，v2 新建 WatchInbox，v3 新建 ServerVault（外接服务器的保管，每个账户一个）和 ServerIndex（合计），
+  v4 新建 ServerPool（快速添加：一台服务器的影片列表，一台服务器的一个域名一个）。
+  线上是旧的就补上差的那几个；什么都没有就一次建齐；已经是 v4 只换代码。
   线上是别的标签说明有人动过，停下来不发。
 · 日志只留程序自己写的（出错的那几行）：每次请求的地址和头不记，也不开追踪——影片的地址、票不留在 Cloudflare 的日志里。
 · 发布后把 watch.cuven.us 指到这个 Worker（Workers 自定义域名；已经指好了就跳过）。
@@ -21,8 +23,8 @@ ACCOUNT = os.environ.get('CLOUDFLARE_ACCOUNT_ID', '1a7818b1554ecbeefec7301f1c1bf
 ZONE = os.environ.get('CLOUDFLARE_ZONE_ID', 'd0c1d7ffa408082bbfc70b35a8f81b97')     # cuven.us
 SCRIPT = os.environ.get('CUVEN_WATCH_SCRIPT', 'cuven-watch')
 HOST = 'watch.cuven.us'
-TAG = 'v3'
-CLASSES = [('v1', 'WatchRoom'), ('v2', 'WatchInbox'), ('v3', 'ServerVault'), ('v3', 'ServerIndex')]     # 哪一版加的哪个类
+TAG = 'v4'
+CLASSES = [('v1', 'WatchRoom'), ('v2', 'WatchInbox'), ('v3', 'ServerVault'), ('v3', 'ServerIndex'), ('v4', 'ServerPool')]     # 哪一版加的哪个类
 TOKEN = os.environ.get('CLOUDFLARE_API_TOKEN', 'proxy-injected')
 API = 'https://api.cloudflare.com/client/v4'
 here = os.path.dirname(os.path.abspath(__file__))
@@ -77,6 +79,7 @@ def metadata(tag, names):
             {'type': 'durable_object_namespace', 'name': 'INBOX', 'class_name': 'WatchInbox'},
             {'type': 'durable_object_namespace', 'name': 'VAULT', 'class_name': 'ServerVault'},
             {'type': 'durable_object_namespace', 'name': 'SERVERS', 'class_name': 'ServerIndex'},
+            {'type': 'durable_object_namespace', 'name': 'POOL', 'class_name': 'ServerPool'},
             {'type': 'service', 'name': 'SECURITY', 'service': 'cuven-security'},
             # namespace_id 是自己起的编号，整个 Cloudflare 账户里不能和别的重
             {'type': 'ratelimit', 'name': 'KNOCK', 'namespace_id': '82170331', 'simple': {'limit': 30, 'period': 60}},
@@ -104,8 +107,8 @@ def main():
     print(f'线上：{"有" if live else "没有"} {SCRIPT}（迁移标签 {tag or "无"}）；{HOST} {"→ " + domain.get("service", "?") if domain else "还没绑"}')
     if '--check' in sys.argv:
         sys.exit(0)
-    if tag not in (None, 'v1', 'v2', TAG):
-        sys.exit(f'线上的迁移标签是 {tag}，不是这个脚本认识的（v1 / v2 / {TAG}）：先弄清楚谁改过，再改脚本里的迁移')
+    if tag not in (None, 'v1', 'v2', 'v3', TAG):
+        sys.exit(f'线上的迁移标签是 {tag}，不是这个脚本认识的（v1 / v2 / v3 / {TAG}）：先弄清楚谁改过，再改脚本里的迁移')
 
     names = secret_names() if live else []
     meta = metadata(tag, names)

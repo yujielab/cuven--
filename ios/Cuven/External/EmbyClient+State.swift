@@ -109,8 +109,17 @@ extension EmbyClient {
     /// 这几条在服务器上记着的（最多 100 条）
     func marks(of ids: [String]) async throws -> ExternalMarkList {
         guard !ids.isEmpty else { return ExternalMarkList() }
-        return try await marks("/Users/\(try account())/Items", [("Recursive", "true"), ("Ids", ids.prefix(100).joined(separator: ",")), ("IncludeItemTypes", kind == .jellyfin ? "Movie,Episode,Video" : "Movie,Episode"),
-                                                                ("GroupItemsIntoCollections", "false")])
+        let asked = Array(ids.prefix(100)), want = Set(asked), u = try account()
+        var out = try await marks("/Users/\(u)/Items", [("Recursive", "true"), ("Ids", asked.joined(separator: ",")), ("IncludeItemTypes", kind == .jellyfin ? "Movie,Episode,Video" : "Movie,Episode"),
+                                                        ("GroupItemsIntoCollections", "false")])
+        guard kind != .jellyfin, out.list.contains(where: { !want.contains($0.item) }) else { return out }
+        // 仿 Emby 接口的有的不认 Ids，回的是不相干的一批：只要问的那几条，没回来的挨个取。当成没有的话，没网时看的就补不回去了
+        out.list.removeAll { !want.contains($0.item) }
+        let got = Set(out.list.map(\.item))
+        for id in asked where !got.contains(id) {
+            if let i = try await single(id), let m = ExternalMark(i, ahead: out.ahead) { out.list.append(m) }
+        }
+        return out
     }
 
     /// 没报上去的补上。先看过服务器上的再来（settled）：这几个接口都不比时间，早的会盖掉晚的。

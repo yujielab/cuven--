@@ -19,11 +19,16 @@ struct ExternalFilm: Sendable {
     /// MKV 直接换封装，MP4 原样放，别的（和这两种里系统解不了的）由引擎拆。
     /// 放不了的抛 unsupported。files：WebDAV 的文件；index：MKV 的索引从哪儿来（本机可能存着）；
     /// online：Cuven 在线找字幕的；decodes(是不是 AV1, 是不是只有杜比视界一种画面)：这台设备解不了就抛
+    /// disc：光盘镜像里的正片在哪儿（本机可能存着）
     static func open(_ path: String, _ stream: ExternalStream, files: Bool, http: ExternalHTTP, transcoding: Bool, online: ExternalOnline? = nil,
+                     disc look: (ExternalFileReader) async throws -> ExternalDisc = { try await ExternalDisc.open($0) },
                      index: (ExternalFileReader) async throws -> RemuxIndex, decodes: (Bool, Bool) throws -> Void) async throws -> ExternalFilm {
         guard let url = stream.url else { throw ExternalError.unsupported(stream.container) }
-        let file = try await ExternalFileReader.open(http: http, url: url, headers: stream.headers, renew: stream.renew)
-        let head = [UInt8](try await file.read(0..<16))
+        let whole = try await ExternalFileReader.open(http: http, url: url, headers: stream.headers, renew: stream.renew)
+        let disc = DiscVolume.isImage(try await whole.read(0..<min(whole.size, 24 * 2048))) ? try await look(whole) : nil
+        let file = disc.map { whole.inside($0.extents) } ?? whole
+        // 光盘里接好的那份知道是什么，不用再去看一眼开头
+        let head = disc.map { ["m2ts", "vob"].contains($0.ext) } ?? false ? [] : [UInt8](try await file.read(0..<16))
         // 一条能出声的音轨都没有：服务器能转码就请它转，不能就没有声音地放
         func hears(_ ok: Bool) async throws { if !ok, await stream.converts() { throw ExternalError.unsupported("sound") } }
         let began = Date()
@@ -36,7 +41,8 @@ struct ExternalFilm: Sendable {
             let sidecars = ExternalSubtitles.add(lines, from: online, to: beside, inside: x.subs.filter { !$0.forced }.map(\.lang), x)
             let reel = ExternalReel(path: path, file: file, film: film, sidecars: sidecars, transcoding: transcoding,
                                     audioName: { ExternalTrackName.audio($0) },
-                                    subtitleName: { ExternalTrackName.subtitle($0.name, lang: $0.lang, forced: $0.forced) }, chapters: stream.chapters)
+                                    subtitleName: { ExternalTrackName.subtitle($0.name, lang: $0.lang, forced: $0.forced) },
+                                    chapters: stream.chapters.isEmpty ? disc?.chapters.map { ExternalChapter(kind: .chapter, start: $0) } ?? [] : stream.chapters)
             return ExternalFilm(reel: reel, entry: "master.m3u8", isHLS: true,
                                 video: Video(codecs: v.codecs, range: v.range, width: v.width, height: v.height, dvProfile: v.isDolbyVision ? v.dvProfile : nil))
         }
@@ -68,7 +74,11 @@ struct ExternalFilm: Sendable {
             }
             // 别的都交给引擎：TS、AVI、WMV、RMVB、VOB…
             guard Engine.isAvailable else { throw ExternalError.unsupported(stream.container) }
-            let engine = try await Engine.open(file, name: "film." + stream.container)
+            let engine: ReelEngine
+            do { engine = try await Engine.open(file, name: "film." + (disc?.ext ?? stream.container), disc: disc) } catch {
+                if let disc, !Task.isCancelled, await disc.isLocked(whole) { throw ExternalError.unsupported(ExternalDisc.locked) }
+                throw error
+            }
             do {
                 // 解得还没有放得快的会一直卡：服务器能转就请它转
                 if engine.speed < 1.5, await stream.converts() { throw ExternalError.unsupported("too slow") }

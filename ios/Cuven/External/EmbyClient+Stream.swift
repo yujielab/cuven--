@@ -17,8 +17,9 @@ extension EmbyClient {
         // Jellyfin 上第一份的编号就是条目自己的。Emby 的不写就给全部，回来再挑
         let wanted = file.source ?? (key.count > 1 ? key[1] : kind == .jellyfin ? item : nil)
 
-        // 不许转码的不提转码。.strm（清单里没有大小的）、光盘先只问原文件：它们的码率、格式服务器常常说不准
-        let can = policy?.converts != false, apart = file.disc == true || file.container == "strm" || (file.size == nil && file.source != nil)
+        // 不许转码的不提转码。.strm（清单里没有大小的）、光盘的文件夹先只问原文件：它们的码率、格式服务器常常说不准
+        let image = file.container == "iso" && Self.opensDiscs
+        let can = policy?.converts != false, apart = !image && (file.disc == true || file.container == "strm" || (file.size == nil && file.source != nil))
         let first: Ask = can && !apart ? .either : .original
         let p = try await playback(item, wanted, first), s = try await pick(p, item, wanted)
         if Task.isCancelled { throw ExternalError.cancelled }
@@ -30,9 +31,13 @@ extension EmbyClient {
             return list
         }
         var url: URL?, converted: URL?
-        // 光盘的文件夹、镜像没有一份能直接放的影片。管理员限了码率的照它说的办：Emby 这时只说不能直接取（SupportsDirectStream），
-        // SupportsDirectPlay 还是 true，DirectStreamUrl 写的就是转码的地址
-        if !s.isDisc, s.canDirect, s.canStream || hls(s) == nil { url = join(s.direct) ?? original(own, source, container) } else {
+        // 光盘的文件夹没有一份能直接放的影片；镜像是一份文件，里面的正片本机自己找（ExternalDisc）。
+        // 管理员限了码率的照它说的办：Emby 这时只说不能直接取（SupportsDirectStream），SupportsDirectPlay 还是 true，DirectStreamUrl 写的就是转码的地址
+        // Jellyfin 见了镜像一律说不能直接取，原文件照样给；限没限码率看转码的地址里写着多少，没给地址的看不出来，照它说的
+        let direct = s.canDirect && (s.canStream || hls(s) == nil)
+        if s.isDisc ? container == "iso" && Self.opensDiscs && (direct || kind == .jellyfin && s.transcode != nil && !Self.isLimited(s)) : direct {
+            url = join(s.direct) ?? original(own, source, container)
+        } else {
             converted = hls(s)
             if converted == nil, can, first == .original || s.isDisc {
                 // 服务器忙，不是不给：照实说，过一会儿再来
@@ -40,7 +45,7 @@ extension EmbyClient {
             }
             if Task.isCancelled { throw ExternalError.cancelled }
         }
-        guard url != nil || converted != nil else { throw s.isDisc ? ExternalError.unsupported(container) : .noStream }
+        guard url != nil || converted != nil else { throw s.isDisc && !(container == "iso" && Self.opensDiscs) ? ExternalError.unsupported(container) : .noStream }
         // .strm：Jellyfin 12 以前转手时不认 Range，拖不了进度。它指的地址这边也连得上的（网盘多半是），直接去那儿取，它自家的客户端也这么做。
         // 本机放不了的格式不必：反正要转码
         if kind == .jellyfin, s.isRemote, Self.reads(s, container), let u = url, let there = s.path.flatMap({ URL(string: $0) }),
@@ -57,6 +62,21 @@ extension EmbyClient {
         if !mine, join(s.direct) == url { out.renew = { join(try await pick(try await playback(item, source, first), item, source).direct) } }
         return out
     }
+
+    /// 转码的地址里写着最多多少码率：比报给它的低一大截，是管理员限的
+    private static func isLimited(_ s: EmbySource) -> Bool {
+        let q = s.transcode.flatMap { URLComponents(string: $0)?.queryItems?.first { $0.name.lowercased() == "videobitrate" }?.value }
+        return q.flatMap { Int($0) }.map { $0 < unlimited / 2 } ?? false
+    }
+
+    /// 镜像本机自己放得了；没带解码库的版本只好请服务器转
+    static var opensDiscs: Bool = {
+        #if canImport(CuvenVx)
+        return true
+        #else
+        return false
+        #endif
+    }()
 
     /// 要哪一种：只要原文件，只要转码的，或者让服务器照管理员的规矩定
     private enum Ask { case original, converted, either }
@@ -88,7 +108,7 @@ extension EmbyClient {
             return try Self.decode(try await call("POST", "/Items/\(Self.escape(item))/PlaybackInfo", who, body: body, timeout: 60, turns: 2, brisk: true))
         } catch let e as ExternalError where e == .server(500) || e == .badResponse {
             // 条目已经没了的：Emby 回 500，Jellyfin 10.8 回 400。按编号找一遍，找不到才是没了
-            if (try Self.decode(try await call("GET", try items(), user([("Ids", item)]))) as EmbyPage).count == 0 { throw ExternalError.notFound }
+            if try await entry(item) == nil { throw ExternalError.notFound }
             throw e
         }
     }
@@ -115,11 +135,23 @@ extension EmbyClient {
     /// 一份都没给：那一份没了（换了文件、合并的版本拆开了），和还在、只是服务器拿不出能放的，它说的一样。按编号看一眼
     private func missing(_ item: String, _ wanted: String?) async -> ExternalError {
         do {
-            let p: EmbyPage = try Self.decode(try await call("GET", try items(), user([("Ids", item), ("Fields", "MediaSources,AlternateMediaSources")])))
-            guard let i = p.items.first else { return .notFound }
+            guard let i = try await entry(item, [("Fields", "MediaSources,AlternateMediaSources")]) else { return .notFound }
             let there = i.sources.compactMap(\.id)
             return there.isEmpty || wanted.map(there.contains) ?? true ? .noStream : .notFound
         } catch { return error as? ExternalError == .notFound ? .notFound : .noStream }
+    }
+
+    /// 按编号找一个条目，没有是 nil。仿 Emby 接口的有的不认 Ids，回的是不相干的一批：编号对不上的不算，单独取它
+    private func entry(_ id: String, _ more: [(String, String)] = []) async throws -> EmbyItem? {
+        let p: EmbyPage = try Self.decode(try await call("GET", try items(), user([("Ids", id)] + more)))
+        if let i = p.items.first(where: { $0.id == id }) { return i }
+        guard p.count > 0 else { return nil }
+        return kind == .jellyfin ? p.items.first : try await single(id, more)
+    }
+
+    /// 单独取一个条目（Emby），没有是 nil
+    func single(_ id: String, _ more: [(String, String)] = []) async throws -> EmbyItem? {
+        do { return try Self.decode(try await call("GET", "/Users/\(try account())/Items/\(Self.escape(id))", more)) } catch ExternalError.notFound { return nil }
     }
 
     /// 服务器给了直接取的地址就用它的：Emby 前面的反代常常只认这一条，把它跳到网盘直链上

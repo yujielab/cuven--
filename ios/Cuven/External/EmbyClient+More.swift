@@ -57,7 +57,11 @@ extension EmbyClient {
     /// 按这台服务器上的编号取
     func artist(_ id: String) async throws -> ExternalArtist? {
         // 不写种类的话 4.10 说没有
-        try await people([("Ids", id)]).first { $0.key == id }
+        let l = try await people([("Ids", id)])
+        if let one = l.first(where: { $0.key == id }) { return one }
+        // 回来的全是别人：不认 Ids 的，单独取他
+        guard kind != .jellyfin, !l.isEmpty, let i = try await single(id), i.type == "Person" else { return nil }
+        return Self.artist(i)
     }
 
     /// 按 TMDB 编号找这个人。Jellyfin 不能按编号找：拿名字搜，再核编号

@@ -45,7 +45,10 @@ extension EmbyClient {
         (n.movies, n.shows) = try await newest(fresh ?? .roots(roots), limit: limit)
         // 用过的一天核对一遍；说过没有了的那几部也再问问，说不定又放回来了
         n.whole = now - (have.checked ?? 0) > 86_400
-        let gone = Set(have.gone ?? []), lack = have.missing(pins).filter { n.whole || !gone.contains($0) }, kept = n.whole ? have.used(pins) : []
+        let gone = Set(have.gone ?? [])
+        var lack = have.missing(pins).filter { n.whole || !gone.contains($0) }, kept = n.whole ? have.used(pins) : []
+        // 一部要一个请求的：一轮只问这么多，缺着的先，核对的抽几部。没轮到的不算没有了
+        if loose { lack = Array(lack.prefix(30)); kept = Array(kept.shuffled().prefix(10)) }
         n.asked = Set(lack).union(kept)
         if !lack.isEmpty {
             n.found = try await filled(try await titles(lack.map(id)))
@@ -54,7 +57,7 @@ extension EmbyClient {
         if !kept.isEmpty { n.there.formUnion(try await titles(kept.map(id), brief: true).map(\.slot)) }
         // 没回来的，说不定是并进了另一个条目、换了一个编号出来：取全了看里面有没有它
         let lost = n.asked.subtracting(n.there)
-        if !lost.isEmpty, lost.count < 200 {
+        if !lost.isEmpty, lost.count < 200, !loose {
             let again = lost.isSubset(of: lack) ? n.found : try await titles(lost.map(id))
             func holds(_ l: [ExternalTitle], _ s: String) -> Bool { l.contains { t in t.movie.map { m in m.files.contains { $0.item == s || $0.source == s } } ?? false } }
             for s in lost where holds(again, s) { n.there.insert(s) }

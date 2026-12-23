@@ -57,9 +57,16 @@ struct EnginePlan {
     private static let seconds: Int64 = 1_000_000
     private static let texts: Set<String> = ["subrip", "text", "ass", "ssa", "webvtt"]
 
-    /// source 只用来告诉它码率多高
-    init(_ media: EngineMedia, source: EngineSource, encoder make: ((EngineCanvas) throws -> EngineEncoder)?) throws {
-        let all = media.streams
+    /// source 只用来告诉它码率多高。disc：光盘镜像里的正片，多长、几段、什么语言都写在播放列表里了
+    init(_ media: EngineMedia, source: EngineSource, disc: ExternalDisc? = nil, encoder make: ((EngineCanvas) throws -> EngineEncoder)?) throws {
+        var all = media.streams
+        if let disc {
+            for i in all.indices {
+                if all[i].lang.isEmpty, let l = disc.languages[all[i].id] { all[i].lang = l }
+                if all[i].kind == .text, all[i].codec.hasPrefix("dvd"), all[i].extra.isEmpty, let p = disc.palette { all[i].extra = Data(p.utf8) }
+            }
+        }
+        let mapped = disc.flatMap(EngineClock.init)
         func area(_ i: Int) -> Int { all[i].width * all[i].height }
         guard let picture = all.indices.filter({ all[$0].kind == .video && !all[$0].still && area($0) > 0 }).max(by: { area($0) < area($1) }) else {
             throw ExternalError.unsupported("no picture")
@@ -73,7 +80,7 @@ struct EnginePlan {
         let heard = all.indices.filter { i in
             let a = all[i]
             return a.kind == .audio && a.rate > 0 && a.channels > 0 && a.program == s.program
-                && !(a.codec == "truehd" && a.id >= 0 && all.contains { $0.codec == "ac3" && $0.id == a.id })
+                && !(a.codec == "truehd" && a.id >= 0 && all.contains { $0.codec == "ac3" && $0.id == a.id && $0.rate > 0 })
         }
         media.select([picture] + heard)
 
@@ -85,7 +92,7 @@ struct EnginePlan {
             guard total < 24 << 20, let p = try media.next() else { throw RemuxError.damaged("no key frame") }
             let i = Int(p.stream), raw = p.pts != EngineMedia.none ? p.pts : p.dts
             total += Int(p.size)
-            guard raw != EngineMedia.none else { continue }
+            guard raw != EngineMedia.none, mapped == nil || mapped?.time(raw, at: max(0, p.pos), near: nil, turning: false) != nil else { continue }
             if i == picture {
                 guard p.key != 0 else { continue }
                 zero = (raw, max(0, p.pos))
@@ -94,7 +101,8 @@ struct EnginePlan {
                 early.append((i, raw, bytesOf(p)))
             }
         }
-        let clock = bytes ? EngineClock(first: zero.raw, at: zero.pos) : nil, origin = bytes ? 0 : s.us(zero.raw)
+        if let mapped, let t = mapped.time(zero.raw, at: zero.pos, near: nil, turning: false) { mapped.start(at: t) }
+        let clock = mapped ?? (bytes ? EngineClock(first: zero.raw, at: zero.pos) : nil), origin = clock != nil ? 0 : s.us(zero.raw)
         self.clock = clock
         self.origin = origin
         let reader = EngineReader(media, video: picture, clock: clock, origin: origin)
@@ -104,8 +112,12 @@ struct EnginePlan {
             if let t = clock.map({ $0.time(e.raw, at: zero.pos, near: 0, turning: false) }) ?? all[e.stream].us(e.raw) - origin { hear(e.stream, t, e.data) }
         }
         var span: Int64 = 0, keys: [Int64] = [0]
-        // 读到看得见三个关键帧、每条声音都有了为止；一直等不来的最多十二秒
-        while total < 32 << 20, span < 12 * Self.seconds, span < 2 * Self.seconds || keys.count < 3 || (firsts.count < heard.count && span < 5 * Self.seconds),
+        // 读到看得见三个关键帧、每条声音都有了为止；一直等不来的最多十二秒。
+        // 光盘的索引里写着关键帧隔多远：看够帧率、听到每条声音就行（4K 原盘一秒十来 MB，少等好几秒）
+        let known = mapped == nil ? nil : disc?.gap
+        while total < 32 << 20, span < 12 * Self.seconds,
+              known == nil ? span < 2 * Self.seconds || keys.count < 3 || (firsts.count < heard.count && span < 5 * Self.seconds)
+                           : span < 600_000 || (firsts.count < heard.count && span < 2 * Self.seconds),
               let p = try reader.next() {
             total += Int(p.raw.size)
             if p.stream == picture {
@@ -123,7 +135,9 @@ struct EnginePlan {
 
         // 多长
         var length: Int64
-        if let clock {
+        if mapped != nil, let d = disc?.duration {
+            length = Int64(d * 1e6)
+        } else if let clock {
             length = try Self.survey(reader, clock, first: zero, size: source.size, rate: rate)
         } else {
             length = media.duration.map { $0 - max(0, origin) } ?? Int64(Double(source.size) / rate * 1e6)
@@ -150,7 +164,8 @@ struct EnginePlan {
         (size.width, size.height) = (s.width, s.height)
         (size.displayWidth, size.displayHeight) = (s.width * s.sar.0, s.height * s.sar.1)
 
-        let copies = exact && ["h264", "hevc"].contains(s.codec) && !s.oddChroma && !s.interlaced && s.depth <= (s.codec == "hevc" ? 10 : 8)
+        // 几段画面不是一起编的（ExternalDisc.mixed）：原样拷的话后面几段解不开，重新编一遍
+        let copies = disc?.mixed != true && exact && ["h264", "hevc"].contains(s.codec) && !s.oddChroma && !s.interlaced && s.depth <= (s.codec == "hevc" ? 10 : 8)
         var video: RemuxIndex.Video?
         if copies {
             func some(_ x: Int) -> Int? { x == 2 || x == 0 ? nil : x }
@@ -194,11 +209,13 @@ struct EnginePlan {
 
         // 分段
         var each = 6 * Self.seconds, cuts: [Int64] = [0], next = 2 * Self.seconds
-        let gaps = zip(keys.dropFirst(), keys).map { $0 - $1 }.filter { $0 > 0 }, widest = max(gaps.max() ?? 0, span - (keys.last ?? 0))
+        let gaps = zip(keys.dropFirst(), keys).map { $0 - $1 }.filter { $0 > 0 }, widest = known ?? max(gaps.max() ?? 0, span - (keys.last ?? 0))
         gop = max(500_000, widest * 5 / 4)
         if encoder == nil {
             // x264、x265 把最多隔几帧写在片头；没写的看片头几秒，一两秒一个的（蓝光、电视录像都是）往后也差不多，别的往宽里留
-            if let n = Self.keyint(frames[0].data) {
+            if let known {
+                lead = min(20 * Self.seconds, known + 200_000)
+            } else if let n = Self.keyint(frames[0].data) {
                 lead = min(20 * Self.seconds, Int64(Double(n) / fps * 1.05e6) + 300_000)
             } else {
                 lead = gaps.count >= 2 && widest <= 2_500_000 ? widest * 3 / 2 + 500_000 : 12 * Self.seconds

@@ -108,6 +108,7 @@ enum Offline {
         states()
         await talks()
         await errors()
+        await imitators()
         await more()
         await lending()
         print("offline: \(passed) passed, \(failed) failed")
@@ -875,7 +876,7 @@ enum Offline {
         ok(both.map(\.slot).sorted() == ["23", "78", "79", "9", "tv/32", "tv/80"] && g.asks.map { $0["Ids"] } == ["78,23,80,没了,32,9,79", "78,80,没了,79", "没了,79", "没了"], "几个编号是同一部的，一个都不能少", g.asks.map { $0["Ids"] })
         g = Fake { _ in page([item("Movie", "1", "不相干", 1)]) }
         _ = try? await client(.emby, g).titles(["2", "3"])
-        same(g.asks.count, 1, "不认编号、总给那几部的：不能一直问下去")
+        same(g.asks.map(\.line), ["GET /emby/Users/USER/Items", "GET /emby/Users/USER/Items/2", "GET /emby/Users/USER/Items/3"], "不认编号、总给那几部的：换成一部部单独取，不一直问下去")
 
         // Jellyfin 上看到一半的那一份，后来添了更清楚的，它就不当头了：列表里不给，单独问才有。10.8 列表里给，种类写的是 Video，没有单独问的那一句
         let (low, high): (JSON, JSON) = (["Id": "b2", "Path": "/m/HD.mkv"], ["Id": "a1", "Path": "/m/4K.mkv"])
@@ -908,7 +909,7 @@ enum Offline {
         same(await files(.emby, "19", "/m/HD.mkv", jf), ["19 HD.mkv 19 b2", "19~a1 4K.mkv 19 a1"], "老的 Emby 问的是另一份")
         same(await files(.emby, "19", "", jf), ["19 4K.mkv 19 a1", "19~b2 HD.mkv 19 b2"], "说不准是哪一份的照服务器的次序")
         same(await files(.emby, "23", "/m/4K.mkv", em + [source("mediasource_78", "HD", "78"), ["Path": "/m/没有编号.mkv"], source("mediasource_9", "壳", "9").merging(["Type": "Placeholder"]) { $1 }]).count, 2, "重的、没有编号的、空壳不要")
-        let none = Fake { _ in page([item("Movie", "1", "没有文件"), item("Movie", "2", "空壳", 1, ["MediaSources": [["Id": "2", "Type": "Placeholder"]]]), item("Series", "3", "剧")]) }
+        let none = Fake { a in page([item("Movie", "1", "没有文件"), item("Movie", "2", "空壳", 1, ["MediaSources": [["Id": "2", "Type": "Placeholder"]]]), item("Series", "3", "剧")].filter { a["Ids"].split(separator: ",").map(String.init).contains($0["Id"] as? String ?? "") }) }
         same((try? await client(.emby, none).titles(["1", "2", "3"]))?.map(\.key), ["3"], "没有能放的文件的不要")
     }
 
@@ -1546,6 +1547,26 @@ enum Offline {
         ok(r.stream?.url == nil && r.stream?.transcode != nil && r.stream?.container == "m2ts", "蓝光文件夹：只有转码", r.stream as Any)
         r = await run(.jellyfin, info(source(disc)), nil)
         same(r.error, "unsupported m2ts", "蓝光文件夹，又不给转码")
+        // 镜像是一份文件：直接取来，正片本机自己找。仿 Emby 接口的那种不写 VideoType，大小写 0，只给不带参数的地址
+        let image: JSON = ["VideoType": "Iso", "Path": "/m/Dune.2021.iso"], loose: JSON = ["Container": "iso", "Path": "/m/Dune.2021.iso", "Size": 0, "SupportsTranscoding": false, "DirectStreamUrl": "/videos/1/stream.iso"]
+        for opens in [true, false] {
+            EmbyClient.opensDiscs = opens
+            r = await run(.emby, info(source(image)), can)
+            ok(opens ? r.stream?.url?.path.hasSuffix("/stream.iso") == true && r.stream?.container == "iso" && r.stream?.transcode == nil && r.stream?.convert != nil : r.stream?.url == nil && r.stream?.transcode != nil,
+               "镜像：\(opens ? "直接取，放不了再请服务器转" : "没带解码库的请服务器转")", r.stream as Any)
+            r = await run(.emby, info(source(loose)), nil)
+            if opens { ok(r.stream?.url?.absoluteString.hasSuffix("/videos/1/stream.iso") == true && r.stream?.container == "iso", "镜像，服务器不给转码", [r.stream as Any, r.error]) } else { same(r.error, "unsupported iso", "镜像，没带解码库、又不给转码") }
+            // Jellyfin 说镜像不能直接取：原文件其实给；管理员限了码率的照它的
+            let never: JSON = image.merging(["SupportsDirectPlay": false, "SupportsDirectStream": false]) { $1 }
+            for (rate, takes) in [(399_808_000, opens), (8_000_000, false)] {
+                r = await run(.jellyfin, info(source(never.merging(["TranscodingUrl": "/videos/1/master.m3u8?VideoBitrate=\(rate)&TranscodeReasons=VideoCodecNotSupported"]) { $1 })), can)
+                ok(takes ? r.stream?.url?.path.hasSuffix("/stream.iso") == true && r.stream?.transcode == nil : r.stream?.url == nil && r.stream?.transcode != nil, "Jellyfin 的镜像：码率上限 \(rate)，\(takes ? "直接取" : "请它转")", r.stream as Any)
+            }
+            // 账户不许转码的，回应里没有转码的地址：看不出限没限码率，照它说的不能直接取
+            r = await run(.jellyfin, info(source(never)), nil, policy: ExternalPolicy(converts: false))
+            same(r.error, opens ? "no stream" : "unsupported iso", "Jellyfin 的镜像，账户不许转码：不越过去")
+        }
+        EmbyClient.opensDiscs = false
         for (code, want) in [("NotAllowed", "playback refused"), ("RateLimitExceeded", "stream limit"), ("PlanLimitExceeded", "stream limit"), ("SomethingNew", "playback refused")] {
             r = await run(.emby, ["MediaSources": [Any](), "ErrorCode": code], can)
             ok(r.error == want && r.fake.asks.count == 1, "不让放：\(code)", [r.error, r.fake.asks.count])
@@ -1679,7 +1700,8 @@ enum Offline {
         s.subtitles = [ExternalStreamSubtitle(url: URL(string: base + "/Videos/5/m5/Subtitles/3/0/Stream.srt")!, ext: "srt", lang: "en"),
                        ExternalStreamSubtitle(url: URL(string: base + "/Videos/5/m5/Subtitles/4/0/Stream.srt#embedded")!, ext: "srt")]
         same(ExternalShareItem(path: "ext:ab12cd34/5", name: "a.mkv", stream: s)?.subs, [.init(index: 3, ext: "srt", lang: "en")], "正要放的那一份：字幕的编号从地址里认，片子里带的不要")
-        s.container = "iso"; ok(ExternalShareItem(path: "p", name: "a", stream: s) == nil, "镜像不借")
+        s.container = "iso"; ok(ExternalShareItem(path: "p", name: "a", stream: s)?.file.hasPrefix("/Videos/5/stream.iso?static=true") == true, "镜像是一份文件，借得出去")
+        s.container = "bluray"; ok(ExternalShareItem(path: "p", name: "a", stream: s) == nil, "光盘的文件夹不借")
         s.container = "mkv"; s.url = nil; ok(ExternalShareItem(path: "p", name: "a", stream: s) == nil, "只肯转码的不借")
         same(ExternalShareItem(path: "p", item: "5", source: nil, name: "a", container: "strm").file, "/Videos/5/stream?static=true", "strm 不写扩展名")
         func fit(_ source: String?, _ c: String = "mkv") -> Bool { ExternalShareItem(path: "p", item: "5", source: source, name: "a", container: c).isFit }
@@ -2255,6 +2277,104 @@ enum Offline {
         try? await c.hide("1"); try? await c.play("2", false, at: 0); try? await c.favorite("3", true); try? await c.favorite("3", false)
         same(g.asks.map(\.line), ["POST /emby/Users/USER/Items/1/HideFromResume", "DELETE /emby/Users/USER/PlayedItems/2", "POST /emby/Users/USER/FavoriteItems/3", "DELETE /emby/Users/USER/FavoriteItems/3"], "拿掉、标未看、收藏")
         same(g.asks[0]["Hide"], "true", "拿掉要写 Hide=true")
+    }
+
+    // MARK: 仿 Emby 接口的
+
+    /// 有的服务器只是照着 Emby 的接口写的：Ids 不认，回一批不相干的；单独取一个条目是好的
+    private static func imitators() async {
+        let own: [String: JSON] = [
+            "1": item("Movie", "1", "甲", 1, ["RunTimeTicks": 60_000_000_000, "UserData": ["PlaybackPositionTicks": 7_000_000_000, "LastPlayedDate": "2026-12-22T20:00:00.0000000Z"], "MediaSources": [["Id": "src"]]]),
+            "2": item("Episode", "2", "乙", 1, ["UserData": ["Played": true]]),
+            "p1": item("Person", "p1", "演员", 1, ["ProviderIds": ["Tmdb": "77"]]),
+        ]
+        func fake(_ more: @escaping (Fake.Ask) -> Fake.Reply? = { _ in nil }) -> Fake {
+            Fake { q in
+                if let r = more(q) { return r }
+                if q.line == "GET /emby/Users/USER/Items" { return page([item(q["IncludeItemTypes"] == "Person" ? "Person" : "Episode", "88", "不相干", 1), item("Person", "89", "不相干", 1)]) }
+                return own[q.url.lastPathComponent].map { Fake.Reply($0) }
+            }
+        }
+        var f = fake()
+        let m = try? await client(.emby, f).marks(of: ["1", "2", "没了"])
+        same(m?.list.map(\.item), ["1", "2"], "不认 Ids：观看状态挨个取，不相干的不要，没了的不算")
+        ok(m?.list.first?.position == 700 && m?.list.last?.played == true, "挨个取来的看到哪儿、看完没有", m as Any)
+        // 编号对得上、只是少了一条的，是真的没有：不多问
+        f = Fake { _ in page([own["1"]!]) }
+        same((try? await client(.emby, f).marks(of: ["1", "没了"]))?.list.map(\.item), ["1"], "认 Ids 的：少一条就是没有")
+        same(f.asks.count, 1, "认 Ids 的只问一句")
+
+        // 详情、清单：单独取。没试过的先照按编号问，回来的不是它就改；已经知道的（loose）直接单独取
+        let film = item("Movie", "1", "甲", 1, ["ProviderIds": ["Tmdb": "11"], "Overview": "简介", "MediaSources": [["Id": "src", "Container": "mkv"]]])
+        let show = item("Series", "5", "丙", 1, ["ProviderIds": ["Tmdb": "55"]])
+        func single(_ q: Fake.Ask) -> Fake.Reply? { ["1": film, "5": show][q.url.lastPathComponent].map { Fake.Reply($0) } }
+        for known in [false, true] {
+            f = fake(single)
+            var c = client(.emby, f)
+            c.loose = known
+            let l = try? await c.titles(["1", "没了", "5"])
+            same(l?.map(\.key), ["1", "5"], "不认 Ids（\(known ? "知道" : "头一次")）：一部部取，不相干的不要，没了的不算")
+            same([l?.first?.tmdb, l?.last?.tmdb], [11, 55], "取来的有 TMDB 编号")
+            same(f.asks.filter { $0.line.hasSuffix("/Items") }.count, known ? 0 : 1, "知道了的不再白问一句")
+        }
+        ok((try? await client(.emby, fake()).honors("1")) == false, "认得出它不认")
+        ok((try? await client(.emby, Fake { q in page([item("Movie", q["Ids"], "甲", 1)]) }).honors("1")) == true, "真的 Emby：回的就是它")
+        // 剧：资料单独取，季和集照常
+        let whole = try? await client(.emby, fake { q in
+            q.line == "GET /emby/Shows/5/Seasons" ? page([["Id": "s1", "Type": "Season", "IndexNumber": 1, "ChildCount": 0]])
+                : q.line == "GET /emby/Shows/5/Episodes" ? page((1...40).map { ["Id": "e\($0)", "Type": "Episode", "Name": "第 \($0) 集", "IndexNumber": $0, "ParentIndexNumber": 1, "SeasonId": "s1"] }) : single(q)
+        }).show("5")
+        ok(whole?.tmdb == 55 && whole?.seasons.first?.count == 40, "点开剧：资料有，说 0 集的那一季按集数出来", whole as Any)
+        // 收藏、看没看过、年份：它不理，自己核对。一部都对不上就停，不翻整个库
+        var some: [JSON] = (1...60).map { n in item("Movie", "\(100 + n)", "片\(n)", 1, ["ProductionYear": n == 7 ? 2026 : 2001, "UserData": ["IsFavorite": n == 3, "Played": n <= 20]]) }
+        some = some.map { var i = $0; i["DateCreated"] = nil; return i }
+        let films = ExternalRoot(id: "f00d", name: "电影", type: "movies")
+        f = Fake { q in
+            if q.line == "GET /emby/Genres" { return page([["Id": "2148", "Name": "动作"], ["Id": "9", "Name": "爱情"]]) }
+            return page(q["GenreIds"] == "2148" ? Array(some.prefix(5)) : some)
+        }
+        var c = client(.emby, f)
+        c.loose = true
+        func sieve(_ change: (inout ExternalFilter) -> Void) async -> ExternalPage? { var x = ExternalFilter(); change(&x); return try? await c.page(in: films, sort: .added, filter: x, at: 0) }
+        var p = await sieve { $0.favorite = true }
+        same(p?.titles.map(\.key), ["103"], "收藏：只留真的收藏了的")
+        p = await sieve { $0.unplayed = true }
+        same([p?.titles.count, p?.next], [40, 60], "没看过：接着能翻")
+        p = await sieve { $0.years = [1999] }
+        ok(p?.titles.isEmpty == true && p?.next == nil, "年份对不上的一页：停下，不翻整个库", p as Any)
+        p = await sieve { $0.genres = ["Action", "动作"] }
+        same(p?.titles.count, 5, "类型：换成它自己的编号")
+        f.forget()
+        p = await sieve { $0.genres = ["没有的类型"] }
+        ok(p?.titles.isEmpty == true && f.asks.count == 1, "没有这种类型：不拿默认的那一批来充数")
+        p = try? await c.page(in: nil, years: [2026], genres: [], movies: true, shows: true, at: 0)
+        same(p?.titles.map(\.key), ["107"], "片库的年份页：不混进别的年份")
+        // 最新：没写日期的照服务器的先后，不倒过来；不走「最新」那个接口（里面夹着人物、单独的一集）
+        f = Fake { q in q.line.hasSuffix("/Latest") ? Fake.Reply([item("Person", "9", "人", 1)]) : page(q["IncludeItemTypes"] == "Movie" ? Array(some.prefix(5)) : []) }
+        c = client(.emby, f)
+        c.loose = true
+        same((try? await c.newest(.home, limit: 5))?.movies.map(\.key), ["101", "102", "103", "104", "105"], "最新：先后照服务器的")
+        // 一天核对一遍用过的：一轮只问几部，没轮到的不算没有了
+        f = Fake { q in q.line.contains("/Items/") ? Fake.Reply("x", 404) : page([]) }
+        c = client(.emby, f)
+        c.loose = true
+        var kept = ExternalCatalog()
+        for n in 1...50 { kept.put(.movie(ExternalMovie(key: "k\(n)", title: "片", files: [ExternalFile(key: "k\(n)", name: "a.mkv", container: "mkv")])), now: Double(n)) }
+        let news = try? await c.news(kept, pins: [], roots: [], limit: 5, now: 200_000)
+        same([news?.asked.count, f.asks.filter { $0.line.contains("/Items/") }.count], [10, 10], "核对：一轮十部")
+        if let news { kept.take(news, pins: [], now: 200_000) }
+        same(kept.movies.count, 40, "问过、没有了的拿掉，没问的留着")
+
+        same((try? await client(.emby, fake()).artist("p1"))??.tmdb, 77, "不认 Ids：演员单独取")
+        ok((try? await client(.emby, fake()).artist("p2")) == .some(nil), "不认 Ids：没有这个人")
+        ok((try? await client(.emby, fake()).artist("1")) == .some(nil), "不认 Ids：取来的不是人")
+
+        for (id, code, want) in [("1", 500, "http 500"), ("没了", 500, "not found")] {
+            let file = ExternalFile(key: id, name: "a.mkv", size: 5, container: "mkv", item: id, source: "src")
+            same(await trap { try await client(.emby, fake { $0.line.hasSuffix("/PlaybackInfo") ? Fake.Reply("x", code) : nil }).stream(file) }, want, "不认 Ids：放的时候回 \(code)，条目 \(id)")
+            let empty = fake { $0.line.hasSuffix("/PlaybackInfo") ? Fake.Reply(["MediaSources": [Any](), "ErrorCode": "NoCompatibleStream"]) : nil }
+            same(await trap { try await client(.emby, empty).stream(file) }, id == "1" ? "no stream" : "not found", "不认 Ids：一份都没给，条目 \(id)")
+        }
     }
 
     // MARK: 出错

@@ -82,10 +82,14 @@ enum ExternalNaming {
     }()
     /// 系统的播放器打不开、由引擎来拆的（Engine/）
     private static let decoded: Set<String> = ["ts", "m2ts", "mts", "m2t", "tp", "trp", "avi", "divx", "wmv", "asf", "flv", "f4v", "mpg", "mpeg", "vob", "rm", "rmvb",
-                                               "3gp", "3g2", "ogm", "ogv", "wtv"]
+                                               "3gp", "3g2", "ogm", "ogv", "wtv", "iso"]
+    /// 同样是 .iso 的系统、软件安装盘
+    private static let installer = try! NSRegularExpression(pattern: "(?i)(?<![a-z0-9])((windows|win)[ ._-]?(xp|vista|7|8|8\\.1|10|11|95|98|2000|server|pe)|(we|win|usm|firp|edgeless)pe|ubuntu|debian|centos|fedora|archlinux|kali[ ._-]linux|manjaro|deepin|proxmox|truenas|freenas|unraid|openwrt|esxi|vmware|ventoy|macos|office[ ._-]?(2010|2013|2016|2019|2021|2024|365)|x64|x86|x86_64|amd64|arm64|aarch64|i386)(?![a-z0-9])")
+    /// 比这小的 .iso 不会是影片
+    private static let imageSize: Int64 = 600_000_000
     private static let subtitles: Set<String> = ["srt", "ass", "ssa", "vtt"]
     /// 只切认得的后缀：「Vol.1」「Mr. Robot」「S01.2160p」后面那截不是后缀
-    private static let suffixes: Set<String> = videos.union(decoded).union(subtitles).union(["iso", "strm", "nfo", "sup", "idx", "sub"])
+    private static let suffixes: Set<String> = videos.union(decoded).union(subtitles).union(["strm", "nfo", "sup", "idx", "sub"])
 
     static func ext(_ name: String) -> String {
         guard let i = name.utf8.lastIndex(of: 0x2E), i > name.startIndex else { return "" }
@@ -93,7 +97,12 @@ enum ExternalNaming {
     }
 
     /// 放得了的：系统的播放器，加上本机换封装、解码
-    static func isVideo(_ name: String) -> Bool { videos.contains(ext(name)) }
+    static func isVideo(_ name: String) -> Bool {
+        let e = ext(name)
+        return videos.contains(e) && (e != "iso" || installer.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) == nil)
+    }
+    /// 光盘镜像：也许是影片，也许是别的什么盘。列出来，但不拿它当「旁边就是影片」的凭据——旁边的「其他」「Other」照样要翻
+    static func isImage(_ name: String) -> Bool { ext(name) == "iso" }
     static func isSubtitle(_ name: String) -> Bool { subtitles.contains(ext(name)) }
 
     private static func stem(_ name: String) -> String {
@@ -1659,7 +1668,7 @@ extension ExternalNaming {
             for e in entries where !e.isFolder {
                 let cut = e.path.utf8.lastIndex(of: 0x2F) ?? e.path.startIndex
                 if ExternalNaming.isSubtitle(e.name) { folders[folder(String(e.path[..<cut]))].subs.append(e); continue }
-                guard ExternalNaming.isVideo(e.name), e.size.map({ $0 >= minimumSize }) ?? true else { continue }
+                guard ExternalNaming.isVideo(e.name), e.size.map({ $0 >= (ExternalNaming.isImage(e.name) ? max(minimumSize, ExternalNaming.imageSize) : minimumSize) }) ?? true else { continue }
                 let r = ExternalNaming.read(e.name)
                 if r.extra { continue }
                 let at = folder(String(e.path[..<cut]))
@@ -1710,7 +1719,7 @@ extension ExternalNaming {
             // 旁边就是影片的「Shorts」「Other」也是花絮
             for i in folders.indices where folders[i].inside && folders[i].up >= 0 {
                 let u = folders[folders[i].up]
-                if u.skip || !u.videos.isEmpty && ExternalNaming.isExtraFolder(folders[i].name, besideVideos: true) { folders[i].skip = true; folders[i].videos = [] }
+                if u.skip || ExternalNaming.isExtraFolder(folders[i].name, besideVideos: true) && u.videos.contains(where: { !ExternalNaming.isImage(items[$0].entry.name) }) { folders[i].skip = true; folders[i].videos = [] }
             }
             let kept = Set(folders.flatMap(\.videos))
             if kept.count < items.count { for i in items.indices where !kept.contains(i) { items[i].role = .skip } }
@@ -2316,7 +2325,7 @@ extension ExternalNaming {
                         for c in s.indices.reversed() where !s[c].isLetter && !s[c].isNumber { if let i = stems[String(s[..<c])] { hits = [i]; rest = s[c...]; break } }
                     }
                     if hits.isEmpty, let hint, let i = stems[hint] { hits = [i] }
-                    if hits.isEmpty, videos.count == 1 { hits = videos }
+                    if hits.isEmpty { hits = [videos.filter { !ExternalNaming.isImage(items[$0].entry.name) }, videos].first { $0.count == 1 } ?? [] }
                     if hits.isEmpty {
                         let r = ExternalNaming.read(e.name)
                         if let n = r.parsed.episode {

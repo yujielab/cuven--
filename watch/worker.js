@@ -13,7 +13,7 @@
 //   POST /v1/rooms/:code/invite   @ 邀请：{ to: 用户名或电子邮件 }。账户服务认人、发邀请邮件；记进房间的「已邀请」，推到对方的收件箱
 //   GET  /v1/inbox/ws             收件箱 WebSocket（App 在前台时连着）：别人发来的邀请马上弹出；没连着的下次连上时补发（2 小时内有效）
 //   PUT  /v1/rooms/:code/share    换成另一份分享 { key }（只有发起人）
-//   /v1/servers…、/v1/shares…、/v1/share…   Cuven 云端：外接服务器的保管、监控、分享（见下面「Cuven 云端」）
+//   /v1/servers…、/v1/shares…、/v1/share…、/v1/pool…   Cuven 云端：外接服务器的保管、监控、分享、快速添加（见下面「Cuven 云端」）
 //   GET  /w/:code[?key=]          一起看的邀请链接：落地页，点一下用 cuven://watch/:code[?key=] 打开 App
 //   GET  /s?key=[&w=房间码]        分享的链接：正一起看着的（w）进那个房间，不然就是那部影片。用 cuven://share?key=[&w=] 打开 App
 //   /v1/admin/test…               后台发起的一起看测试（控制台用，带 X-Watch-Admin；见下面「后台测试」）
@@ -504,6 +504,8 @@ export default {
       if (m) return await shares(env, ctx, request, m[1]);
       m = /^\/v1\/share(?:\/([A-Za-z0-9_-]{16}))?$/.exec(url.pathname);
       if (m) return await gifts(env, request, url, m[1]);
+      m = /^\/v1\/pool\/([a-z0-9]{1,16})$/.exec(url.pathname);
+      if (m) return await pools(env, request, m[1]);
       m = /^\/v1\/share\/film\/(\d{1,6})(?:\/subs\/(\d{1,3}))?$/.exec(url.pathname);
       if (m && method === 'GET') return await stay(ctx, film(env, ctx, request, Number(m[1]), m[2] == null ? null : Number(m[2])));
       m = /^\/v1\/rooms\/(\d{6})\/share$/.exec(url.pathname);
@@ -1609,13 +1611,13 @@ export class WatchInbox {
   }
 }
 
-// MARK: Cuven 云端：外接服务器（用户自己的 Emby / Jellyfin / WebDAV）的保管、监控、遥测，和分享
+// MARK: Cuven 云端：外接服务器（用户自己的 Emby / Jellyfin / WebDAV）的保管、监控、遥测，和分享、快速添加
 //
 // 用户要求：「允许后台监控 用户的emby和其他第三方服务器」「允许用户授权第三方服务器遥测和同步数据到Cuven云端储存」
 // 「允许用户分享emby库凭证和一起看的影片地址给Cuven后台」——只给 Cuven 后台，不给一起看的其他人；「一键同意」，关掉就全删。
 // 「由分享人自行决定是否撤回分享令牌，令牌永久保存在Cuven云供用户分发，默认分享的一起看令牌为5天有效期允许用户调整期限5天/7天/30天/永久」（见最后的「分享」）
 //
-//   PUT    /v1/servers                 记下同意 { consent: { version, at, withdrawn? } }（关掉过的：withdrawn 要带对最后一次关掉的时刻）
+//   PUT    /v1/servers                 记下同意 { consent: { version: 1 | 2, at, withdrawn? } }（关掉过的：withdrawn 要带对最后一次关掉的时刻；快速添加要第 2 版）
 //   GET    /v1/servers[?secrets=1]     名单、状态、新加入的（secrets：换设备恢复，带地址和口令，不带令牌，一天 10 次）
 //   DELETE /v1/servers                 关掉：全部删掉，只留关掉的时刻
 //   PUT    /v1/servers/:id             一台（整条盖掉）
@@ -1631,6 +1633,10 @@ export class WatchInbox {
 //   GET    /v1/share?key=[&d=设备]      打开别人分享的：影片、清单、这台设备的票。不带 key 是全部收到过的
 //   DELETE /v1/share/:id               收到的，不要了
 //   GET    /v1/share/film/:n[/subs/:k] 影片、字幕（X-Watch-Token：票）
+//   POST   /v1/pool/find               快速添加（见最后）：这台服务器有没有人交过 { server: { kind, base, serverId } } → { found }
+//   POST   /v1/pool/open               拉下来 { server: { kind, base, serverId, userId, token } | { id } } → { libraries: [{ id, name, type, at?, list? }] }
+//   GET    /v1/pool/:id                池里有什么（:id 是保管着的那台）→ { libraries: { <库>: { at, n, top } } }
+//   PUT    /v1/pool/:id                交上来 { libraries: [{ id, end, list }] } → 同上
 //
 // 存的都用 AES-256-GCM 加密；钥匙从机密 VAULT_KEY 按账户派生。没有这个机密：这几条接口回 503，别的照常。
 // 服务器的地址、名字、用户、令牌、它自己的编号（serverId）不写日志、不进错误、不发给收到分享的人。
@@ -1696,6 +1702,16 @@ const FLOW_DEAD = 50_000;               // 这么久没听见它报：当它早�
 const FILM_IDLE = 60_000;               // 对方服务器这么久不出声：断开
 const FILM_SITES = 40;                  // 一份一天最多跟着跳到几家别的网站（网盘的直链）：不能拿来到处取东西
 const SUBS_MAX = 12 * 1024 * 1024;
+const POOL_BODY = 200 * 1024;           // 快速添加：交上来的请求体
+const POOL_GIVE = 40;                   // 一次最多交几个库
+const POOL_ITEMS = 300;                 // 一个库最多几条
+const POOL_LIBS = 60;                   // 一池最多几个库
+const POOL_OPENS_DAY = 40;              // 一个账户一天拉几次、交几次（验不过的也算：不能拿来到处试地址）
+const POOL_PUTS_DAY = 100;
+const POOL_LOOKS_DAY = 100;             // 只看池里有什么、要去问服务器的（12 小时以内验过的不用问，不算）
+const POOL_TRUST = 12 * 3600_000;       // 验过的人，这么久以内交东西不再验
+const POOL_KEEP = 60 * 86400_000;       // 一个库这么久没人再交过：删掉
+const POOL_GONE = 3600_000;             // 走了的人的代号再记这么久：还在路上的那一次不收
 const CLOUD_AGENT = 'CuvenMax-Cloud/1';
 
 const KINDS = new Set(['emby', 'jellyfin', 'webdav']);
@@ -1730,9 +1746,9 @@ async function readLimited(res, max) {
   return out;
 }
 
-/** 收 JSON：64 KB 以内、不太深、东西不太多 */
-async function readJSON(request) {
-  const raw = await readLimited(request, BODY_MAX);
+/** 收 JSON：64 KB 以内（max：另有说法的）、不太深、东西不太多 */
+async function readJSON(request, max = BODY_MAX) {
+  const raw = await readLimited(request, max);
   if (!raw) throw new HttpError(413, 'too_large', '内容太多');
   let v;
   try { v = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)); } catch { throw new HttpError(400, 'bad_json', '内容看不懂'); }
@@ -1865,21 +1881,22 @@ async function sealKey(env, owner) {
   return derived.get(id);
 }
 
-/** 存的样子：第 1 个字节是版本（1），12 字节随机数，后面是密文。what 是「用途 | 账户 | 编号」：挪到别处就解不开 */
+/** 存的样子：第 1 个字节是版本（1），12 字节随机数，后面是密文。what 是「用途 | 账户 | 编号」：挪到别处就解不开。
+ *  value 是一段字节的照原样封，解的时候 raw 写 true */
 async function seal(env, owner, what, value) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: utf8(what) }, await sealKey(env, owner), utf8(JSON.stringify(value))));
+  const c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: utf8(what) }, await sealKey(env, owner), value instanceof Uint8Array ? value : utf8(JSON.stringify(value))));
   const out = new Uint8Array(13 + c.length);
   out[0] = 1; out.set(iv, 1); out.set(c, 13);
   return out;
 }
 
 /** 解不开（换了钥匙、坏了、不认得的版本）当没有 */
-async function unseal(env, owner, what, blob) {
+async function unseal(env, owner, what, blob, raw = false) {
   try {
     if (!blob || blob[0] !== 1) return null;
     const p = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: blob.slice(1, 13), additionalData: utf8(what) }, await sealKey(env, owner), blob.slice(13));
-    return JSON.parse(new TextDecoder().decode(p));
+    return raw ? new Uint8Array(p) : JSON.parse(new TextDecoder().decode(p));
   } catch { return null; }
 }
 
@@ -1960,8 +1977,8 @@ async function servers(env, request, url, tail) {
     if (method !== 'PUT') return missing();
     const c = (await readJSON(request)).consent;
     const at = c && whole(c.at, 1e14);
-    if (!c || c.version !== 1 || !at) throw new HttpError(400, 'bad_consent', '缺少同意的记录');
-    return await toVault(env, uid, 'consent', { at, withdrawn: whole(c.withdrawn, 1e14) });
+    if (!c || (c.version !== 1 && c.version !== 2) || !at) throw new HttpError(400, 'bad_consent', '缺少同意的记录');
+    return await toVault(env, uid, 'consent', { version: c.version, at, withdrawn: whole(c.withdrawn, 1e14) });
   }
   if (tail === 'events') {
     if (method !== 'POST') return missing();
@@ -1992,7 +2009,8 @@ async function adminServers(env, request, uid) {
 // 存的：consent、withdrawn、uid、seen（App 最后来的时候）、removed（墓碑）、quota（今天用了几次）、events（最近 200 条遥测），
 // 每台一条 s:（全部内容，加密）、n:（新加入的，加密）、m:（种类、版本、状态、下次什么时候查；没有地址和名字）。
 // 分享（见最后）：每份一条 h:（影片、清单、谁打开过，加密）、u:（今天用了多少），每台服务器一条 k:（另外登录的那个令牌，加密）。
-// 关掉以后只剩 withdrawn（关掉的时刻）、当天的次数（过了今天就删），和没说成的 owed（合计里那一行还没删；说成了就删）。
+// 快速添加（见最后）：每台一条 p:（验过的：看得见哪几个库，加密），pools（哪台往哪个池交过、在那里用哪个代号：两串看不出是谁、是哪台的字）。
+// 关掉以后只剩 withdrawn（关掉的时刻）、当天的次数（过了今天就删），和没说成的 owed（合计里那一行、池里交过的还没删；说成了就删）。
 
 export class ServerVault {
   constructor(ctx, env) {
@@ -2051,9 +2069,10 @@ export class ServerVault {
     return true;
   }
 
-  async need(consented = true) {
+  /** 同意过没有。least：同意到第几版才算；false 是没同意过也行 */
+  async need(least = 1) {
     const v = await this.ctx.storage.get(['consent', 'withdrawn', 'seen']);
-    if (consented && !v.get('consent')) {
+    if (least && !(v.get('consent')?.version >= least)) {
       const e = new HttpError(403, 'consent_required', '还没有同意 Cuven 云端');
       e.extra = { withdrawn: v.get('withdrawn') || null };
       throw e;
@@ -2082,7 +2101,8 @@ export class ServerVault {
         // 关掉过的：说得出最后一次是什么时候关的，才是看见它关了、又点了同意。不比两台设备的钟——钟快的那台会把关掉的又打开
         if (!consent && withdrawn && b.withdrawn !== withdrawn) return json({ error: 'withdrawn', message: 'Cuven 云端已经关闭', withdrawn, now }, 409);
         if (!(await this.spend('writes', WRITES_DAY))) throw slow();
-        await s.put({ uid, consent: { version: 1, at: Math.max(Math.min(b.at, now), (withdrawn || 0) + 1, consent ? consent.at : 0) }, seen: now });
+        // 同意过第 2 版的，别的设备上旧的 App 再交一次第 1 版来：不退回去
+        await s.put({ uid, consent: { version: Math.max(b.version, consent ? consent.version : 0), at: Math.max(Math.min(b.at, now), (withdrawn || 0) + 1, consent ? consent.at : 0) }, seen: now });
         await s.delete('withdrawn');
         await this.schedule();
         return json({ ok: true });
@@ -2108,8 +2128,12 @@ export class ServerVault {
         if (removed[id]) { delete removed[id]; await s.put('removed', removed); }
         // 换成了另一台：以前那台的片名不留
         if (was && was.serverId !== rec.serverId) await s.delete('n:' + id);
-        await s.put({ ['s:' + id]: blob, ['m:' + id]: m, uid });
+        // 换了地址、换成了另一台：以前那个池里交过的删掉。验过的结果只认这一条没改过
+        const other = !was || was.kind !== rec.kind || was.base !== rec.base || was.serverId !== rec.serverId;
+        await s.delete('p:' + id);
+        const owes = await this.leave(uid, other ? [id] : [], { ['s:' + id]: blob, ['m:' + id]: m, uid });
         await this.visit(seen);
+        if (owes) await this.settle();
         await this.schedule();
         await this.report(uid);
         return json({ ok: true });
@@ -2125,12 +2149,13 @@ export class ServerVault {
         if (!old && !(await this.spend('writes', WRITES_DAY))) throw slow();
         removed[id] = Math.max(at, removed[id] || 0);
         const keep = Object.entries(removed).sort((x, y) => y[1] - x[1]).slice(0, REMOVED_MAX);
-        await s.delete(['s:' + id, 'm:' + id, 'n:' + id]);
-        await s.put('removed', Object.fromEntries(keep));
+        await s.delete(['s:' + id, 'm:' + id, 'n:' + id, 'p:' + id]);
+        const owes = await this.leave(uid, [id], { removed: Object.fromEntries(keep) });
         await this.stop(uid, (await this.shares(uid)).filter(h => h.server === id), [id]);
         const events = (await s.get('events')) || [], left = events.filter(e => e.server !== id);
         if (left.length !== events.length) await s.put('events', left);
         await this.visit(seen);
+        if (owes) await this.settle();
         await this.schedule();
         await this.report(uid);
         return json({ ok: true });
@@ -2158,12 +2183,12 @@ export class ServerVault {
           // 从这一刻起，转着影片的也什么都不再写
           this.shut = true;
           try {
-            const all = await s.list(), q = this.quota || all.get('quota');
+            const all = await s.list(), q = this.quota || all.get('quota'), pools = [...(all.get('owed')?.pools || []), ...Object.values(all.get('pools') || {})];
             // 次数留到今天过完（只有数字）：关掉再打开不清零
             this.quota = q && q.day === day(now) ? Object.fromEntries(Object.entries(q).filter(([, n]) => typeof n === 'number')) : null;
             this.told = null;
             // 删旧的、写新的一起交：半路断了也不会只做一半。从这一刻起什么都不剩了，后面的说不成也有闹钟接着说
-            await Promise.all([...this.wipe([...all.keys()]), s.put({ withdrawn: at, owed: { uid, tries: 0, next: now }, ...(this.quota ? { quota: this.quota } : {}) }), s.setAlarm(now + OWED_RETRY[0])]);
+            await Promise.all([...this.wipe([...all.keys()]), s.put({ withdrawn: at, owed: { uid, pools, tries: 0, next: now }, ...(this.quota ? { quota: this.quota } : {}) }), s.setAlarm(now + OWED_RETRY[0])]);
           } finally { this.shut = false; }
           this.farewell(logins, list);
         }
@@ -2306,6 +2331,33 @@ export class ServerVault {
         await this.keep(uid, { ['h:' + h.sid]: { ...h, rooms } });
         return json({ ok: true });
       }
+      case 'pool-login': {
+        // 快速添加：同意到第 2 版了没有、今天还有没有次数。有编号的，给出存着的登录和 12 小时以内验过的结果（看得见哪几个库）；没有的是 App 自己带着登录来
+        await this.need(2);
+        const out = {};
+        if (b.id) {
+          const m = await s.get('m:' + b.id), rec = m && await unseal(this.env, uid, `server|${uid}|${b.id}`, await s.get('s:' + b.id));
+          if (!rec) throw poolNo('bad_pool');
+          // 只在家里连得上的不去问；服务器已经不认的令牌也不再拿去问，等 App 交新的来
+          if (m.lan || m.bad) throw poolNo(m.lan ? 'pool_unreachable' : 'pool_refused');
+          const seen = await unseal(this.env, uid, `views|${uid}|${b.id}`, await s.get('p:' + b.id));
+          const { kind, base, serverId, userId, token } = rec;
+          Object.assign(out, { server: { kind, base, serverId, userId, token }, rev: m.rev, views: seen && seen.rev === m.rev && now - seen.at < POOL_TRUST ? seen.views : null });
+        }
+        const most = { opens: POOL_OPENS_DAY, puts: POOL_PUTS_DAY, looks: out.views ? 0 : POOL_LOOKS_DAY }[b.count];
+        if (most && !(await this.spend(b.count, most))) throw slow();
+        return json(out);
+      }
+      case 'pool-keep': {
+        // 验过了：记下看得见哪几个库。要交东西的（pool）先记下往哪个池交、在那里用哪个代号，再去交——关掉时才知道去哪儿删。
+        // 验着的这会儿移除了、改过、关掉了的，不算
+        await this.need(2);
+        const m = await s.get('m:' + b.id), pools = (await s.get('pools')) || {};
+        if (!m || m.rev !== b.rev) throw poolNo('bad_pool');
+        const p = b.pool ? pools[b.id] || { pool: b.pool, who: b64url(crypto.getRandomValues(new Uint8Array(12))) } : null;
+        await s.put({ ...(b.views ? { ['p:' + b.id]: await seal(this.env, uid, `views|${uid}|${b.id}`, { rev: b.rev, at: now, views: b.views }) } : {}), ...(p ? { pools: { ...pools, [b.id]: p } } : {}) });
+        return json(p || {});
+      }
       default:
         return json({ error: 'not_found' }, 404);
     }
@@ -2313,12 +2365,31 @@ export class ServerVault {
 
   // MARK: 关掉以后
 
-  /** 关掉时欠着的：合计里那一行删掉（又同意了的，换成现在的）。没说成的记着，隔一会儿再说，说成为止 */
+  /** 关掉、移除、换地址时欠着的：合计里那一行删掉（又同意了的，换成现在的），池里交过的删掉。没说成的记着，隔一会儿再说，说成为止 */
   async settle() {
     const s = this.ctx.storage, owed = await s.get('owed');
     if (!owed) return;
-    if ((await s.get('consent')) ? await this.report(owed.uid) : await this.tell('drop', { uid: owed.uid })) await s.delete('owed');
-    else await s.put('owed', { uid: owed.uid, tries: owed.tries + 1, next: Date.now() + OWED_RETRY[Math.min(owed.tries, OWED_RETRY.length - 1)] });
+    const [told, ...gone] = await Promise.all([(await s.get('consent')) ? this.report(owed.uid) : this.tell('drop', { uid: owed.uid }), ...(owed.pools || []).map(p => this.forget(p))]);
+    const pools = (owed.pools || []).filter((_, i) => !gone[i]);
+    if (told && !pools.length) await s.delete('owed');
+    else await s.put('owed', { uid: owed.uid, pools, tries: owed.tries + 1, next: Date.now() + OWED_RETRY[Math.min(owed.tries, OWED_RETRY.length - 1)] });
+  }
+
+  /** 不再往这几台的池里交了：记成欠着的，和别的（set）一起写进去——半路断了，闹钟到了也接着说。回有没有要说的 */
+  async leave(uid, ids, set) {
+    const s = this.ctx.storage, now = Date.now(), v = await s.get(['pools', 'owed']), pools = v.get('pools') || {}, out = ids.filter(id => pools[id]).map(id => pools[id]);
+    if (!out.length) { await s.put(set); return false; }
+    for (const id of ids) delete pools[id];
+    await Promise.all([s.put({ ...set, pools, owed: { uid, pools: [...(v.get('owed')?.pools || []), ...out], tries: 0, next: now } }), s.setAlarm(now + OWED_RETRY[0])]);
+    return true;
+  }
+
+  /** 去一个池里说一声：这个代号交的都删掉。说成了回 true */
+  async forget({ pool, who }) {
+    try {
+      const r = await within(askPool(this.env, pool, 'forget', { who }), SAY_TIMEOUT);
+      return !!r && r.ok;
+    } catch { return false; }
   }
 
   // MARK: 分享（见最后）
@@ -2975,4 +3046,281 @@ async function pump(reader, writable, { abort, meter, head = [], max = Infinity 
     if (asking) await within(asking, SAY_TIMEOUT);
     await within(meter({ bytes: bytes - told, done: true }), SAY_TIMEOUT).catch(() => {});
   }
+}
+
+// MARK: 快速添加
+//
+// 用户接上一台 Emby / Jellyfin 时，App 把它本来就取到的「哪个库里有哪几部、怎么排」交一份来；别人再接同一台，从这里直接拉，不用等那台服务器。
+// 云端自己不去扫。一台服务器的一个域名一个池（ServerPool）：同一个 serverId 会出现在别人克隆出来的另一台上，所以域名也算进去；几条线路就是几池。
+//
+// 库很大，存得越少越好：片名、海报、字标是公开的资料，App 按 TMDB 编号另外拿，池里只有编号和先后。没有编号、也认不出来的才带片名和年份（见 readList）。
+// 只给登录得上那台服务器的人，只给 TA 在那台上看得见的库；账户有分级、标签限制的不给也不收（见 member）。
+// 池里只记着一个代号，看不出是谁交的；关掉、移除、换了地址的，保管那边拿着代号来删（见 ServerVault.settle）。
+
+const POOL_NO = { bad_pool: [400, '内容看不懂'], pool_restricted: [403, '这个账户有观看限制，不能快速添加'], pool_empty: [404, 'Cuven 云端还没有这台服务器的影片'],
+  pool_unreachable: [422, 'Cuven 云端无法连接此服务器'], pool_refused: [422, '服务器拒绝了 Cuven 云端'] };
+const poolNo = code => new HttpError(POOL_NO[code][0], code, POOL_NO[code][1]);
+
+/** 问一个池一句（内部） */
+const askPool = (env, pool, op, data = {}) => env.POOL.get(env.POOL.idFromName('pool:' + pool)).fetch('https://pool/' + op, { method: 'POST', body: JSON.stringify(data) });
+
+/** 哪个池：同一台算出来都一样，反过来看不出是哪一台。反代把好几台放在一个域名的不同目录下的，那一段也算进去：不然随便放一台假的就混进来了。
+ *  结尾的 /emby 是 Emby 自己的别名，不算 */
+async function poolName(env, { kind, base, serverId }) {
+  const u = new URL(base), from = await crypto.subtle.importKey('raw', vaultKey(env), 'HKDF', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: utf8('cuven-vault-1'), info: utf8('*pools') }, from, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign']);
+  return b64url(new Uint8Array(await crypto.subtle.sign('HMAC', key, utf8(`pool|${kind}|${serverId.toLowerCase()}|${u.host}${u.pathname.replace(/(\/emby)?\/?$/i, '')}`))));
+}
+
+/** 哪一台。只有 Emby / Jellyfin、https、云端去得了的。full：带着登录 */
+function cleanPoolServer(v, env, full = false) {
+  if (!v || typeof v !== 'object' || (v.kind !== 'emby' && v.kind !== 'jellyfin') || !is(KEY_RE, v.serverId) || (full && (!is(KEY_RE, v.userId) || !is(TOKEN_RE, v.token)))) throw poolNo('bad_pool');
+  const base = cleanBase(v.base);
+  if (!base) throw poolNo('bad_pool');
+  if (publicURL(base, env)?.protocol !== 'https:') throw poolNo('pool_unreachable');
+  return { kind: v.kind, base, serverId: v.serverId, userId: v.userId, token: v.token };
+}
+
+/** 库的种类。没写的是混着放的；家庭视频、音乐视频、合集这些不收 */
+const POOL_TYPES = new Map([['movies', 'movies'], ['tvshows', 'tvshows'], ['', 'mixed'], ['mixed', 'mixed'], ['unknown', 'mixed']]);
+/** 有一样写着，这个账户就看不全：TA 交的会把别人的顶掉，别人的又不该给 TA 看。ExcludedSubFolders 是 Emby 的：一个库里挑掉几个文件夹 */
+const POOL_LIMITS = ['MaxParentalRating', 'BlockedTags', 'AllowedTags', 'IncludeTags', 'BlockUnratedItems', 'ExcludedSubFolders'];
+
+/** 验人：拿 TA 自己的令牌去问那台服务器。回 TA 看得见的库 [{ id, name, type }]，先后照服务器的。是这台了才给令牌 */
+async function member(env, v) {
+  const get = (path, secret) => ask(env, v.base + path, { headers: { Accept: 'application/json' }, secret });
+  const good = (r, no = [401, 403]) => {
+    if (r && (r.wall || no.includes(r.code))) throw poolNo('pool_refused');
+    if (!r || !r.own || r.code !== 200 || !r.data) throw poolNo('pool_unreachable');
+    return r.data;
+  };
+  const { Id } = good(await get('/System/Info/Public')), key = pass(v.kind, v.token), plainID = x => String(x).replace(/-/g, '').toLowerCase();
+  if (typeof Id !== 'string' || Id.toLowerCase() !== v.serverId.toLowerCase()) throw poolNo('pool_unreachable');
+  const views = async () => {
+    // Jellyfin 10.8 还没有 /UserViews
+    const r = v.kind === 'jellyfin' ? await get('/UserViews?userId=' + v.userId, key) : { code: 404 };
+    return r && r.code === 404 ? await get(`/Users/${v.userId}/Views`, key) : r;
+  };
+  const [who, seen] = await Promise.all([get('/Users/' + v.userId, key), views()]);
+  const me = good(who, [400, 401, 403, 404]), p = me.Policy;
+  if (plainID(me.Id) !== plainID(v.userId) || p?.IsDisabled) throw poolNo('pool_refused');
+  // 没写 Policy 的看不出有没有限制：当有
+  if (!p || typeof p !== 'object' || POOL_LIMITS.some(k => (Array.isArray(p[k]) ? p[k].length : p[k] != null && p[k] !== false && p[k] !== ''))) throw poolNo('pool_restricted');
+  const list = good(seen).Items, out = new Map();
+  if (!Array.isArray(list)) throw poolNo('pool_unreachable');
+  for (const i of list.slice(0, ROOTS_MAX)) {
+    // 频道、播放列表也列在这里，没写种类的不一定是混合库
+    if (!i || !is(KEY_RE, i.Id) || !['CollectionFolder', 'UserView', 'Folder'].includes(i.Type ?? 'Folder')) continue;
+    const type = POOL_TYPES.get(String(i.CollectionType ?? '').toLowerCase());
+    if (type) out.set(i.Id, { id: i.Id, name: word(i.Name, 200), type });
+  }
+  return [...out.values()];
+}
+
+/** 薄清单（一个库里有哪几部、怎么排）拆开：[{ k 编号, show, tmdb, named, year, art, title }]。写得不对的整份不要。
+ *    1 字节 版本 1；varint 几条；1 字节 编号的写法（0 十进制的，和上一条的差；1 32 位十六进制的，各 16 字节；2 别的，长度 + 字）；编号；
+ *    位图 是不是剧；每条一个 varint：TMDB 编号，0 是没有；位图 这个编号是靠片名认出来的；
+ *    没有编号的那几条，每条：varint 年份、1 字节 有没有海报、varint 长度 + 片名
+ *  varint 是 7 位一组、低位在前，会超过 32 位；位图也是低位在前 */
+function readList(raw) {
+  const bad = () => poolNo('bad_pool'), most = BigInt(Number.MAX_SAFE_INTEGER);
+  let at = 0;
+  const take = n => { if (at + n > raw.length) throw bad(); return raw.subarray(at, at += n); };
+  const big = () => { for (let v = 0n, s = 0n; ; s += 7n) { const [b] = take(1); v |= BigInt(b & 127) << s; if (b < 128) return v; if (s > 56n) throw bad(); } };
+  const num = (max = most) => { const v = big(); if (v > max) throw bad(); return Number(v); };
+  if (take(1)[0] !== 1) throw bad();
+  const n = num(BigInt(POOL_ITEMS)), [how] = take(1), keys = [];
+  for (let i = 0, last = 0n; i < n; i++) {
+    if (how === 0) {
+      const d = big();
+      last += d & 1n ? -(d + 1n) / 2n : d / 2n;
+      if (last < 0n || last > most) throw bad();
+      keys.push(String(last));
+    } else keys.push(how === 1 ? take(16).toHex() : String.fromCharCode(...take(num(64n))));
+  }
+  if (how > 2 || new Set(keys).size !== n || !keys.every(k => KEY_RE.test(k))) throw bad();
+  const bits = () => { const m = take(Math.ceil(n / 8)); return keys.map((_, i) => (m[i >> 3] >> (i & 7)) & 1); };
+  const shows = bits(), tmdb = keys.map(() => num()), named = bits();
+  const out = keys.map((k, i) => {
+    if (tmdb[i]) return { k, show: shows[i], tmdb: tmdb[i], named: named[i] };
+    const year = num(), [art] = take(1), text = take(num(600n));
+    let title;
+    try { title = word(new TextDecoder('utf-8', { fatal: true }).decode(text), 600); } catch {}
+    if (named[i] || art > 1 || !title) throw bad();
+    return { k, show: shows[i], tmdb: 0, named: 0, year: year > 3000 ? 0 : year, art, title };
+  });
+  if (at !== raw.length) throw bad();
+  return out;
+}
+
+/** 合好的写回去，同一种样子；编号挑最省的写法 */
+function writeList(items) {
+  const out = [1], num = v => { let x = BigInt(v); for (; x > 127n; x >>= 7n) out.push(Number(x & 127n) | 128); out.push(Number(x)); };
+  const bits = k => { for (let i = 0; i < items.length; i += 8) out.push(items.slice(i, i + 8).reduce((b, x, j) => b | (x[k] << j), 0)); };
+  const all = f => items.every(i => f(i.k)), how = all(k => /^(0|[1-9]\d{0,15})$/.test(k) && Number.isSafeInteger(Number(k))) ? 0 : all(k => /^[0-9a-f]{32}$/.test(k)) ? 1 : 2;
+  num(items.length);
+  out.push(how);
+  let last = 0n;
+  for (const { k } of items) {
+    if (how === 0) { const d = BigInt(k) - last; last += d; num(d < 0n ? -2n * d - 1n : 2n * d); }
+    else if (how === 1) out.push(...Uint8Array.fromHex(k));
+    else { num(k.length); out.push(...utf8(k)); }
+  }
+  bits('show');
+  for (const i of items) num(i.tmdb);
+  bits('named');
+  for (const i of items) if (!i.tmdb) { const t = utf8(i.title); num(i.year); out.push(i.art); num(t.length); out.push(...t); }
+  return Uint8Array.from(out);
+}
+
+/** 压、解 */
+const flate = async (bytes, how) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(how)).arrayBuffer());
+
+/** 请求里的那一串字换成字节 */
+function listBytes(text) {
+  try { if (is(/^[A-Za-z0-9_-]+$/, text)) return Uint8Array.fromBase64(text, { alphabet: 'base64url' }); } catch {}
+  throw poolNo('bad_pool');
+}
+
+/** 合并：新交的（从头数的一段）放最前面，后面接原来那份。接得上的（新交的最后三条原来也有，先后没变、挨在一起），原来那份从那儿往后留：
+ *  在它前面、这次却没有的，已经从服务器上拿掉了。接不上的，原来的整个接在后面：剧添了一集会从很后面跳到最前面，
+ *  只看一条，碰上跳过来的就把中间还在的都丢了 */
+function merge(fresh, old) {
+  const sent = new Set(fresh.map(i => i.k)), place = new Map(old.map((i, n) => [i.k, n])), tail = fresh.slice(-3).map(i => place.get(i.k));
+  const joins = tail.length === 3 && tail.every((p, n) => p != null && (!n || p > tail[n - 1])) && tail[2] - tail[0] < 10;
+  return [...fresh, ...old.slice(joins ? tail[2] + 1 : 0).filter(i => !sent.has(i.k))].slice(0, POOL_ITEMS);
+}
+
+/** 交上来的几个库 { id, end, list }，有一个写得不对就整次不收。没有名字、种类：给谁看就照谁自己看得见的写（见 member） */
+function cleanGive({ libraries: l }) {
+  if (!Array.isArray(l) || !l.length || l.length > POOL_GIVE || new Set(l.map(x => x?.id)).size !== l.length) throw poolNo('bad_pool');
+  return l.map(x => {
+    if (!is(KEY_RE, x?.id)) throw poolNo('bad_pool');
+    readList(listBytes(x.list));
+    return { id: x.id, end: x.end === true, list: x.list };
+  });
+}
+
+async function pools(env, request, tail) {
+  const method = request.method, { id: uid } = await whoami(env, request);
+  needCloud(env);
+  if (!env.POOL) throw new HttpError(503, 'cloud_unavailable', 'Cuven 云端暂时不可用');
+  if (tail === 'find' && method === 'POST') {
+    await slowly(env, 'pool:' + uid);
+    const v = cleanPoolServer((await readJSON(request)).server, env), r = await toVault(env, uid, 'pool-login');
+    return r.ok ? await askPool(env, await poolName(env, v), 'find') : r;
+  }
+  if (tail === 'open' && method === 'POST') {
+    const { server } = await readJSON(request), id = server?.id ?? null;
+    if (id != null && !is(ID_RE, id)) throw poolNo('bad_pool');
+    const given = id == null ? cleanPoolServer(server, env, true) : null, r = await toVault(env, uid, 'pool-login', { id, count: 'opens' });
+    if (!r.ok) return r;
+    // 每次都现问：先后、名字照 TA 这会儿看到的
+    const v = given || cleanPoolServer((await r.json()).server, env, true), views = await member(env, v);
+    return await askPool(env, await poolName(env, v), 'open', { views });
+  }
+  if (!ID_RE.test(tail) || (method !== 'GET' && method !== 'PUT')) return json({ error: 'not_found', message: '没有这个接口' }, 404);
+  const give = method === 'PUT' ? cleanGive(await readJSON(request, POOL_BODY)) : [], r = await toVault(env, uid, 'pool-login', { id: tail, count: method === 'PUT' ? 'puts' : 'looks' });
+  if (!r.ok) return r;
+  const { server, rev, views: known } = await r.json(), v = cleanPoolServer(server, env, true), views = known || await member(env, v), pool = await poolName(env, v);
+  const ids = views.map(x => x.id), libraries = give.filter(l => ids.includes(l.id));
+  if (known && !libraries.length) return await askPool(env, pool, 'list', { ids });
+  const k = await toVault(env, uid, 'pool-keep', { id: tail, rev, views: known ? null : views, pool: libraries.length ? pool : null });
+  if (!k.ok) return k;
+  return await askPool(env, pool, libraries.length ? 'give' : 'list', { ids, libraries, who: (await k.json()).who });
+}
+
+// 存的：每个库一条 l:（谁交的——只是一个代号，什么时候、几条、前 60 条编号的散列；清单压过再加密），走了的代号一条 x:（什么时候走的）。
+// 没有地址、名字、账户。一个库 60 天没人再交过就删，什么都不剩了整个清空。
+
+export class ServerPool {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.line = Promise.resolve();
+    this.owner = '*pool|' + ctx.id;
+  }
+
+  /** 一个一个来（同 ServerVault） */
+  lock(work) {
+    const p = this.line.then(work);
+    this.line = p.catch(() => {});
+    return p;
+  }
+
+  async fetch(request) {
+    const op = new URL(request.url).pathname.slice(1), b = await request.json();
+    try {
+      return await this.lock(() => this.answer(op, b));
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.code, message: e.message }, e.status);
+      throw e;
+    }
+  }
+
+  async answer(op, b) {
+    const s = this.ctx.storage, now = Date.now(), libs = new Map([...(await s.list({ prefix: 'l:' }))].filter(([, l]) => now - l.at < POOL_KEEP).map(([k, l]) => [k.slice(2), l]));
+    const brief = () => json({ libraries: Object.fromEntries(b.ids.filter(id => libs.has(id)).map(id => { const { at, n, top } = libs.get(id); return [id, { at, n, top }]; })) });
+    switch (op) {
+      case 'find':
+        return json({ found: [...libs.values()].some(l => l.n) });
+      case 'list':
+        return brief();
+      case 'open': {
+        const out = [];
+        let any = false;
+        for (const v of b.views) {
+          const l = libs.get(v.id), list = l && await this.read(v.id, l);
+          out.push(list ? { ...v, at: l.at, list: list.toBase64({ alphabet: 'base64url', omitPadding: true }) } : v);
+          any ||= !!list && l.n > 0;
+        }
+        if (!any) throw poolNo('pool_empty');
+        return json({ libraries: out });
+      }
+      case 'give': {
+        // 正交着的时候移除了、换了地址、关掉了：那边已经来说过，不收
+        if (await s.get('x:' + b.who)) throw poolNo('bad_pool');
+        const set = {};
+        for (const { id, end, list } of b.libraries) {
+          const had = libs.get(id), fresh = readList(listBytes(list));
+          // 一条都没有、又没说「就这么多」的等于没交。满了的不收新的库，原来的照收
+          if ((!fresh.length && !end) || (!had && libs.size >= POOL_LIBS)) continue;
+          const old = had && !end ? await this.read(id, had) : null, items = old ? merge(fresh, readList(old)) : fresh;
+          const top = new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(items.slice(0, 60).map(i => i.k).join(',')))).toHex().slice(0, 8);
+          libs.set(id, set['l:' + id] = { who: b.who, at: now, n: items.length, top, list: await seal(this.env, this.owner, `list|${this.ctx.id}|${id}`, await flate(writeList(items), new CompressionStream('deflate-raw'))) });
+        }
+        await s.put(set);
+        await this.tidy();
+        return brief();
+      }
+      case 'forget':
+        await Promise.all([s.delete([...libs].filter(([, l]) => l.who === b.who).map(([id]) => 'l:' + id)), s.put('x:' + b.who, now)]);
+        await this.tidy();
+        return json({ ok: true });
+      default:
+        return json({ error: 'not_found' }, 404);
+    }
+  }
+
+  /** 一个库的清单（还没拆开的字节）。解不开的当没有 */
+  async read(id, l) {
+    const z = await unseal(this.env, this.owner, `list|${this.ctx.id}|${id}`, l.list, true);
+    return z && await flate(z, new DecompressionStream('deflate-raw'));
+  }
+
+  /** 到期的删掉，定好下次什么时候再看 */
+  async tidy() {
+    const s = this.ctx.storage, now = Date.now(), drop = [];
+    let next = Infinity;
+    for (const [k, v] of await s.list()) {
+      const end = k.startsWith('l:') ? v.at + POOL_KEEP : v + POOL_GONE;
+      if (end <= now) drop.push(k); else next = Math.min(next, end);
+    }
+    for (let i = 0; i < drop.length; i += 128) await s.delete(drop.slice(i, i + 128));
+    if (next < Infinity) return await s.setAlarm(next);
+    await s.deleteAlarm();
+    await s.deleteAll();
+  }
+
+  alarm() { return this.lock(() => this.tidy()); }
 }

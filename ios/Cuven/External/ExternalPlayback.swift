@@ -392,6 +392,8 @@ final class ExternalPlayback {
 
     private nonisolated static func read(_ path: String, _ o: ExternalStore.Opened, _ online: ExternalOnline?) async throws -> ExternalFilm {
         try await ExternalFilm.open(path, o.stream, files: o.stream.item == nil, http: o.http, transcoding: RemuxAudio.isAvailable, online: online) { file in
+            try await ExternalIndexCache.disc(path, file, modified: o.file.modified, lasting: o.stream.duration)
+        } index: { file in
             try await ExternalIndexCache.index(path, file, modified: o.file.modified)
         } decodes: { av1, dolbyOnly in
             // AV1 只有带硬解的机型放得了；杜比视界 5 档没有别的机型能看的底子，照普通 HEVC 放颜色全是错的
@@ -407,6 +409,18 @@ private enum ExternalIndexCache {
 
     private static var folder: URL { DiskCache.dir.appendingPathComponent("external-index", isDirectory: true) }
 
+    /// 光盘镜像里的正片在哪儿：网盘上认一次要问好几趟
+    static func disc(_ path: String, _ file: ExternalFileReader, modified: String?, lasting seconds: Double?) async throws -> ExternalDisc {
+        let at = folder.appendingPathComponent(ExternalPath.hash("\(path)|\(file.size)|\(modified ?? "")|disc") + ".json")
+        if let d = try? Data(contentsOf: at), let x = try? JSONDecoder().decode(ExternalDisc.self, from: d), x.version == ExternalDisc.current, x.size == file.size {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: at.path)
+            return x
+        }
+        let x = try await ExternalDisc.open(file, lasting: seconds)
+        Task.detached(priority: .utility) { save(x, at) }
+        return x
+    }
+
     static func index(_ path: String, _ file: ExternalFileReader, modified: String?) async throws -> RemuxIndex {
         let at = folder.appendingPathComponent(ExternalPath.hash("\(path)|\(file.size)|\(modified ?? "")") + ".json")
         if let d = try? Data(contentsOf: at), let x = try? JSONDecoder().decode(RemuxIndex.self, from: d),
@@ -419,7 +433,7 @@ private enum ExternalIndexCache {
         return x
     }
 
-    private static func save(_ x: RemuxIndex, _ at: URL) {
+    private static func save<T: Encodable>(_ x: T, _ at: URL) {
         guard let d = try? JSONEncoder().encode(x) else { return }
         let fm = FileManager.default
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)

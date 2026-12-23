@@ -261,7 +261,7 @@ struct EmbySource: Decodable {
     var rate: Int64?
     /// 网络地址（.strm 指的、频道的），不是服务器磁盘上的文件
     var isRemote: Bool
-    /// 蓝光、DVD 的文件夹或者镜像：没有一个能整份取走的影片文件
+    /// 蓝光、DVD 的文件夹（没有一个能整份取走的影片文件）或者镜像（是一份文件，正片在里面）
     var isDisc: Bool
     var isPlaceholder: Bool
     /// 左右、上下拼在一起的立体片（HalfSideBySide…）

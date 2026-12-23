@@ -613,7 +613,12 @@ func rules() {
 
     // 样片、太小的
     same(build([file("/dav/A.2020.mkv", 19_999_999), file("/dav/B.2020.mkv", 20_000_000), file("/dav/C.2020.mkv", nil), file("/dav/D.2020-sample.mkv"), file("/dav/Sample/E.2020.mkv"),
-                file("/dav/F.2020.avi"), file("/dav/G.2020.m2ts"), file("/dav/H.2020.iso")]).0.map(\.title).sorted(), ["B", "C", "F", "G"], "样片、太小的、放不了的不收")
+                file("/dav/F.2020.avi"), file("/dav/G.2020.m2ts"), file("/dav/H.2020.iso"), file("/dav/ubuntu-24.04-desktop-amd64.iso"), file("/dav/Windows 11 x64.iso"), file("/dav/WePE_64_V2.3.iso"), file("/dav/proxmox-ve_8.1-2.iso"), file("/dav/office2021.iso"), file("/dav/I.2020.iso", 400_000_000)]).0.map(\.title).sorted(), ["B", "C", "F", "G", "H"], "样片、太小的、系统安装盘不收")
+    same(build([file("/dav/Office.2015.1080p.BluRay.iso"), file("/dav/Win.Win.2011.iso")]).0.map(\.title).sorted(), ["Office", "Win Win"], "片名像安装盘的照样收")
+    // 旁边放着一张盘的「其他」照样翻；旁边是别的影片的才当花絮
+    same(build([file("/dav/阿凡达.2009.iso"), file("/dav/其他/沙丘.2021.mkv"), file("/dav/Other/Tenet.2020.mkv")]).0.map(\.title).sorted(), ["Tenet", "沙丘", "阿凡达"], "ISO 旁边的「其他」")
+    same(build([file("/dav/阿凡达.2009.mkv"), file("/dav/其他/沙丘.2021.mkv")]).0.map(\.title), ["阿凡达"], "影片旁边的「其他」是花絮")
+    same(build([file("/dav/沙丘.2021/沙丘.2021.mkv"), file("/dav/沙丘.2021/Bonus.Disc.iso"), file("/dav/沙丘.2021/中文字幕.srt", 90_000)]).0.first { $0.title == "沙丘" }?.files.first { $0.name.hasSuffix("mkv") }?.subs?.count, 1, "旁边有张盘的，字幕还是影片的")
     same(ExternalNaming.build([file("/dav/A.2020.mkv", 5)], roots: ["/dav"], minimumSize: 0).movies.count, 1, "minimumSize 能改")
     ok(build([]).0.isEmpty && build([]).1.isEmpty && build([file("/dav/x.srt")]).0.isEmpty, "没有影片")
 

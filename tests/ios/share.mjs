@@ -148,8 +148,12 @@ export default ({ read, code, cut, ok, swift }) => {
     await ExternalShare.shared.refresh(); same(ExternalShare.shared.sent?.first?.relogin, true, "旧口令登录不上：写着「需要重新登录」"); await ExternalShare.shared.refresh(); same(Home.logins, 1, "不反复试")
     ExternalVault.save(ExternalSecret(password: "hunter2", token: "app-token"), "u1", nasID); ExternalShare.shared.signedInAgain(nasID); await settle(); same(ExternalShare.shared.sent?.first?.relogin, nil, "人重新登录了：马上换好，不再写着"); same(Home.logins, 2, "只多登录一次")
     anew(); ExternalShare.shared.signedInAgain(nasID); await settle(); same([Home.logins, Cloud.log.count], [0, 0], "没有分享等着的：不登录")
+    // 手机换了一条线路：交的还是原来那条，不用重新登录
+    var moved = nas(); moved.base = "https://backup.example.com"; ExternalStore.shared.servers = [moved]; anew(); _ = try? await ExternalShare.shared.share(s1); same([Home.logins, posts().count], [0, 1], "手机这会儿用着哪条线路不算：不重新登录"); ExternalStore.shared.servers = [nas()]
+    if let x = ExternalShare.shared.sent?.first(where: { $0.film.path == "ext:aaaaaaaa/10" }) { try? await ExternalShare.shared.stop(x.id) }
     anew(); ExternalShare.shared.forget(nasID); await settle(); same(Home.outs.count, 1, "移除服务器：自己也登出一次兜底"); ok(ExternalVault.lent("u1", nasID) == nil, "钥匙串里也没有了")
     let marks = Keychain.all.filter { $0.key.contains("lent") }.count; same(marks, 0, "不留着")
+    try? await ExternalShare.shared.stop(season?.id ?? ""); ExternalShare.shared.relogged = [:]; anew(); await ExternalShare.shared.relogin(nasID); same([Home.logins, posts().count, Home.alive(as: "Cuven Max Cloud").count], [1, 1, 0], "重新登录的时候分享刚好都停了：云端不要，不留一个没人用的登录")
 
     // ── 朋友打开 ──
     Cloud.reset(); Cloud.consent = ["u1"]; ExternalShare.shared.close()
@@ -496,11 +500,14 @@ ${cut(code('Cuven/External/EmbyClient.swift'), 'static func percent(').replace('
         if film == nil, token == nil { return no(400, "share_invalid") }
         if let film, (film["title"] as? String ?? "").isEmpty || items.isEmpty || items.contains(where: { ($0["path"] as? String)?.hasPrefix("ext:" + id + "/") != true || $0["item"] == nil || $0["source"] == nil || !($0["file"] as? String ?? "").hasPrefix("/Videos/") }) { return no(400, "share_invalid") }
         guard consent.contains(u) else { return no(403, "consent_required") }
-        let old = logins[u + id], login = old?.dead == false ? old : nil
+        // 存着的那个只在交它来的那条线路上算数；新带来的先验
+        let old = logins[u + id], login = old?.dead == false && old?.base == base ? old : nil
         if login == nil, token == nil { return no(409, "login_needed") }
-        if token != nil || login?.base != base {
+        if let token {
             if unreachable.contains(base) { return no(422, "share_unreachable") }
-            if refused.contains(base) || Home.tokens[token ?? login!.token] == nil { return token == nil ? no(409, "login_needed") : no(422, "share_refused") }
+            if refused.contains(base) || Home.tokens[token] == nil { return no(422, "share_refused") }
+            // 只换登录，上面却一份分享都没有了：不要，它登出
+            if film == nil, !shares.contains(where: { $0.owner == u && $0.server == id }) { Home.tokens[token] = nil; return no(410, "share_gone") }
         }
         logins[u + id] = Login(token: token ?? login!.token, base: base)
         if let old, let token, old.token != token { Home.tokens[old.token] = nil }
@@ -595,6 +602,8 @@ extension ExternalStreamSubtitle {
     static let embedded = "${/static let embedded = "([^"]*)"/.exec(code('Cuven/External/EmbyClient+Stream.swift'))?.[1]}"
 ${cut(code('Cuven/External/EmbyClient+Stream.swift'), 'var isEmbedded: Bool')}
 }
+/// ExternalText.swift 里说「有加密」的那一句要
+enum ExternalDisc { static let locked = "disc: encrypted" }
 /// ExternalNaming.swift 里收 WebDAV 的文件夹那一段要
 enum WebDAVClient {
 ${cut(code('Cuven/External/WebDAVClient.swift'), 'struct Entry: Equatable')}

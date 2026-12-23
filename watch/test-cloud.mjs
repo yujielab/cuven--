@@ -158,7 +158,7 @@ const parts = {
     ok((await M.call('POST', '/v1/servers/events', who, { events: [] })).err === 'consent_required', '没同意过：不收遥测');
     ok(!(await M.dump('VAULT', 'vault:acc_alice')).length, '没同意过：什么也没存');
     ok((await M.call('GET', '/v1/servers')).status === 401, '没登录：401');
-    ok((await M.call('PUT', '/v1/servers', who, { consent: { version: 2, at: 1 } })).err === 'bad_consent', '不认得的同意不收');
+    ok((await M.call('PUT', '/v1/servers', who, { consent: { version: 3, at: 1 } })).err === 'bad_consent', '不认得的同意不收');
     ok((await M.consent(who)).status === 200, '同意');
     const rec = record(s, { lines: [{ base: 'http://192.168.1.2:8096/', name: '家里' }], roots: [{ id: '7', name: '电影', type: 'movies' }], updated: 1000 });
     r = await M.call('PUT', url, who, rec);
@@ -948,8 +948,10 @@ const parts = {
     const run = (tag, has) => JSON.parse(execFileSync('python3', ['-I', '-B', '-c', `import sys,json,importlib.util as u
 s=u.spec_from_file_location('d',sys.argv[1]);m=u.module_from_spec(s);s.loader.exec_module(m)
 print(json.dumps(m.metadata(json.loads(sys.argv[2]),json.loads(sys.argv[3]))))`, path.join(here, 'deploy.py'), JSON.stringify(tag), JSON.stringify(has)], { encoding: 'utf8' }));
-    const names = m => (m.migrations?.new_sqlite_classes || []).join(), a = run(null, []), b = run('v1', ['VAULT_KEY']), c = run('v2', ['WATCH_ADMIN_KEY']), d = run('v3', ['VAULT_KEY']);
-    ok(names(a) === 'WatchRoom,WatchInbox,ServerVault,ServerIndex' && names(b) === 'WatchInbox,ServerVault,ServerIndex' && names(c) === 'ServerVault,ServerIndex' && c.migrations.old_tag === 'v2' && !d.migrations, '迁移：从没有、v1、v2 到 v3');
+    const names = m => (m.migrations?.new_sqlite_classes || []).join(), a = run(null, []), b = run('v1', ['VAULT_KEY']), c = run('v2', ['WATCH_ADMIN_KEY']), three = run('v3', ['VAULT_KEY']), d = run('v4', ['VAULT_KEY']);
+    ok(names(a) === 'WatchRoom,WatchInbox,ServerVault,ServerIndex,ServerPool' && names(b) === 'WatchInbox,ServerVault,ServerIndex,ServerPool' && names(c) === 'ServerVault,ServerIndex,ServerPool' && c.migrations.old_tag === 'v2' && names(three) === 'ServerPool' && three.migrations.old_tag === 'v3' && three.migrations.new_tag === 'v4' && !d.migrations, '迁移：从没有、v1、v2、v3 到 v4');
+    const made = [...source.matchAll(/^export class (\w+)/gm)].map(x => x[1]).sort().join();
+    ok(d.bindings.filter(x => x.type === 'durable_object_namespace').map(x => x.class_name).sort().join() === made && names(a).split(',').sort().join() === made, '脚本里的每个类都绑上了，迁移里也都有 ' + made);
     const key = m => m.bindings.find(x => x.name === 'VAULT_KEY');
     ok(!key(b) && !key(d) && Buffer.from(key(c).text, 'base64').length === 32 && key(c).text !== key(run('v2', [])).text && d.keep_bindings.includes('secret_text'), 'VAULT_KEY：线上有就绝不带，没有才当场编一个');
     ok(d.bindings.every(x => x.type !== 'plain_text') && d.compatibility_flags.includes('global_fetch_strictly_public'), '没有测试用的变量');

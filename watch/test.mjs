@@ -6,13 +6,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 const { Miniflare } = createRequire(path.join(process.cwd(), '/'))('miniflare');    // miniflare 装在哪个文件夹，就在哪个文件夹里跑
 
-// 「Cuven 云端」那一半在 test-cloud.mjs：同时跑，最后一起报
-const cloud = new Promise(done => {
-  const p = spawn(process.execPath, [new URL('./test-cloud.mjs', import.meta.url).pathname, path.resolve(process.argv[2])], { stdio: ['ignore', 'pipe', 'inherit'] });
+// 「Cuven 云端」那一半在 test-cloud.mjs：同时跑，最后一起报。快速添加（test-pool.mjs）等它跑完再跑：它里面有几处掐着时间的，怕挤
+const run = file => new Promise(done => {
+  const p = spawn(process.execPath, [new URL(file, import.meta.url).pathname, path.resolve(process.argv[2])], { stdio: ['ignore', 'pipe', 'inherit'] });
   let out = '';
   p.stdout.on('data', d => { out += d; });
   p.on('close', code => done({ code, out }));
 });
+const cloud = run('./test-cloud.mjs'), pool = cloud.then(() => run('./test-pool.mjs'));
 
 const script = fs.readFileSync(process.argv[2], 'utf8');
 const seenUA = [];
@@ -796,6 +797,6 @@ console.log('■ 没人在看时（各个时限缩短到四十分之一）');
 
 console.log(`\n${pass} 通过，${fail} 失败`);
 await mf.dispose();
-const c = await cloud;
-console.log('\n■■ Cuven 云端\n' + c.out);
-process.exit(fail || c.code ? 1 : 0);
+const c = await cloud, q = await pool;
+console.log('\n■■ Cuven 云端\n' + c.out + '\n■■ 快速添加\n' + q.out);
+process.exit(fail || c.code || q.code ? 1 : 0);

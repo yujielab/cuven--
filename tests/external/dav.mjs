@@ -10,7 +10,7 @@ const hash = (alg, s) => crypto.createHash(/^sha-?256/i.test(alg) ? 'sha256' : '
 export class Dav {
   /**
    * files：{ '电影/沙丘.mkv': 本机的路径 }（样片很小，清单里报大一点，不然当成预告片跳过了）；auth：none / basic / digest；alg：MD5、SHA-256；rotate：一道题答几次就换；
-   * cdn：文件跳到别的主机，uses：一条直链能用几次；cut：每个回应传这么多字节就断；ranges = false：不认 Range；tls：{ key, cert } 就用 https；tag：文件的 ETag（换了一份就换一个）
+   * cdn：文件跳到别的主机，uses：一条直链能用几次；cut：每个回应传这么多字节就断；ranges = false：不认 Range；fail(路径, 从第几个字节) 回 503 之类的：这一回服务器不行；tls：{ key, cert } 就用 https；tag：文件的 ETag（换了一份就换一个）
    */
   constructor(files, o = {}) {
     Object.assign(this, { files, prefix: '/dav', auth: 'basic', user: '用户', pass: 'p:ä "密码"', alg: 'MD5', rotate: 5, uses: 4, ranges: true }, o);
@@ -98,6 +98,8 @@ export class Dav {
   send(f, q, r, e) {
     const size = fs.statSync(f).size, m = this.ranges && /^bytes=(\d+)-(\d*)$/.exec(q.headers.range || '');
     const a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], size - 1) : size - 1;
+    const bad = this.fail?.(q.url, a);
+    if (bad) { e.code = bad; r.writeHead(bad, { 'Content-Length': 0 }); return r.end(); }
     if (a >= size) { e.code = 416; r.writeHead(416, { 'Content-Range': `bytes */${size}` }); return r.end(); }
     e.code = m ? 206 : 200;
     r.writeHead(e.code, { 'Content-Type': 'application/octet-stream', 'Content-Length': b - a + 1, ...(this.tag ? { ETag: `"${this.tag}"` } : {}), ...(m ? { 'Content-Range': `bytes ${a}-${b}/${size}` } : {}) });

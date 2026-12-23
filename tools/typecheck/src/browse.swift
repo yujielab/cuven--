@@ -100,6 +100,7 @@ import FoundationNetworking
         T.ok(store.real(of: v[1].path) == nil && model.video(path: v[1].path) == nil, "哪个库里都没有的片二：不进片库")
         await store.open(film: v[2].path)
         T.ok(store.real(of: v[2].path) == nil && model.video(path: v[2].path) != nil, "真有的照旧")
+        await PoolCheck.run(env, model)
         print("browse: \(T.pass) passed, \(T.fail) failed")
         exit(T.fail == 0 ? 0 : 1)
     }

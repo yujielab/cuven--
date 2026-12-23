@@ -93,6 +93,8 @@ private struct ServerEmpty: View {
 struct ServerView: View {
     let id: String
     @State private var libraries: [ExternalRoot]?
+    /// 画着的是服务器刚说的；上次存着的要再问一遍
+    @State private var isFresh = false
     @State private var failed: ExternalError?
     @State private var attempt = 0
     /// 收藏了的那一排：取到了、有东西才出现
@@ -100,38 +102,54 @@ struct ServerView: View {
     @State private var likedAt = Date.distantPast
 
     var body: some View {
-        let name = ExternalStore.shared.server(id)?.name ?? ""
-        if let l = libraries, l.count == 1 {
-            ServerLibraryView(server: id, root: l[0], title: name)
-        } else {
-            ServerFrame(title: name) { m in
-                if let l = libraries {
-                    if l.isEmpty {
-                        ServerEmpty()
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: m.shelfGap) {
-                            if let liked, !liked.isEmpty { ServerShelf(server: id, root: .favorites, metrics: m, feed: liked).id(ObjectIdentifier(liked)) }
-                            ForEach(l) { ServerShelf(server: id, root: $0, metrics: m) }
+        // 不写服务器的名字（用户要求 2026-12-23，真机截图：改成「Cuven Max Cloud」）
+        let name = "Cuven Max Cloud"
+        Group {
+            if let l = libraries, l.count == 1 {
+                ServerLibraryView(server: id, root: l[0], title: name).id(l[0].id)
+            } else {
+                ServerFrame(title: name) { m in
+                    if let l = libraries {
+                        if l.isEmpty {
+                            ServerEmpty()
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: m.shelfGap) {
+                                if let liked, !liked.isEmpty { ServerShelf(server: id, root: .favorites, metrics: m, feed: liked).id(ObjectIdentifier(liked)) }
+                                ForEach(l) { ServerShelf(server: id, root: $0, metrics: m) }
+                            }
                         }
+                    } else if let failed {
+                        ServerProblem(error: failed, server: id) { self.failed = nil; attempt += 1 }
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity, minHeight: 240)
                     }
-                } else if let failed {
-                    ServerProblem(error: failed, server: id) { self.failed = nil; attempt += 1 }
-                } else {
-                    ProgressView().frame(maxWidth: .infinity, minHeight: 240)
                 }
             }
-            .task(id: attempt) {
-                await load()
-                if (libraries?.count ?? 0) > 1 { await like() }
-            }
+        }
+        .onAppear { ServerNotice.check(id) }
+        // 上面两种换来换去时可能停下重来一遍：问成了的不再问
+        .task(id: attempt) {
+            await load()
+            if (libraries?.count ?? 0) > 1 { await like() }
         }
     }
 
+    /// 上次列着的那几个库马上画出来，再去问一遍
     private func load() async {
-        guard libraries == nil else { return }
-        do { libraries = try await ExternalStore.shared.libraries(id) } catch {
+        guard !isFresh else { return }
+        let store = ExternalStore.shared
+        if libraries == nil { libraries = await store.shelved(id) }
+        do {
+            let l = try await store.libraries(id)
+            isFresh = true
+            if l != libraries { libraries = l }
+        } catch {
             let e = ExternalStore.plain(error)
-            if e != .cancelled { failed = e }
+            guard e != .cancelled else { return }
+            // 连不上：画着上次的就不说。要人重新登录的说一声，不然点哪一部都放不了
+            guard libraries == nil || e.needsSignIn else { return }
+            libraries = nil
+            failed = e
         }
     }
 
@@ -186,7 +204,7 @@ private struct ServerShelf: View {
                     }
                 }
             }
-            .task { if feed.isEmpty { await feed.more() } }
+            .task { if feed.isWaiting { await feed.more() } }
         }
     }
 
@@ -249,7 +267,7 @@ private struct ServerSetCard: View {
 struct ServerLibraryView: View {
     let server: String
     let root: ExternalRoot
-    /// 整台只有这一个库：标题用服务器的名字
+    /// 整台只有这一个库：和服务器的页面用同一个标题
     var title: String?
     /// 怎么排、只看哪些
     private struct Choice: Hashable { var sort = ExternalSort.added, filter = ExternalFilter() }
@@ -287,7 +305,7 @@ struct ServerLibraryView: View {
         }
         .onChange(of: choice) { _, now in feed = ServerFeed(.library(server: server, root: root, sort: now.sort, filter: now.filter)) }
         // 第一页（退回来时已经有的不再取）；后面几页由网格翻到底时取
-        .task(id: choice) { if feed.isEmpty { await feed.more() } }
+        .task(id: choice) { if feed.isWaiting { await feed.more() } }
     }
 
     // MARK: 排序、筛选
@@ -300,17 +318,20 @@ struct ServerLibraryView: View {
             .onAppear(perform: ask)
             Section {
                 Toggle(L("没看过"), isOn: $choice.filter.unplayed)
-                if !root.isFavorites { Toggle(L("收藏"), isOn: $choice.filter.favorite) }
-                if root.type == "tvshows" {
-                    Toggle(L("连载中"), isOn: $choice.filter.airing)
-                } else if !root.isClips, !root.isFavorites {
-                    Toggle("4K", isOn: $choice.filter.uhd)
+                // 仿 Emby 的服务（EmbyClient.loose）不理这几样：不列
+                if !loose {
+                    if !root.isFavorites { Toggle(L("收藏"), isOn: $choice.filter.favorite) }
+                    if root.type == "tvshows" {
+                        Toggle(L("连载中"), isOn: $choice.filter.airing)
+                    } else if !root.isClips, !root.isFavorites {
+                        Toggle("4K", isOn: $choice.filter.uhd)
+                    }
                 }
             }
             if !root.isClips, !root.isFavorites {
                 Section {
                     genres
-                    years
+                    if !loose { years }
                 }
             }
             if !choice.filter.isEmpty {
@@ -325,6 +346,8 @@ struct ServerLibraryView: View {
         .accessibilityValue(choice.filter.isEmpty ? choice.sort.title : L("已筛选"))
         .accessibilityIdentifier("server-sort")
     }
+
+    private var loose: Bool { ExternalStore.shared.server(server)?.loose == true }
 
     private func ask() {
         if !root.isClips, !root.isFavorites { ServerGenres.shared.load(server, root) }

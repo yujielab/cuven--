@@ -41,6 +41,8 @@ import Observation
             } catch { T.ok(false, "\(p[2]) 连上", error) }
         }
         print("片库里：", model.series.map(\.path).count, "部剧", model.videos.count, "部电影")
+        // 真的 Emby 不能认成仿的（EmbyClient.loose）
+        for s in store.servers { T.ok(s.loose != true && (s.kind != .emby || s.loose == false), "认得出是真的 Emby", s.loose as Any) }
         for q in (env["SHOWS"] ?? "丁剧").split(separator: " ").map(String.init) {
             var hits = await T.search(q, model)
             // PICK：不管搜索把哪一个条目放在前面，点服务器上同名的第几个

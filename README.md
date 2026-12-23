@@ -85,7 +85,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.49 | stream.cuven.online 上线的还是 v25.48（v25.49 只多了外接影片的在线字幕接口，还没上线；Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.49 | stream.cuven.online 上线的就是 v25.49（2026-12-23；Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -96,7 +96,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js`、iOS、Windows；后端 security.cuven.us `/v1/pair/*` |
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
 | 账户与同步 | v1 | security.cuven.us（不在本仓库）；旧的 check.cuven.us 已下线（只摘了域名） |
-| 一起看 `watch/` | v3（迁移标签 v3：房间 + 收件箱 + 「Cuven Max Cloud」的保管处） | 上线的还是 v2，v3 还没上线（没上线时 App 里「Cuven Max Cloud」那几样不出声，别的照旧）。watch.cuven.us，Worker `cuven-watch`（2026-12-18 上线，同日加 @ 邀请），用 `watch/deploy.py` 发布；@ 邀请要账户服务的用户名和 `/v1/watch/invite`（同日上线） |
+| 一起看 `watch/` | v4（迁移标签 v4：房间 + 收件箱 + 「Cuven Max Cloud」的保管处 + 快速添加的影片列表） | 上线的就是 v4（2026-12-23）。watch.cuven.us，Worker `cuven-watch`（2026-12-18 上线，同日加 @ 邀请），用 `watch/deploy.py` 发布；@ 邀请要账户服务的用户名和 `/v1/watch/invite`（同日上线） |
 
 ## iOS App「Cuven max」（`ios/`）
 
@@ -160,6 +160,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   | DTS / TrueHD / Opus / Vorbis / MP2 / MP3 / PCM 音轨 | 在本机转成 AC-3 5.1（`RemuxAudio.swift` + `Vendor/CuvenTx`，和 `audio-tx/` 同一份 C 代码） |
   | TS / M2TS / FLV 里的 H.264、HEVC | 在本机换封装，画面原样拷，和 MKV 一样是 fMP4 的 HLS（`Engine/` + `Vendor/CuvenVx`）。没有索引，时间按位置推（`EngineClock.swift`） |
   | AVI / WMV / RMVB / VOB / 3GP，和 VC-1、MPEG-2、10 位 H.264 的画面 | 在本机解码（隔行的顺手去掉），再用手机的硬件编码器编一遍；转码库不认的声音（WMA、Cook……）先解成 PCM |
+  | 光盘镜像（ISO） | 用户要求 2026-12-23（真机截图「此设备不支持这部影片的格式」）。不整张取、不解密：读盘里的目录（UDF 1.02 / 2.50，`ExternalDiscVolume.swift`），蓝光照播放列表找正片是镜像里的哪几截（菜单循环、假列表不算；有几部、几集的照服务器说的片长挑），DVD 放最大的那一套，接起来当一份 TS / VOB 交给引擎（`ExternalDisc.swift`）。时间、语言、章节、拖动用的索引都用盘里现成的；认出来的位置存在本机。里面只放着一个 MKV、MP4 的，放那一个 |
   | 本机放不了的（没有 AV1 解码器的机型、解不动的……） | Emby / Jellyfin 请那台服务器转码，经本机代理转给播放器（`ExternalRelay.swift`），音轨照样在系统菜单里换；WebDAV 说一声放不了 |
   | `.strm` 指到 m3u8 的 | 照那份列表放，经本机代理转，不带服务器的令牌 |
 - **片头、片尾、分集**（`UI/Player/PlayerSkip.swift`、`EmbyClient+Chapters.swift`、`ExternalParts.swift`）：服务器有片头、片尾标记的，播放器右下出「跳过片头」「跳过片尾」「下一集」；有章节的出章节菜单。
@@ -176,12 +177,18 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   没有网时看的先记着，连上了补回去，服务器上更新的不盖掉。打开 App、下拉、回到前台时问一次，不定时去问。用掉的流量只记在这台设备上，不报；也不进服务运行情况的统计。
 - **一起看、分享**（`ExternalShare.swift`；用户要求 2026-12-23「允许 emby 库也有一起看」「由分享人自行决定是否撤回分享令牌…默认…5天有效期允许用户调整期限5天/7天/30天/永久」）：片库里有同一部的，一起看放片库的；
   没有的，同意「Cuven Max Cloud」以后把这部电影、这一季分享到云端。云端没有能用的登录时，App 在那台服务器上另外登录一次（设备名「Cuven Max Cloud」），把令牌和清单交给它，由它转给朋友；别人看不到地址、账户和令牌。
-  链接可以反复发，默认 5 天，可以改成 7 天、30 天、永久，随时能停；一起看结束不影响它。WebDAV、只在家里连得上的、家庭视频和音乐视频、光盘镜像不能分享。
+  链接可以反复发，默认 5 天，可以改成 7 天、30 天、永久，随时能停；一起看结束不影响它。WebDAV、只在家里连得上的、家庭视频和音乐视频、整张光盘的文件夹不能分享。
 - **朋友分享来的**（`ExternalGift.swift`、`ExternalLoan.swift`、`UI/SharedFilm.swift`）：点开链接、进了放着它的房间就收进来，有效期内和自己服务器上的一样用——在片库里、「继续观看」里、小组件里、能拿来发起一起看，只是不能下载。
   每份分享当成一台「服务器」并进片库；影片从房间服务取，票用 12 小时，不认了自己换。过期了先藏起来，对方改了有效期又会出来；停止分享了的就没有了。自己也加了那台服务器的，用自己的账户放。
 - **Cuven Max Cloud**（以前叫「Cuven 云端」；`ExternalCloud.swift`、`ExternalCloudDoc.swift`、`UI/ExternalCloudViews.swift`、`UI/CloudDataSheet.swift`；用户要求 2026-12-23「一键同意不要分很多」）：交出去的有哪些列在一张白色的单子上（照 App Store「App 隐私」）；只问一次，「Cuven Smart Library」里只有一个开关，关掉就把云端存的全部删掉。同意以后：
   服务器（地址、登录凭证、挑过的库）加密存到房间服务，换设备登录时自动恢复；外接影片看到哪儿、想看存进账户数据的 `external`；云端每 6 小时看一次在不在线、有没有新加入的，新加入的发本机通知；
   遥测只有服务器的种类和版本、快慢、放没放成和错误码，没有片名、文件名、地址。云端存什么、多久、怎么删见 [watch/README.md](watch/README.md)「Cuven Max Cloud」。
+- **快速添加**（`ExternalPool.swift`、`ExternalPages.swift`；用户要求 2026-12-23「用户接入某个emby时这个emby的所有电影列表和logo列表和缓存和其它信息均要上传Cuven Max Cloud，当其它某个用户再填入相同的服务器域名时可以选择从Cuven Max Cloud直接拉取以达到快速添加」）：
+  同意了「Cuven Max Cloud」的，App 把从 Emby / Jellyfin 取到的、每个库最新加入的影片交给云端（只收 https 的外网域名；不为它整库去扫）。
+  存得很省（用户要求「因为库很大很大所以要用高明的方法尽量储存少的信息和内容，达到相同的效果」）：片名、海报、字标是公开的资料，片库服务按 TMDB 编号只有一份、所有服务器共用，每台服务器只记「哪个库里有哪些编号、怎么排」，
+  一部约 5 个字节；没写编号的才带片名和年份。别人填同一个域名、用自己的账户登录成功以后，
+  打开「从 Cuven Max Cloud 快速添加」就直接拿来用，不用挑媒体库、也不用一排排等。账户、地址、观看进度、家庭视频不在里面；云端先拿这个人自己的登录去那台服务器问一次，只给 TA 看得见的库。
+  关掉云端、移除这台，这个人交上去的跟着删掉。每个库的第一页本机也存一份，下次打开服务器页先出它、再换新的。
 - **转码库**（`ios/Vendor/CuvenTx/build.sh`）：把 FFmpeg 6.1.1 精简到只剩这几种解码器和 AC-3 编码器，编成 xcframework。CI 里编一次、按脚本和 `audio-tx/tx.c` 的内容缓存；
   没编出来时 App 照样能编（`CUVENTX=YES` 才链接进去，见 `link.yml`），只是这几种音轨改请服务器转码。
 - **解码库**（`ios/Vendor/CuvenVx/build.sh`）：另一份精简的 FFmpeg（7.1.6，拆容器、解画面、去隔行），做法一样（`CUVENVX=YES`）。它读的是用户服务器上随便什么文件，要跟着 FFmpeg 的安全更新走，
@@ -506,7 +513,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **v25.36**（独立复核查出、同一天补上）：整个团队的令牌认得出来了（Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字）；
   存号的那份读不出来、写不进去就报错，不再当成「一个号都没有」写回去（改之前那一份另存 `lib-accounts.prev.json`）；
   删 `/auto` 里的，哪个号没答上来就不删；以前送达过的号被停了、授权没了，不挡着新片和还原；片子从 `/auto` 挪走以后，老路径照 id 放得出来。
-- **v25.49**（还没上线）：App「Cuven Smart Library」里的影片也有在线字幕。文件在用户自己那边，这边读不到：App 报 TMDB / IMDb 编号、季和集、文件指纹、片长、帧率、片源种类，
+- **v25.49**：App「Cuven Smart Library」里的影片也有在线字幕。文件在用户自己那边，这边读不到：App 报 TMDB / IMDb 编号、季和集、文件指纹、片长、帧率、片源种类，
   这边照原来那一套去找、挑、下载、清洗、认繁简、记调用。`GET /api/subs/ext` 是有哪几条（`warm=1` 只查目录，不花下载额度），`/api/subs/ext/vtt` 是整份 WebVTT；
   POST 上来这个文件自己的字幕每句的时刻（没有字）就拿它对齐，当场算、不存。文件的那份目录还没查好时，先照着按编号查的那份列。不收服务器地址、文件名、片名，调用记录里写的是编号。
   测试：`node tests/subs-ext.mjs`（52 项）。
@@ -1226,7 +1233,7 @@ service = "cuven-audio-tx"
 - 流畅插帧不处理杜比视界；HDR10 / HLG 插帧是实验项。插帧在半折、画中画、倍速、投屏、后台、过热、低电量模式下自动停。
 - 预先缓存每部最多文件大小的一半、最多 3 部，而且要留出 max(5 GB, 总容量 10%) 的空间；「下载」要放得下整部。
 - iPad 没开多窗口：全 App 只有一个播放器。
-- Cuven Smart Library：一起看时，WebDAV、只在家里连得上的（IP 地址、内网）借不给朋友；有的公益服不许别人的 IP 连，云端也会被拒。隔空播放时电视直接从手机上取片子，要连着同一个网络；路由器不让设备互相连的（访客网络）只有声音，用屏幕镜像可以。光盘镜像（ISO）、整张蓝光 / DVD 的文件夹放不了（Emby、Jellyfin 能转码的除外）。
+- Cuven Smart Library：一起看时，WebDAV、只在家里连得上的（IP 地址、内网）借不给朋友；有的公益服不许别人的 IP 连，云端也会被拒。隔空播放时电视直接从手机上取片子，要连着同一个网络；路由器不让设备互相连的（访客网络）只有声音，用屏幕镜像可以。整张蓝光 / DVD 的文件夹、有加密的光盘镜像放不了（Emby、Jellyfin 能转码的除外）。原盘的码率高（4K 的一秒七八十兆比特），网速跟不上会停下来等。
   要解码再编码的那几种（AVI、WMV、VC-1……）更费电；系统不让 App 在后台用硬件编码器，切到后台、画中画时放完缓冲的那一截会停，回来接着放。
   坚果云、群晖、Nextcloud、IIS 的 WebDAV 没有拿真的服务器试过，只照着它们的回应写了样例。
 - 截图工作流只在手动运行时跑；App 的改动靠真机反馈确认，仓库里没有 iOS 单元测试。

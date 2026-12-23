@@ -17,6 +17,9 @@ final class ExternalCloud {
 
     /// 同意过，没关掉
     private(set) var agreed = false
+    /// 同意的是第 2 版说明：影片列表能和同一台服务器的别的用户合着用（ExternalPool）。只有它看这一项，
+    /// 以前那一版上同意过的，那时说好的几样（同步、监控、分享）照旧
+    private(set) var pools = false
     /// 登录着的是谁。演示、没登录的是 nil：不问，也没有开关
     private(set) var user: String?
     /// 每台服务器在线没有：云端查的；只有家里连得上的是这台设备自己查的
@@ -26,6 +29,10 @@ final class ExternalCloud {
     struct State: Codable {
         var consent: Int64?
         var withdrawn: Int64?
+        /// 同意的是哪一版说明；没有 = 第 1 版
+        var terms: Int?
+        /// 同意着以前那一版的，新的哪一版问过、说了「暂不」：不再自己弹出来问
+        var passed: Int?
         /// 问过了；说了「暂不」或者关掉了（不再自己弹出来问）
         var asked = false
         var declined = false
@@ -87,8 +94,8 @@ final class ExternalCloud {
 
     private static func key(_ user: String) -> String { "cuven.external.cloud.\(user)" }
     private static func marksItem(_ user: String) -> String { "external-cloud-\(user)" }
-    /// 同意的是哪一版说明
-    private static let version = 1
+    /// 现在的说明是哪一版。2（2026-12-23）：影片列表给同一台服务器的别的用户用（ExternalPool）
+    private static let version = 2
 
     // MARK: 开始、停（CloudSync 叫）
 
@@ -99,6 +106,7 @@ final class ExternalCloud {
         if let d = UserDefaults.standard.data(forKey: Self.key(uid)), let s = try? JSONDecoder().decode(State.self, from: d) { state = s }
         if let d = Keychain.get(account: Self.marksItem(uid)), let l = try? JSONDecoder().decode([String: Mark].self, from: d) { marks = l }
         agreed = ExternalDoc.agreed(state.consent, state.withdrawn)
+        pools = agreed && (state.terms ?? 1) >= Self.version
         health = agreed ? state.health : [:]
         (entries, items) = mine()
         watch()
@@ -113,9 +121,10 @@ final class ExternalCloud {
     private func stop() {
         epoch += 1
         watching += 1
+        ExternalPool.shared.stop()
         timer?.cancel()
         (timer, again, wantsPull, checked, quiet) = (nil, false, false, false, .distantPast)
-        (state, marks, agreed, health) = (State(), [:], false, [:])
+        (state, marks, agreed, pools, health) = (State(), [:], false, false, [:])
         (listed, based, entries, items, copy) = ([], false, [:], [:], ExternalDoc())
     }
 
@@ -125,12 +134,14 @@ final class ExternalCloud {
         kick(pull: true)
     }
 
-    /// 退到后台：没交的服务器、攒着的遥测一起发掉
+    /// 退到后台：没交的服务器、攒着的遥测一起发掉，再是影片列表
     func flush() async {
-        guard user != nil, agreed, !state.events.isEmpty || !state.removals.isEmpty || marks.values.contains(where: { !$0.sent }) else { return }
-        flushing = true
-        kick(pull: false)
-        await running?.value
+        if user != nil, agreed, !state.events.isEmpty || !state.removals.isEmpty || marks.values.contains(where: { !$0.sent }) {
+            flushing = true
+            kick(pull: false)
+            await running?.value
+        }
+        await ExternalPool.shared.flush()
     }
     @ObservationIgnored private var flushing = false
 
@@ -150,18 +161,21 @@ final class ExternalCloud {
     /// 要用到云端的地方（一起看）先走这里：没同意过的问一次。回同意没有
     func consent() async -> Bool {
         guard let uid = user else { return false }
+        if agreed { return true }
         await look()
         guard user == uid else { return false }
         return agreed ? true : await ask()
     }
 
-    /// 「Cuven Smart Library」打开着、里面有服务器：没问过的问一次
+    /// 「Cuven Smart Library」打开着、里面有服务器：没问过的问一次。同意着以前那一版的，新的一版也问一次
     func offer() async {
-        guard user != nil, !agreed, !state.declined else { return }
+        guard user != nil, isUnasked else { return }
         await look()
-        guard user != nil, checked, !agreed, !state.declined, ExternalStore.shared.user == user, !ExternalStore.shared.servers.isEmpty else { return }
+        guard user != nil, checked, isUnasked, ExternalStore.shared.user == user, !ExternalStore.shared.servers.isEmpty else { return }
         _ = await ask()
     }
+
+    private var isUnasked: Bool { agreed ? !pools && (state.passed ?? 0) < Self.version : !state.declined }
 
     /// 要交东西给云端之前（分享）：它记下同意了没有。刚点「同意」的那一下可能还在路上；again：它说没记着，再告诉它一次
     func confirmed(again: Bool = false) async -> Bool {
@@ -175,11 +189,11 @@ final class ExternalCloud {
 
     /// 刚登录：别的设备上也许同意过了，等一下
     private func look() async {
-        for _ in 0..<20 where !agreed && !checked && !Task.isCancelled { try? await Task.sleep(nanoseconds: 200_000_000) }
+        for _ in 0..<20 where !pools && !checked && !Task.isCancelled { try? await Task.sleep(nanoseconds: 200_000_000) }
     }
 
-    /// 开关打开了：先给看交出去的是哪些，点了「同意」才算
-    func turnOn() async { _ = await ask() }
+    /// 开关打开了、要用「快速添加」：先给看交出去的是哪些，点了「同意」才算。同意着以前那一版的也再看一次（看 pools 变没变）
+    func turnOn() async { if !pools { _ = await ask() } }
 
     private func ask() async -> Bool {
         if let asking { return await asking.value }
@@ -188,7 +202,11 @@ final class ExternalCloud {
             // 没弹出来（上面盖着别的）：不算问过
             guard let yes = await ExternalCloudPrompt.ask(), user == uid, uid != nil else { return false }
             state.asked = true
-            if yes { await agree() } else if !agreed { state.declined = true; save() }
+            if yes { await agree() } else {
+                // 同意着以前那一版的：照旧，只记下新的一版问过了
+                if agreed { state.passed = Self.version } else { state.declined = true }
+                save()
+            }
             return agreed
         }
         asking = job
@@ -197,11 +215,25 @@ final class ExternalCloud {
     }
 
     func agree() async {
-        guard user != nil, !agreed else { return }
-        state.consent = max(CloudClock.now, (state.withdrawn ?? 0) + 1)
+        guard user != nil, !pools else { return }
+        // 同意着以前那一版的：还是那一次同意，换成新的一版。时间不动，别的设备不当成关掉又打开的
+        if !agreed { state.consent = max(CloudClock.now, (state.withdrawn ?? 0) + 1) }
+        state.terms = Self.version
         (state.asked, state.declined, state.told, state.tapped) = (true, false, false, Date().timeIntervalSince1970)
-        started()
+        if agreed {
+            save()
+            pooled()
+            kick(pull: true)
+        } else { started() }
         CloudSync.shared.push(.external)
+    }
+
+    /// 同意的是哪一版变了：影片列表那一份跟着开、跟着停
+    private func pooled() {
+        let now = agreed && (state.terms ?? 1) >= Self.version
+        guard now != pools else { return }
+        pools = now
+        if now { ExternalPool.shared.agreed() } else { ExternalPool.shared.stop() }
     }
 
     /// 同意了（在这台点的，或者账户里本来就是）：现有的服务器都算进去
@@ -214,6 +246,7 @@ final class ExternalCloud {
         kick(pull: true)
         // 服务器没写编号的那些，封面和字标这就可以补了
         ExternalStore.shared.ask()
+        pooled()
     }
 
     /// 关掉：本机先停，再让云端把存的全部删掉。没删成的（没网）记着，连上了接着删
@@ -244,6 +277,7 @@ final class ExternalCloud {
         state = s
         copy = ExternalDoc()
         save()
+        pooled()
         // 分享跟着停了
         ExternalShare.shared.withdrawn()
     }
@@ -263,6 +297,9 @@ final class ExternalCloud {
     }
 
     private var ready: Bool { user != nil && ExternalStore.shared.user == user }
+
+    /// 保管处里有没有这一台（ExternalPool 拿它的编号去说是哪台）
+    func holds(_ id: String) -> Bool { agreed && state.told && marks[id]?.sent == true }
 
     /// 和上次比：哪几台的内容变了、哪几台没有了。回有没有要交的
     @discardableResult
@@ -361,6 +398,8 @@ final class ExternalCloud {
         return true
     }
 
+    private static func json(_ o: [String: Any]) -> Data? { try? JSONSerialization.data(withJSONObject: o) }
+
     private struct Trouble: Decodable { var error: String?; var withdrawn: Int64?; var now: Int64? }
     private static func trouble(_ d: Data) -> Trouble { (try? JSONDecoder().decode(Trouble.self, from: d)) ?? Trouble() }
 
@@ -392,10 +431,14 @@ final class ExternalCloud {
         var seen = state.withdrawn
         for turn in 0..<2 {
             guard let at = state.consent else { return false }
-            var consent: [String: Any] = ["version": Self.version, "at": at]
+            var consent: [String: Any] = ["version": state.terms ?? 1, "at": at]
             if let seen { consent["withdrawn"] = seen }
-            guard let body = try? JSONSerialization.data(withJSONObject: ["consent": consent]) else { return false }
-            let (code, d) = await send(uid, "PUT", "/v1/servers", body)
+            var (code, d) = await send(uid, "PUT", "/v1/servers", Self.json(["consent": consent]))
+            if code == 400, state.terms != nil, live() {
+                // 后台还是老的，只认第 1 版：先照它的说，别的照常能用。要用到影片列表时再说一次（ExternalPool.ask）
+                consent["version"] = 1
+                (code, d) = await send(uid, "PUT", "/v1/servers", Self.json(["consent": consent]))
+            }
             guard live() else { return false }
             if (200..<300).contains(code) { state.told = true; save(); return true }
             let why = Self.trouble(d)
@@ -446,7 +489,7 @@ final class ExternalCloud {
                 if rest(code) { return false }
                 // 不收的（太多了、太大了）：改过以前不再交
             }
-            if marks[s.id] == m { marks[s.id]?.sent = true; saveMarks() }
+            if marks[s.id] == m { marks[s.id]?.sent = true; saveMarks(); ExternalPool.shared.handed(s.id) }
         }
         // 拿了一次还对不上的不接着试
         clashed = clash && !clashed
@@ -562,6 +605,8 @@ final class ExternalCloud {
         listed.insert(s.id)
         saveMarks()
         store.add(s, secret: r.secret)
+        // 影片列表也从云端拿一份，一点进去就有
+        if r.secret.token != nil { ExternalPool.shared.fill(s.id) }
     }
 
     /// 这台设备自己登录一次。服务器不认的记下来等人重新输，不反复试（会把账户锁住）；只是连不上的，以后连上了再登录
@@ -744,7 +789,7 @@ final class ExternalCloud {
 
     /// 本机这一份
     private func localDoc() -> ExternalDoc {
-        var d = ExternalDoc(consent: state.consent, withdrawn: state.withdrawn)
+        var d = ExternalDoc(consent: state.consent, withdrawn: state.withdrawn, terms: state.terms)
         d.entries = entries.values.filter { shares($0.path, $0.seriesPath) }.map(CloudExternalEntry.init).sorted { $0.path < $1.path }
         d.items = items.values.filter { shares($0.key, nil) }.map(CloudWatchItem.init).sorted { $0.key < $1.key }
         d.removed = state.tombs
@@ -779,7 +824,9 @@ final class ExternalCloud {
                 saveMarks()
             }
             (state.consent, state.withdrawn, state.declined, state.erase, state.sweep) = (d.consent, d.withdrawn, false, nil, nil)
-            if was { save() } else { started() }
+            // 在这台同意过的新一版，老版本的 App 写回来的那一份弄不丢它（ExternalDoc.merge）
+            state.terms = d.terms
+            if was { save(); pooled() } else { started() }
             if was, anew { kick(pull: true) }
         } else if was, let w = d.withdrawn {
             ended(w)
@@ -827,7 +874,7 @@ final class ExternalCloud {
     }
 }
 
-/// 房间服务（watch.cuven.us）的 /v1/servers、/v1/shares、/v1/share
+/// 房间服务（watch.cuven.us）的 /v1/servers、/v1/shares、/v1/share、/v1/pool
 enum ExternalCloudAPI {
     /// 这台设备在房间服务里的编号（一起看也用它）：装上 App 时生成一次，存在本机
     static var device: String {
@@ -850,8 +897,8 @@ enum ExternalCloudAPI {
         guard !DemoData.enabled, !Hardening.blocksNetwork, let url = URL(string: Backend.watchBase + path) else { return (0, Data()) }
         for force in [false, true] {
             guard case .success(let token) = await TokenBroker.shared.token(force: force), TokenBroker.stored()?.userId == user else { return (0, Data()) }
-            // 分享时云端要先连过去验一遍，慢的服务器得等一等
-            var r = URLRequest(url: url, timeoutInterval: method == "POST" && path == "/v1/shares" ? 45 : 20)
+            // 分享、交影片列表时云端要先连过去验一遍，慢的服务器得等一等
+            var r = URLRequest(url: url, timeoutInterval: method == "POST" && path == "/v1/shares" || method != "GET" && path.hasPrefix("/v1/pool/") ? 45 : 20)
             r.httpMethod = method
             r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             r.setValue("application/json", forHTTPHeaderField: "Accept")

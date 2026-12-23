@@ -162,7 +162,7 @@ final class EngineSource: @unchecked Sendable {
             do { _ = store(r, try await file.read(at..<min(size, Int64(r.limit) * block)), end: true) } catch { fail(r, error) }
             return finish(r)
         }
-        var body: ExternalBody?, part = Data(), failures = 0
+        var body: ExternalBody?, part = Data(), failures = 0, end: Int64?
         defer { body?.cancel() }
         while !Task.isCancelled {
             let m = r.gate.mark
@@ -178,9 +178,12 @@ final class EngineSource: @unchecked Sendable {
                 if let have = body { b = have } else {
                     b = try await file.open(from: at)
                     body = b
+                    end = ExternalFileReader.end(b, from: at)
                 }
                 guard let d = try await b.next() else {
                     body = nil
+                    // 说好就给到这儿（一次最多给多少的网盘、光盘里的一截）：不是断了，马上接着要
+                    if at == end { end = nil; continue }
                     throw ExternalError.unreachable
                 }
                 failures = 0

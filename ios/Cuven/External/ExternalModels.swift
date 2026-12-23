@@ -92,6 +92,8 @@ struct ExternalServer: Codable, Hashable, Identifiable, Sendable {
     var hides: Bool?
     /// 挑过库的：上次问权限是什么时候（一天问一次；没挑过的每次刷新顺手就有）
     var asked: Double?
+    /// 只是仿着 Emby 的接口写的，按编号、按条件问都不认（EmbyClient.honors，加进来以后问一次）。nil 是还没问
+    var loose: Bool?
 
     init(id: String, kind: ExternalKind, name: String, base: String, username: String, userId: String? = nil, serverId: String? = nil,
          version: String? = nil, roots: [ExternalRoot] = [], trusted: String? = nil, added: Date = Date()) {
@@ -325,7 +327,7 @@ struct ExternalShow: Codable, Hashable, Sendable {
 }
 
 /// 电影或者剧（翻一个库、搜索时两样混着来）
-enum ExternalTitle: Hashable, Sendable {
+enum ExternalTitle: Codable, Hashable, Sendable {
     case movie(ExternalMovie), show(ExternalShow)
 
     var movie: ExternalMovie? { if case .movie(let m) = self { return m } else { return nil } }
@@ -337,6 +339,7 @@ enum ExternalTitle: Hashable, Sendable {
     var year: Int? { switch self { case .movie(let m): return m.year; case .show(let s): return s.year } }
     var tmdb: Int? { switch self { case .movie(let m): return m.tmdb; case .show(let s): return s.tmdb } }
     var added: String? { switch self { case .movie(let m): return m.added; case .show(let s): return s.added } }
+    var images: ExternalImages? { switch self { case .movie(let m): return m.images; case .show(let s): return s.images } }
     /// 自己拍的、音乐视频
     var isClip: Bool { movie?.clip == true }
     var isBrief: Bool { switch self { case .movie(let m): return m.brief == true; case .show(let s): return s.brief == true } }

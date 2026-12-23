@@ -95,7 +95,7 @@ extension EmbyClient {
     }
 
     func newest(_ from: Fresh, limit: Int) async throws -> (movies: [ExternalMovie], shows: [ExternalShow]) {
-        var asks: [(root: String?, shows: Bool)] = [(nil, false), (nil, true)], home = true
+        var asks: [(root: String?, shows: Bool)] = [(nil, false), (nil, true)], home = !loose          // 仿的那种，「最新」里夹着人物、单独的一集
         if case .roots(let roots) = from {
             asks = Self.places(roots, true).map { ($0, false) } + Self.places(roots, false).map { ($0, true) }
             home = false
@@ -118,7 +118,8 @@ extension EmbyClient {
             }
             for s in own.reversed() where seen.insert(s.key).inserted { shows.append(s) }
         }
-        movies.sort { ($0.added ?? "", $1.key) > ($1.added ?? "", $0.key) }
+        // 一样早的、没写日期的（仿 Emby 的服务不给）：照服务器给的先后
+        movies = Self.stable(movies) { ($0.added ?? "") > ($1.added ?? "") }
         shows = Self.stable(shows) { ($0.added ?? "") > ($1.added ?? "") }
         return (Array(movies.prefix(limit)), Array(shows.prefix(limit)))
     }
@@ -146,7 +147,9 @@ extension EmbyClient {
         case .rating: by = "CommunityRating,SortName"
         case .name: by = "SortName"
         }
-        var p = try await list([("SortBy", by), ("SortOrder", sort == .name ? "Ascending" : "Descending")] + within + filter.query, types, at: at, limit: limit)
+        let order = [("SortBy", by), ("SortOrder", sort == .name ? "Ascending" : "Descending")] + within
+        if loose, !filter.isEmpty { return try await sieved(order, types, in: root, filter, at: at, limit: limit) }
+        var p = try await list(order + filter.query, types, at: at, limit: limit)
         // 列表不带用户数据，问的就是收藏了的：记上，长按才写「取消收藏」
         if filter.favorite {
             p.titles = p.titles.map { t in
@@ -171,9 +174,31 @@ extension EmbyClient {
     /// 某一年的、某几种类型的（片库的年份页、类型页接着往下翻时用），新加入的在前
     func page(in root: ExternalRoot?, years: [Int], genres: [String], movies: Bool, shows: Bool, at: Int, limit: Int = EmbyClient.pageSize) async throws -> ExternalPage {
         var q = [("SortBy", "DateCreated,SortName"), ("SortOrder", "Descending")] + Self.within(root?.id)
+        if loose, !years.isEmpty || !genres.isEmpty {
+            var f = ExternalFilter()
+            f.years = years; f.genres = genres
+            return try await sieved(q, [movies ? "Movie" : nil, shows ? "Series" : nil].compactMap { $0 }.joined(separator: ","), in: root, f, at: at, limit: limit)
+        }
         if !years.isEmpty { q.append(("Years", years.map(String.init).joined(separator: ","))) }
         if !genres.isEmpty { q.append(("Genres", genres.joined(separator: "|"))) }
         return try await list(q, [movies ? "Movie" : nil, shows ? "Series" : nil].compactMap { $0 }.joined(separator: ","), at: at, limit: limit)
+    }
+
+    /// 仿 Emby 的服务上筛：收藏、看没看过、年份它不理，照回来的条目自己核对（这几样每条都带着）；类型换成它自己的编号它才认。
+    /// 核对下来一部都没有就停：不为了凑一页把整个库翻一遍。4K、连载中说不准，菜单里不列（UI/ServerViews.swift）
+    private func sieved(_ asked: [(String, String)], _ types: String, in root: ExternalRoot?, _ f: ExternalFilter, at: Int, limit: Int) async throws -> ExternalPage {
+        var q = asked
+        if !f.genres.isEmpty {
+            let all = try await genreList(in: root, kinds: types)
+            // 几个编号怎么隔开没有把握：只用头一个
+            guard let id = f.genres.lazy.compactMap({ n in all.first { $0.name.caseInsensitiveCompare(n) == .orderedSame }?.id }).first else { return ExternalPage() }
+            q.append(("GenreIds", id))
+        }
+        let p = try await ask(q + [("Recursive", "true"), ("IncludeItemTypes", types)], at: at, limit: limit), wanted = types.split(separator: ",").map(String.init)
+        let titles = p.items.filter { i in
+            (!f.favorite || i.state?.favorite == true) && (!f.unplayed || i.state?.played != true) && (f.years.isEmpty || i.year.map(f.years.contains) == true)
+        }.compactMap { title($0, wanted, false) }
+        return ExternalPage(titles: titles, next: titles.isEmpty ? nil : at + p.count)
     }
 
     // MARK: 找
@@ -221,13 +246,19 @@ extension EmbyClient {
 
     /// 这几部的资料。没有了的不在里面。brief：只要列表用的那几样（看看还在不在、改过没有）
     func titles(_ ids: [String], brief: Bool = false) async throws -> [ExternalTitle] {
+        if loose { return try await singles(ids, full: !brief) }
         // 一部片有几个版本的，Jellyfin 的列表里只有当头的那个：10.8 上别的几个种类写的是 Video
         let types = Self.every
         var out: [ExternalTitle] = [], seen = Set<String>(), lack = ids
         while !lack.isEmpty {
             let chunks = stride(from: 0, to: lack.count, by: 100).map { [lack] i in Array(lack[i..<min(i + 100, lack.count)]) }
-            let got = try await two(chunks) { try await self.list([("Ids", $0.joined(separator: ","))], types, limit: $0.count, full: !brief).titles }
-                .flatMap { $0 }.filter { seen.insert($0.key).inserted }
+            let pages = try await two(chunks) { ids -> ExternalPage? in
+                let p = try await self.ask([("Ids", ids.joined(separator: ",")), ("Recursive", "true"), ("IncludeItemTypes", types)], at: 0, limit: ids.count, full: !brief)
+                // 回来的不是问的那几部：这台不认按编号问
+                return self.kind != .jellyfin && !Set(p.items.map(\.id)).isSubset(of: ids) ? nil : try await self.parsed(p, types, full: !brief, at: 0)
+            }
+            guard pages.allSatisfy({ $0 != nil }) else { return out + (try await singles(lack, full: !brief)) }
+            let got = pages.flatMap { $0?.titles ?? [] }.filter { seen.insert($0.key).inserted }
             out += got
             let left = lack.filter { !seen.contains($0) }, more = left.count < lack.count
             lack = left
@@ -237,6 +268,20 @@ extension EmbyClient {
         guard kind == .jellyfin else { return out }
         // 新的 Jellyfin 连这样也不给：看到一半的那一份，后来添了更清楚的、不当头了，得拿它的编号单独问，不然就当成没有了
         return out + (try await two(Array(lack.prefix(100))) { try await self.one($0, full: !brief) }).compactMap { $0 }
+    }
+
+    /// 一部一个请求，最多两个同时。没有了的不在里面
+    private func singles(_ ids: [String], full: Bool) async throws -> [ExternalTitle] {
+        let types = Self.every.components(separatedBy: ",")
+        return try await two(ids) { id -> ExternalTitle? in
+            guard let i = try await self.single(id), i.id == id else { return nil }
+            return self.title(i, types, full)
+        }.compactMap { $0 }
+    }
+
+    /// 认不认按编号问：item 是刚列出来的一部，真的 Emby 只会回它
+    func honors(_ item: String) async throws -> Bool {
+        try await ask([("Ids", item), ("Recursive", "true"), ("IncludeItemTypes", Self.every)], at: 0, limit: 1).items.allSatisfy { $0.id == item }
     }
 
     private func one(_ id: String, full: Bool) async throws -> ExternalTitle? {
@@ -413,7 +458,10 @@ extension EmbyClient {
     /// patient：可以慢慢等、断了再试一次的；搜索时人在看着，连不上就快点说
     /// whole：不管放在哪一层、只要这几种；一个合集里的不这样问（page）
     func list(_ asked: [(String, String)], _ types: String, whole: Bool = true, at: Int = 0, limit: Int, full: Bool = false, patient: Bool = true) async throws -> ExternalPage {
-        let p = try await ask(asked + (whole ? [("Recursive", "true"), ("IncludeItemTypes", types)] : []), at: at, limit: limit, full: full, patient: patient)
+        try await parsed(try await ask(asked + (whole ? [("Recursive", "true"), ("IncludeItemTypes", types)] : []), at: at, limit: limit, full: full, patient: patient), types, full: full, at: at)
+    }
+
+    private func parsed(_ p: EmbyPage, _ types: String, full: Bool, at: Int) async throws -> ExternalPage {
         let wanted = types.split(separator: ",").map(String.init), clips = full ? try await clips(p.items) : nil
         return ExternalPage(titles: p.items.compactMap { title($0, wanted, full, clips: clips) },
                             next: p.count > 0 ? at + p.count : nil)          // 有的反代限制一页的条数：按它给的往后走，取到空的才算完

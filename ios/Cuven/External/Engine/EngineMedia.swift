@@ -155,7 +155,9 @@ final class EngineReader {
     /// 上一次跳到了文件开头
     private(set) var atStart = true
     private var pace: Int64?
-    private var at: Int64 = 0
+    /// 每条流最近一包在文件的哪儿：一个 PES 里装着几帧的，只有头一帧写着
+    private var at: [Int: Int64] = [:]
+    private var last: Int64 = 0
 
     init(_ media: EngineMedia, video: Int, clock: EngineClock?, origin: Int64) {
         self.media = media
@@ -170,10 +172,10 @@ final class EngineReader {
             guard media.streams.indices.contains(i) else { continue }
             var p = Packet(raw: raw, stream: i)
             guard written != EngineMedia.none else { return p }
-            if raw.pos >= 0 { at = raw.pos }
+            if raw.pos >= 0 { (at[i], last) = (raw.pos, raw.pos) }
             let s = media.streams[i]
             if let clock {
-                guard let t = clock.time(written, at: at, near: pace, turning: i == video) else { continue }
+                guard let t = clock.time(written, at: at[i] ?? last, near: pace, turning: i == video) else { continue }
                 if i == video {
                     pace = t
                     if raw.pos >= 0 { clock.learn(EngineClock.Point(pos: raw.pos, t: t)) }
@@ -191,6 +193,7 @@ final class EngineReader {
 
     func rewind(to pos: Int64) throws {
         pace = nil
+        (at, last) = ([:], max(0, pos))
         atStart = pos <= 0
         try media.seek(byte: max(0, pos))
     }
@@ -212,8 +215,8 @@ final class EngineReader {
         for _ in 0..<16 {
             guard let hi = after else { break }
             let span = hi.pos - lo.pos, reach = Int64(Double(span) * Double(t - lo.t) / Double(max(1, hi.t - lo.t)))
-            // 多读两三 MB 比再问一趟快
-            if reach < 3 * mega || span < 4 * mega { break }
+            // 多读两三 MB 比再问一趟快。有现成索引的本来就隔几 MB 一处
+            if reach < 3 * mega || span < (clock.isMapped ? 16 : 4) * mega { break }
             // 宁可落在前面
             let aim = lo.pos + max(mega, min(span - mega, reach - mega))
             if let p = try look(aim, clock), p.pos < hi.pos {
@@ -228,8 +231,14 @@ final class EngineReader {
 
     /// 这个位置往后第一个写着时间的画面
     func look(_ pos: Int64, _ clock: EngineClock) throws -> EngineClock.Point? {
-        guard let p = try first(after: pos), let t = clock.time(p.raw, at: p.pos, near: nil, turning: false) else { return nil }
-        return EngineClock.Point(pos: p.pos, t: t)
+        var from = pos
+        for _ in 0..<8 {
+            guard let p = try first(after: from) else { return nil }
+            if let t = clock.time(p.raw, at: p.pos, near: nil, turning: false) { return EngineClock.Point(pos: p.pos, t: t) }
+            // 两段的接口上多出来的几帧：再往后看
+            from = p.pos + 1
+        }
+        return nil
     }
 
     func first(after pos: Int64) throws -> (pos: Int64, raw: Int64)? {
