@@ -1,25 +1,28 @@
 // watch.cuven.us —「与好友一起看」的房间服务（用户要求 2026-12-18：长按「播放」和好友在各自设备上看同一部片）。
 //
 // 片库里的影片只转发控制信号、心跳和聊天，不经手视频：每个人照旧从串流服务拉片。
-// 发起人自己的 Emby / Jellyfin 上的：没有那台服务器的人，影片由这里拿着发起人交来的令牌去取、转出去（见最后的「一起看借用服务器」）。
+// 用户自己的 Emby / Jellyfin 上的：没有那台服务器的人，影片由这里拿着分享的人交来的令牌去取、转出去（见最后的「分享」）。
 // 每个房间一个 Durable Object（WatchRoom），用 WebSocket 休眠：没人说话时不计时，几乎不花钱。
 // 登录：App 带 Cuven 的访问令牌（Authorization: Bearer …），经服务绑定 SECURITY 问账户服务 /v1/me 认人（不另存密钥）。
 //
 // 接口
-//   POST /v1/rooms                建房。{ media: { path, title, poster?, kind, seriesPath?, episode? } } → { code, url, room }（url 带着钥匙，见「谁进得来」）
-//   GET  /v1/rooms/:code          房间信息（加入前的确认页）。?key= 链接里的钥匙，?x=1 这个 App 会放借来的影片（下一条也收这两样）
+//   POST /v1/rooms                建房。{ media: { path, title, poster?, kind, seriesPath?, episode? }, key? } → { code, url, room }（url 带着钥匙，见「谁进得来」）
+//                                 key：放的是分享的影片，是哪一份（见「分享」）
+//   GET  /v1/rooms/:code          房间信息（加入前的确认页）。?key= 链接里的钥匙，?x=2 这个 App 会放分享的影片（下一条也收这两样）
 //   GET  /v1/rooms/:code/ws       WebSocket（同上要登录）。?d= 设备编号
 //   POST /v1/rooms/:code/invite   @ 邀请：{ to: 用户名或电子邮件 }。账户服务认人、发邀请邮件；记进房间的「已邀请」，推到对方的收件箱
 //   GET  /v1/inbox/ws             收件箱 WebSocket（App 在前台时连着）：别人发来的邀请马上弹出；没连着的下次连上时补发（2 小时内有效）
-//   /v1/servers…、/v1/rooms/:code/share、/v1/rooms/:code/film/…   Cuven 云端：外接服务器的保管、监控、一起看借用（见下面「Cuven 云端」）
-//   GET  /w/:code[?key=]          分享出去的链接：落地页，点一下用 cuven://watch/:code[?key=] 打开 App
+//   PUT  /v1/rooms/:code/share    换成另一份分享 { key }（只有发起人）
+//   /v1/servers…、/v1/shares…、/v1/share…   Cuven 云端：外接服务器的保管、监控、分享（见下面「Cuven 云端」）
+//   GET  /w/:code[?key=]          一起看的邀请链接：落地页，点一下用 cuven://watch/:code[?key=] 打开 App
+//   GET  /s?key=[&w=房间码]        分享的链接：正一起看着的（w）进那个房间，不然就是那部影片。用 cuven://share?key=[&w=] 打开 App
 //   /v1/admin/test…               后台发起的一起看测试（控制台用，带 X-Watch-Admin；见下面「后台测试」）
 //
 // 用户定的规则：所有人都能控制播放；有人缓冲时大家一起停，最多等 10 秒；带文字聊天。
 // 邀请 2 小时内有效（房间里还有人在看时一直能加入）；最多 8 人。
 //
-// 谁进得来：六位的房间码猜得到。放片库影片的房间照旧有码就能进；放过借来的影片的（room.guarded）只认发起人、被 @ 邀请的、
-// 带着完整链接（?key=，128 位）来过的账户，别人看不到是谁、在看什么，也进不来。
+// 谁进得来：六位的房间码猜得到。放片库影片的房间照旧有码就能进；放过分享的影片的（room.guarded）只认发起人、被 @ 邀请的、
+// 带着完整链接（?key=）来过的账户，别人看不到是谁、在看什么，也进不来。
 // 没见过的人来问（可能在猜码）：同一个网络、同一个账户一分钟最多 30 次，有没有这个房间都一样数（绑定 KNOCK，见 knock）。
 //
 // WebSocket 消息（JSON，字段 t 是类型）
@@ -42,7 +45,7 @@
 //     member  { ev: join | leave | away | back | buffer | ready, member }
 //     chat    { msg: { id, from: { id, name }, text, at } }
 //     pong    { c, s }
-//     share   { share: { ticket, items } | null }            借来的影片：这台设备的票和清单；null 是收回了
+//     share   { share: { id, key } | null }                  放的是哪一份分享（App 拿 key 去 GET /v1/share 要清单和票）；null 是对方停止分享了
 //     ended   { by }
 //     error   { code, message }                              update_required、link_required、full 说完就断开
 
@@ -57,7 +60,6 @@ const BEAT_KEEP = 15_000;             // 心跳隔 15 秒以上才记一次
 const BEAT_SLACK = 10_000;            // 所以「最后在的时候」照记着的那次再加 10 秒
 const SEEN_KEEP = 32;                 // 进来过的设备最多记 32 台
 const GUESTS_KEEP = 200;              // 知道这个房间的账户最多记几个（见 guest）
-const NOBODY_MAX = 2 * 60_000;        // 借着影片的房间，建好这么久一个人都没进来过：清掉（发起人的 App 半路断了）
 const WAIT_MAX = 10_000;              // 有人缓冲：大家最多等 10 秒
 const WAIT_ALL_MAX = 3 * 60_000;      // 连着的人一个都没好：没有「大家」可以先放，接着等，最多 3 分钟
 const WAIT_LATE = 3000;               // 这样等到第一个人好了：再给别人 3 秒
@@ -77,7 +79,8 @@ const AT_PAST = 5_000;                // 客户端说「我在服务器时间几
 const AT_FUTURE = 500;
 
 const CODE_RE = /^\d{6}$/;
-const LINK_RE = /^[A-Za-z0-9_-]{22}$/;                    // 邀请链接里的钥匙（?key=）
+const LINK_RE = /^[A-Za-z0-9_-]{22}$/;                    // 房间自己的钥匙（邀请链接的 ?key=）
+const SHARE_RE = /^[A-Za-z0-9_-]{50,260}$/;               // 分享的钥匙（见「分享」）
 /** 外面来的东西对不对得上：不是字的一律不算（数组、对象会被正则当成字，对上了却存进去一个数组） */
 const is = (re, v) => typeof v === 'string' && re.test(v);
 /** 等一件事，最多等 ms 毫秒；没等到回 undefined（那件事自己接着做） */
@@ -109,11 +112,12 @@ function inbox(env, uid) {
 }
 
 const inviteURL = (code, link) => `https://watch.cuven.us/w/${code}${link ? '?key=' + link : ''}`;
+const shareURL = (key, code) => `https://watch.cuven.us/s?key=${key}${code ? '&w=' + code : ''}`;
 
 /** 链接里的钥匙。写得不对的当没有 */
 function linkKey(url) {
   const k = url.searchParams.get('key');
-  return is(LINK_RE, k) ? k : undefined;
+  return is(LINK_RE, k) || is(SHARE_RE, k) ? k : undefined;
 }
 
 /** 同一个网络：IPv6 一户人家有一整段（/64），只看前一半 */
@@ -129,13 +133,14 @@ async function knock(env, request, uid, ask) {
   const r = await ask(false);
   if (r.status !== 425) return r;
   const ip = request.headers.get('CF-Connecting-IP') || '';
-  for (const key of [ip && 'ip:' + network(ip), uid && 'uid:' + uid]) {
-    if (!key || !env.KNOCK) continue;
-    let ok = true;
-    try { ok = (await env.KNOCK.limit({ key })).success; } catch {}
-    if (!ok) throw new HttpError(429, 'rate_limited', '操作太频繁，请稍后再试');
-  }
+  for (const key of [ip && 'ip:' + network(ip), uid && 'uid:' + uid]) if (key) await slowly(env, key);
   return await ask(true);
+}
+
+async function slowly(env, key) {
+  let ok = true;
+  try { if (env.KNOCK) ok = (await env.KNOCK.limit({ key })).success; } catch {}
+  if (!ok) throw new HttpError(429, 'rate_limited', '操作太频繁，请稍后再试');
 }
 
 /** 转给账户服务的请求头：令牌、这个人设备的 User-Agent 和 IP（账户服务认人时要过风控，见下） */
@@ -224,6 +229,12 @@ const LANDING_TEXT = {
     gone: '这个邀请已失效',
     goneHint: '一起看已经结束，或者邀请已超过 2 小时。请对方重新邀请你。',
     guarded: '有人邀请你一起看',
+    share: {
+      title: (host, film) => `${host} 分享给你《${film}》`,
+      heading: host => `${host} 分享给你`,
+      gone: '这个分享已失效',
+      goneHint: '对方停止了分享，或者已经过期。请对方重新发给你。',
+    },
     busy: '请稍后再试',
   },
   en: {
@@ -239,27 +250,45 @@ const LANDING_TEXT = {
     gone: 'This invite is no longer valid',
     goneHint: 'Watch Together has ended, or the invite is more than 2 hours old. Ask your friend to invite you again.',
     guarded: 'You’re invited to watch together',
+    share: {
+      title: (host, film) => `${host} shared “${film}” with you`,
+      heading: host => `${host} shared with you`,
+      gone: 'This link is no longer valid',
+      goneHint: 'Your friend stopped sharing, or the link has expired. Ask your friend to send it again.',
+    },
     busy: 'Please try again later',
   },
 };
 
+/** 一起看的邀请（/w/:code） */
 async function landing(env, code, request, key) {
   let info = null, busy = false;
   try {
     const r = await knock(env, request, null, knocked => askRoom(env, code, 'public', { key, knocked }));
     if (r.ok) info = await r.json();
   } catch (e) { busy = e instanceof HttpError && e.status === 429; }
-  const open = `cuven://watch/${code}${key ? '?key=' + key : ''}`;
-  const alive = info && !info.ended;
-  const t = LANDING_TEXT[pageLang(request)];
-  // 放着借来的影片、手里的链接又不完整：不说是谁、看什么（被 @ 邀请的人点邮件里的链接也是这样，进了 App 认得出 TA）
-  const quiet = alive && info.guarded;
-  const host = alive && !quiet ? t.host(info.host) : '';
+  return landingPage(request, { info: info && !info.ended ? info : null, busy, open: `cuven://watch/${code}${key ? '?key=' + key : ''}` });
+}
+
+/** 分享的链接（/s）：带着房间码、那个房间还开着的，是一起看的邀请；不然就是那部影片 */
+async function shareLanding(env, request, url) {
+  const key = linkKey(url), at = await readKey(env, key), code = is(CODE_RE, url.searchParams.get('w')) ? url.searchParams.get('w') : null;
+  const ask = async r => { try { const v = await (await r).json(); return v && !v.ended && !v.error && !v.guarded ? v : null; } catch { return null; } };
+  const party = at && code ? await ask(askRoom(env, code, 'public', { key })) : null;
+  const info = party || (at ? await ask(toVault(env, at.owner, 'share-public', { sid: at.sid })) : null);
+  return landingPage(request, { info, shared: !party, open: `cuven://share?key=${key}${code ? '&w=' + code : ''}` });
+}
+
+function landingPage(request, { info, busy = false, shared = false, open }) {
+  const all = LANDING_TEXT[pageLang(request)], t = shared ? { ...all, ...all.share } : all;
+  // 放着分享的影片、手里的链接又不完整：不说是谁、看什么（被 @ 邀请的人点邮件里的链接也是这样，进了 App 认得出 TA）
+  const quiet = !!info && !!info.guarded;
+  const host = info && !quiet ? t.host(info.host) : '';
   // 微信、QQ、微博这些 App 里的浏览器打不开别的 App：不自动跳（跳了也没反应），告诉人怎么办（以前只说「先安装 Cuven」，装了的人也卡住）
   const inApp = /MicroMessenger|QQ\/|Weibo|DingTalk|AlipayClient/i.test(request.headers.get('User-Agent') || '');
-  const title = busy ? t.busy : !alive ? t.gone : quiet ? t.guarded : t.title(host, info.title);
-  const poster = alive && info.poster ? `<img class="poster" src="${esc(info.poster)}" alt="">` : '';
-  const body = busy ? `<h1>${esc(t.busy)}</h1>` : alive
+  const title = busy ? t.busy : !info ? t.gone : quiet ? t.guarded : t.title(host, info.title);
+  const poster = info && info.poster ? `<img class="poster" src="${esc(info.poster)}" alt="">` : '';
+  const body = busy ? `<h1>${esc(t.busy)}</h1>` : info
     ? `${quiet ? `<h1 class="only">${esc(t.guarded)}</h1>` : `${poster}<h1>${esc(t.heading(host))}</h1><p class="film">${esc(t.film(info.title))}</p>`}
        ${inApp ? `<p class="tip">${esc(t.tip)}</p>` : ''}
        <a class="open" href="${esc(open)}">${esc(t.open)}</a>
@@ -268,7 +297,7 @@ async function landing(env, code, request, key) {
   const html = `<!doctype html><html lang="${t.html}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${esc(title)}</title><meta property="og:title" content="${esc(title)}">
-${alive && info.poster ? `<meta property="og:image" content="${esc(info.poster)}">` : ''}
+${info && info.poster ? `<meta property="og:image" content="${esc(info.poster)}">` : ''}
 <style>
 :root{color-scheme:dark}
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0b0c;color:#f5f5f7;
@@ -282,7 +311,7 @@ h1{font-size:22px;margin:0 0 6px;font-weight:700}
 .hint{color:#8e8e93;font-size:14px;margin-top:22px}.hint a{color:#64a8ff}
 .tip{background:#1c1c1e;border-radius:14px;padding:12px 16px;margin:0 0 22px;font-size:15px;color:#f5f5f7}
 </style></head><body><main>${body}</main>
-${alive && !inApp ? `<script>setTimeout(function(){location.href=${JSON.stringify(open)}},300)</script>` : ''}
+${info && !inApp ? `<script>setTimeout(function(){location.href=${JSON.stringify(open)}},300)</script>` : ''}
 </body></html>`;
   // 同一个地址按浏览器语言出两种字：别让中间的缓存把一种语言的页面给了另一种语言的人（本来就是 no-store，这里写明）
   // no-referrer：链接里的钥匙不带给别的网站
@@ -297,7 +326,7 @@ async function invite(env, request, code) {
   if (!to.replace(/^@+/, '')) throw new HttpError(400, 'bad_to', '输入对方的用户名或电子邮件');
   const check = await knock(env, request, user.id, knocked => askRoom(env, code, 'invite-check', { uid: user.id, knocked }));
   if (!check.ok) return check;
-  const { media, avatar } = await check.json();
+  const { media, avatar, share } = await check.json();
   let res;
   try {
     res = await env.SECURITY.fetch('https://security.cuven.us/v1/watch/invite', {
@@ -316,7 +345,13 @@ async function invite(env, request, code) {
   const who = body && body.user;
   if (!who || !who.id) throw new HttpError(502, 'account_unavailable', '账户服务暂时不可用，请稍后再试');
   const invitee = { id: String(who.id), name: String(who.name || '').slice(0, 40) || '朋友', username: who.username || null };
-  const online = await deliverInvite(env, code, { id: user.id, name: user.name, ...(avatar ? { avatar } : {}) }, media, invitee);
+  // 放的是分享的影片：邀请跟着那一份的期限，散场以后点开还能看
+  let gift = {};
+  if (share) {
+    const r = await toVault(env, share.owner, 'share-public', { sid: share.sid }).catch(() => null), v = r && r.ok ? await r.json() : null;
+    if (v && !v.ended) gift = { key: await shareKey(env, share), expires: Math.min(v.until || Infinity, Date.now() + GIFT_CARD) };
+  }
+  const online = await deliverInvite(env, code, { id: user.id, name: user.name, ...(avatar ? { avatar } : {}) }, media, invitee, gift);
   return json({ ok: true, user: invitee, mailed: !!body.mailed, online: online > 0 });
 }
 
@@ -338,19 +373,34 @@ async function deliverInvite(env, code, from, media, invitee, extra = {}) {
   return push.ok ? (await push.json()).online : 0;
 }
 
-/** 建房：随机一个没在用的六位码（撞上正在用的就换一个，最多试 8 次），和链接里的钥匙。
- *  不让借影片的（就在这当中关掉了 Cuven 云端）回 { res } */
+/** 建房：随机一个没在用的六位码（撞上正在用的就换一个，最多试 8 次），和链接里的钥匙 */
 async function createRoom(env, host, media, extra = {}) {
   const link = b64url(crypto.getRandomValues(new Uint8Array(16)));
   for (let i = 0; i < 8; i++) {
     const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
     const res = await askRoom(env, code, 'create', { code, link, host, media, ...extra });
     if (res.status === 409) continue;
-    if (res.status === 403) return { res };
     if (!res.ok) throw new HttpError(502, 'create_failed', '一起看服务忙，请稍后再试');
     return { code, link, room: await res.json() };
   }
   throw new HttpError(503, 'busy', '一起看服务忙，请稍后再试');
+}
+
+/** 一起看放的是哪一份分享：钥匙对不对、这个人打不打得开、这一部在不在里面。打不开的回 { res } */
+async function shareFor(env, user, key, path) {
+  needCloud(env);
+  const share = await readKey(env, key);
+  if (!share) throw invalid();
+  const r = await toVault(env, share.owner, 'share-open', { sid: share.sid, who: user, path });
+  return r.ok ? { share } : { res: r };
+}
+
+/** 在保管那边写上这一份正在哪个房间里放（停止分享时告诉他们）。就在这当中停了的：这就告诉 */
+async function placed(env, share, code) {
+  try {
+    const r = await toVault(env, share.owner, 'share-room', { sid: share.sid, code });
+    if (r.status === 410) await askRoom(env, code, 'share-end', { sid: share.sid });
+  } catch {}
 }
 
 // MARK: 后台测试（用户要求 2026-12-20「允许后台发起一起看测试」）
@@ -428,27 +478,33 @@ export default {
       if (url.pathname === '/v1/health') return json({ ok: true, service: 'cuven-watch', time: Date.now() });
       let m = /^\/w\/(\d{6})\/?$/.exec(url.pathname);
       if (m && method === 'GET') return await landing(env, m[1], request, linkKey(url));
+      if (url.pathname === '/s' && method === 'GET') return await shareLanding(env, request, url);
 
       if (url.pathname === '/v1/rooms' && method === 'POST') {
         const user = await whoami(env, request);
         const b = await readJSON(request);
         const media = cleanMedia(b.media);
-        const open = async extra => {
-          const { res, code, link, room } = await createRoom(env, user, media, extra);
-          return res ? { res } : { body: { code, url: inviteURL(code, link), room } };
-        };
-        if (b.share != null) return await stay(ctx, openShare(env, user, b.share, media, null, share => open({ share })));
-        return json((await open()).body);
+        // 老版本的 App（令牌直接交给房间）
+        if (b.share != null) throw new HttpError(426, UPDATE_FIRST.code, UPDATE_FIRST.message);
+        const { share, res } = b.key != null ? await shareFor(env, user, b.key, media.path) : {};
+        if (res) return res;
+        const { code, link, room } = await createRoom(env, user, media, { share });
+        if (share) await placed(env, share, code);
+        return json({ code, url: share ? shareURL(b.key, code) : inviteURL(code, link), room });
       }
 
       m = /^\/v1\/servers(?:\/([a-z0-9]{1,16}))?$/.exec(url.pathname);
       if (m) return await servers(env, request, url, m[1]);
       m = /^\/v1\/admin\/servers(?:\/([A-Za-z0-9_-]{1,64}))?$/.exec(url.pathname);
       if (m) return await adminServers(env, request, m[1]);
+      m = /^\/v1\/shares(?:\/([A-Za-z0-9_-]{1,40}))?$/.exec(url.pathname);
+      if (m) return await shares(env, ctx, request, m[1]);
+      m = /^\/v1\/share(?:\/([A-Za-z0-9_-]{16}))?$/.exec(url.pathname);
+      if (m) return await gifts(env, request, url, m[1]);
+      m = /^\/v1\/share\/film\/(\d{1,6})(?:\/subs\/(\d{1,3}))?$/.exec(url.pathname);
+      if (m && method === 'GET') return await stay(ctx, film(env, ctx, request, Number(m[1]), m[2] == null ? null : Number(m[2])));
       m = /^\/v1\/rooms\/(\d{6})\/share$/.exec(url.pathname);
-      if (m) return await roomShare(env, ctx, request, m[1]);
-      m = /^\/v1\/rooms\/(\d{6})\/film\/(\d{1,3})(?:\/subs\/(\d{1,3}))?$/.exec(url.pathname);
-      if (m && method === 'GET') return await stay(ctx, film(env, ctx, request, m[1], Number(m[2]), m[3] == null ? null : Number(m[3])));
+      if (m && method === 'PUT') return await roomShare(env, request, m[1]);
 
       m = /^\/v1\/admin\/test(?:\/(\d{6})(?:\/([a-z]+))?)?\/?$/.exec(url.pathname);
       if (m) return await adminTest(env, request, m[1], m[2]);
@@ -456,7 +512,7 @@ export default {
       m = /^\/v1\/rooms\/(\d{6})$/.exec(url.pathname);
       if (m && method === 'GET') {
         const { id: uid } = await whoami(env, request);
-        const me = { uid, key: linkKey(url), lends: url.searchParams.get('x') === '1' };
+        const me = { uid, key: linkKey(url), lends: url.searchParams.get('x') === '2' };
         return await knock(env, request, uid, knocked => askRoom(env, m[1], 'info', { ...me, knocked }));
       }
 
@@ -467,8 +523,8 @@ export default {
         // 同一个账户的几台设备（自己的 iPhone、iPad）各算一个人：设备编号在 ?d= 里
         const d = url.searchParams.get('d') || '';
         if (/^[A-Za-z0-9-]{8,64}$/.test(d)) user.device = d;
-        // x=1：这个 App 会放借来的影片
-        user.lends = url.searchParams.get('x') === '1';
+        // x=2：这个 App 会放分享的影片（1 是令牌跟着房间走的那一版，不认了）
+        user.lends = url.searchParams.get('x') === '2';
         const h = new Headers(request.headers), key = linkKey(url);
         h.set('X-Watch-User', encodeURIComponent(JSON.stringify(user)));
         h.delete('X-Watch-Key');
@@ -485,7 +541,7 @@ export default {
       if (url.pathname === '/v1/inbox/ws') {
         if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required', '需要 WebSocket');
         const user = await whoami(env, request);
-        return await inbox(env, user.id).fetch(new Request('https://inbox/ws', { headers: request.headers }));
+        return await inbox(env, user.id).fetch(new Request('https://inbox/ws' + (url.searchParams.get('x') === '2' ? '?x=2' : ''), { headers: request.headers }));
       }
       return json({ error: 'not_found', message: '没有这个接口' }, 404);
     } catch (e) {
@@ -497,7 +553,7 @@ export default {
   },
 };
 
-/** 做到一半对方断开了也接着做完（运行时再留 30 秒）：借出去的名额、转发的那一条不会挂在那里没人收 */
+/** 做到一半对方断开了也接着做完（运行时再留 30 秒）：新换来的令牌、转发的那一条不会挂在那里没人收 */
 function stay(ctx, job) {
   ctx.waitUntil(job.catch(() => {}));
   return job;
@@ -517,13 +573,11 @@ export class WatchRoom {
     this.chatTimes = {};  // id → [发言时刻…]（CHAT_RATE）
     this.invited = {};    // 账户 → { uid, name, username, at, by }：邀请了、还没进来的人
     this.guests = [];     // 知道这个房间的账户（被 @ 邀请的、带着完整链接来过的），见「谁进得来」
-    this.share = undefined; // 借来的服务器（解开以后只放内存；undefined：还没从存储里读）。见「借来的影片」
-    this.lent = null;     // 借的是哪一笔：{ lid, uid }（不加密：share 解不开了也收得回）
-    this.recalled = [];   // 保管那边说收回的（lid）：正在交上来、还没算数的，到时候不认
-    this.busy = false;    // 正在建（借影片的要先去保管那边记一笔）
+    this.share = null;    // 放的是哪一份分享：{ owner, sid }。影片不经过这里，见「分享」
+    this.lent = [];       // 这次一起看放过的那几份：带着哪一份的链接来的都认
     this.seen = {};       // 设备那一条的 id → 最后一次打招呼的时刻：进来过的（重连、服务重启后都能回来，回来算「回来」不算新加入）
     ctx.blockConcurrencyWhile(async () => {
-      const v = await ctx.storage.get(['room', 'state', 'wait', 'away', 'invited', 'seen', 'guests', 'lent']);
+      const v = await ctx.storage.get(['room', 'state', 'wait', 'away', 'invited', 'seen', 'guests', 'share']);
       this.room = v.get('room') || null;
       this.state = v.get('state') || null;
       this.wait = v.get('wait') || null;
@@ -531,7 +585,7 @@ export class WatchRoom {
       this.invited = v.get('invited') || {};
       this.seen = v.get('seen') || {};
       this.guests = v.get('guests') || [];
-      this.lent = v.get('lent') || null;
+      ({ now: this.share, all: this.lent } = v.get('share') || { now: null, all: [] });
     });
   }
 
@@ -541,40 +595,30 @@ export class WatchRoom {
     const path = new URL(request.url).pathname;
     if (path === '/create') {
       const b = await request.json();
-      if (this.busy || (this.room && !this.room.ended && Date.now() < this.room.created + MAX_AGE)) return json({ error: 'in_use' }, 409);
-      this.busy = true;
-      try {
-        // 借影片的：先在保管那边写上是哪个房间，才算数
-        const no = b.share ? await this.bind(b.share, b.code) : null;
-        if (no) return no;
-        await this.dropShare();       // 到期了、还没来得及清的
-        await this.ctx.storage.deleteAll();
-        const now = Date.now();
-        this.room = { code: b.code, link: b.link, host: b.host, media: b.media, created: now, ended: false };
-        this.state = { playing: false, pos: 0, at: now, by: null, cause: 'created', seq: 1 };
-        if (b.test === true) {
-          // 后台测试的房间：只有后台那组接口认得它。可以建成「已经在放」（从 pos 秒开始）：试中途加入，进来就跟上正在放的地方
-          this.room.test = true;
-          if (b.playing === true) {
-            this.room.started = true;
-            this.state = { playing: true, pos: clampPos(b.pos), at: now, by: { id: String(b.host.id), name: b.host.name }, cause: 'play', seq: 1 };
-          }
+      if (this.room && !this.room.ended && Date.now() < this.room.created + MAX_AGE) return json({ error: 'in_use' }, 409);
+      const now = Date.now();
+      this.room = { code: b.code, link: b.link, host: b.host, media: b.media, created: now, ended: false };
+      this.state = { playing: false, pos: 0, at: now, by: null, cause: 'created', seq: 1 };
+      if (b.test === true) {
+        // 后台测试的房间：只有后台那组接口认得它。可以建成「已经在放」（从 pos 秒开始）：试中途加入，进来就跟上正在放的地方
+        this.room.test = true;
+        if (b.playing === true) {
+          this.room.started = true;
+          this.state = { playing: true, pos: clampPos(b.pos), at: now, by: { id: String(b.host.id), name: b.host.name }, cause: 'play', seq: 1 };
         }
-        this.wait = null;
-        this.away = {};
-        this.invited = {};
-        this.seen = {};
-        this.guests = [];
-        this.usage = null;
-        if (b.share && !(await this.setShare(b.share))) {
-          this.room = null;
-          await this.ctx.storage.deleteAll();
-          return json(NOT_AGREED, 403);
-        }
-        await this.persist();
-        await this.schedule();
-        return json(this.publicRoom());
-      } finally { this.busy = false; }
+      }
+      this.wait = null;
+      this.away = {};
+      this.invited = {};
+      this.seen = {};
+      this.guests = [];
+      this.share = null;
+      this.lent = [];
+      await this.ctx.storage.deleteAll();
+      if (b.share) await this.setShare(b.share);
+      await this.persist();
+      await this.schedule();
+      return json(this.publicRoom());
     }
     if (path === '/invite-check') {
       // 能不能从这个房间邀请别人：房间还在、邀请人在房间里（发起人、在线的、掉线还没过 60 秒的）
@@ -588,7 +632,7 @@ export class WatchRoom {
       if (!inRoom) return json({ error: 'not_member', message: '先加入这次一起看，才能邀请别人' }, 403);
       if (this.seats().length >= MAX_MEMBERS) return json(FULL, 409);
       const avatar = await this.ctx.storage.get('avatar:' + uid);
-      return json({ media: this.room.media, avatar: avatar || null });
+      return json({ media: this.room.media, avatar: avatar || null, share: this.share });
     }
     if (path === '/invited') {
       const b = await request.json();
@@ -654,7 +698,19 @@ export class WatchRoom {
       return json(await this.adminView());
     }
     if (path === '/ws') return this.accept(request);
-    if (path.startsWith('/share-') || path.startsWith('/film')) return this.lend(path.slice(1), await request.json());
+    if (path === '/share-put') return this.switchShare(await request.json());
+    if (path === '/share-end') {
+      // 保管那边说的：对方停止分享了
+      const { sid } = await request.json();
+      if (this.room && this.lent.some(x => x.sid === sid)) {
+        this.lent = this.lent.filter(x => x.sid !== sid);
+        const now = this.share && this.share.sid === sid;
+        if (now) this.share = null;
+        await this.saveShare();
+        if (now) this.broadcast({ t: 'share', share: null });
+      }
+      return json({ ok: true });
+    }
     return json({ error: 'not_found' }, 404);
   }
 
@@ -757,7 +813,6 @@ export class WatchRoom {
         this.broadcast({ t: 'ended', by: me });
         for (const s of this.ctx.getWebSockets()) { try { s.close(1000, 'ended'); } catch {} }
         await this.ctx.storage.setAlarm(Date.now() + 60_000);
-        await this.dropShare();
         await this.clearInvites();
         return;
       }
@@ -790,10 +845,13 @@ export class WatchRoom {
     return !!this.room && uid != null && (String(this.room.host.id) === String(uid) || this.guests.includes(String(uid)));
   }
 
-  /** 同上，或者这一次带着对的钥匙 */
+  /** 同上，或者这一次带着对的钥匙（房间自己的，或者放过的那几份分享的） */
   async known(uid, key) {
-    const room = this.room, link = room && room.link;
-    return this.guest(uid) || (!!link && is(LINK_RE, key) && (await same(link, key)) && this.room === room);
+    const room = this.room;
+    if (!room || this.guest(uid)) return !!room;
+    if (is(LINK_RE, key)) return !!room.link && (await same(room.link, key)) && this.room === room;
+    const at = this.lent.length ? await readKey(this.env, key) : null;
+    return !!at && this.room === room && this.lent.some(x => x.sid === at.sid);
   }
 
   /** 记下这个账户：以后光凭房间码就能回来（重开 App、换一台设备） */
@@ -820,8 +878,8 @@ export class WatchRoom {
     // 房间里的「一个人」是一台设备：账户 + 设备编号（同一个账户的几台设备可以一起进来）
     const key = user.device ? `${user.id}:${user.device}` : String(user.id);
     if (!this.joinable(key)) return json({ error: 'expired', message: '邀请已过期' }, 410);
-    // 老版本的 App 放不了借来的影片；只知道房间码的不让进（见「谁进得来」）
-    const no = this.lent && !user.lends ? UPDATE_FIRST : !this.room.guarded || known ? null : user.lends ? LINK_FIRST : UPDATE_FIRST;
+    // 老版本的 App 放不了分享的影片；只知道房间码的不让进（见「谁进得来」）
+    const no = this.share && !user.lends ? UPDATE_FIRST : !this.room.guarded || known ? null : user.lends ? LINK_FIRST : UPDATE_FIRST;
     const [client, server] = Object.values(new WebSocketPair());
     if (no) {
       server.accept();
@@ -833,11 +891,11 @@ export class WatchRoom {
     const taken = this.seats(), back = taken.includes(key), mine = this.seats(user.id);
     if ((!back && taken.length >= MAX_MEMBERS) || (!mine.includes(key) && mine.length >= MAX_DEVICES)) return json(FULL, 409);
     // 同一台设备重连：旧的那条关掉（不算离开）
-    let before = 0, swapped = false;
+    let before = 0;
     for (const old of this.ctx.getWebSockets(key)) {
       try {
         const a = old.deserializeAttachment() || {};
-        if (!a.left && !a.replaced) { before = Math.max(before, a.seenAt || a.joined || 0); swapped = true; }
+        if (!a.left && !a.replaced) before = Math.max(before, a.seenAt || a.joined || 0);
         old.serializeAttachment({ ...a, replaced: true });
         old.close(4001, 'replaced');
       } catch {}
@@ -846,8 +904,6 @@ export class WatchRoom {
     // back：回来的，还没打招呼也占着原来的位置；before：顶掉的那条最后一次心跳（见 freezeIfUnwatched）
     server.serializeAttachment({ id: key, uid: String(user.id), name: user.name, buffering: false, hello: false, joined: Date.now(), ...(user.lends ? { lends: true } : {}), ...(back ? { back: true } : {}), ...(before ? { before } : {}) });
     if (known) await this.allow(user.id);
-    // 顶掉的那条手里的票作废，新的连接拿新的
-    if (swapped) await this.dropTicket(key);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -913,7 +969,8 @@ export class WatchRoom {
         me.hello = true;
         await this.persist();
         const chat = (await this.ctx.storage.get('chat')) || [];
-        this.send(ws, { t: 'welcome', you: { id: me.id, uid: me.uid || me.id, name: me.name }, room: this.publicRoom(), members: await this.memberList(true), invited: Object.values(this.invited), state: this.state, chat, ...(this.guest(uid) && this.room.link ? { link: inviteURL(this.room.code, this.room.link) } : {}), ...(await this.shareFor(me.id, uid)), s: now });
+        const known = this.guest(uid), given = known ? await this.given() : {}, link = known && this.room.link ? { link: await this.link() } : {};
+        this.send(ws, { t: 'welcome', you: { id: me.id, uid: me.uid || me.id, name: me.name }, room: this.publicRoom(), members: await this.memberList(true), invited: Object.values(this.invited), state: this.state, chat, ...link, ...given, s: now });
         this.broadcast({ t: 'member', ev: back ? 'back' : 'join', member: await this.memberCard(me, true) }, ws);
         if (idle) this.broadcast({ t: 'state', state: this.state }, ws);
         await this.schedule();
@@ -996,17 +1053,16 @@ export class WatchRoom {
         try { media = cleanMedia(msg.media); } catch { return; }
         // 播完时每个人的播放器都会自己接下一集：第一个说的算，后面同一集的不再重来
         if (this.room.media && media.path === this.room.media.path) return;
-        const share = await this.loadShare();
-        if (media.path.startsWith('ext:') && !(share && share.items.some(i => i.path === media.path))) {
+        if (media.path.startsWith('ext:') && !(await this.holds(media.path))) {
           this.send(ws, { t: 'error', code: 'not_shared', message: '无法一起看这部影片。' });
           return;
         }
+        // 问的这一会儿里，结束了、别人先换过去了
+        if (!this.room || this.room.ended || this.room.media.path === media.path) return;
         this.room.media = media;
         this.room.started = true;
         this.loadWait(0, me, 'media', now);
         this.broadcast({ t: 'media', media, state: this.state, by: { id: me.id, name: me.name } });
-        // 清单太长、只发了一截的：换到哪儿，把那前后的补上
-        if (share && share.windowed) await this.sendShare();
         await this.persist();
         await this.schedule();
         return;
@@ -1031,10 +1087,7 @@ export class WatchRoom {
         delete this.seen[me.id];
         ws.serializeAttachment({ ...me, left: true });
         try { ws.close(1000, 'bye'); } catch {}
-        await this.dropTicket(me.id);
         await this.left(me, ws);
-        // 发起人走了（没有别的设备还在）：借出来的收回。只是掉线、锁屏的不收
-        if (this.isHost(me) && ![...this.members(), ...Object.values(this.away)].some(a => this.isHost(a))) await this.dropShare(true);
         return;
       case 'end': {
         if ((me.uid || me.id) !== String(this.room.host.id)) {
@@ -1046,7 +1099,6 @@ export class WatchRoom {
         this.broadcast({ t: 'ended', by: { id: me.id, name: me.name } });
         for (const s of this.ctx.getWebSockets()) { try { s.close(1000, 'ended'); } catch {} }
         await this.ctx.storage.setAlarm(Date.now() + 60_000);
-        await this.dropShare();
         await this.clearInvites();
         return;
       }
@@ -1192,9 +1244,7 @@ export class WatchRoom {
   async alarm() {
     if (!this.room) return;
     const now = Date.now();
-    // 借着影片却一直没人进来过（建好那一刻发起人的 App 就断了）：别占着名额、别留着令牌
-    const nobody = this.lent && !Object.keys(this.seen).length && now >= this.room.created + NOBODY_MAX;
-    if (this.room.ended || nobody || now > this.room.created + MAX_AGE) {
+    if (this.room.ended || now > this.room.created + MAX_AGE) {
       if (!this.room.ended) {
         this.room.ended = true;
         this.broadcast({ t: 'ended', by: null });
@@ -1220,7 +1270,6 @@ export class WatchRoom {
       if (now >= a.until) {
         delete this.away[id];
         changed = true;
-        await this.dropTicket(id);
         this.broadcast({ t: 'member', ev: 'leave', member: { id, name: a.name } });
       }
     }
@@ -1238,13 +1287,12 @@ export class WatchRoom {
     await this.schedule();
   }
 
-  /** 清掉：存的、内存里的都不留。先当没有这个房间再删：还没断干净的（转发着的报用量）不会又写进来 */
+  /** 清掉：存的、内存里的都不留 */
   async forget() {
-    await this.dropShare();
     await this.clearInvites();
-    this.room = null;
-    this.usage = null;
+    this.room = this.share = null;
     this.guests = [];
+    this.lent = [];
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
   }
@@ -1253,7 +1301,6 @@ export class WatchRoom {
     if (!this.room) return;
     const now = Date.now();
     const times = [this.room.created + MAX_AGE];
-    if (this.lent && !Object.keys(this.seen).length) times.push(this.room.created + NOBODY_MAX);
     if (this.wait) times.push(this.wait.until);
     for (const a of Object.values(this.away)) times.push(a.until);
     if (!this.members().length) times.push(Math.max(now + EMPTY_GRACE, this.room.created + JOIN_WINDOW));
@@ -1266,10 +1313,10 @@ export class WatchRoom {
     await this.ctx.storage.put({ room: this.room, state: this.state, wait: this.wait, away: this.away, invited: this.invited, seen: this.seen });
   }
 
-  /** 这个账户所有设备上、这个房间的那条邀请收起来 */
-  async clearInbox(uid) {
+  /** 这个账户所有设备上、这个房间的那条邀请收起来。over：一起看结束了（放的是分享的影片，那一份还看得了的，邀请留着） */
+  async clearInbox(uid, over = false) {
     if (!this.room) return;
-    try { await inbox(this.env, uid).fetch('https://inbox/remove', { method: 'POST', body: JSON.stringify({ code: this.room.code }) }); } catch {}
+    try { await inbox(this.env, uid).fetch('https://inbox/remove', { method: 'POST', body: JSON.stringify({ code: this.room.code, over }) }); } catch {}
   }
 
   /** 一起看结束了（或到期、清掉了）：还没进来的人收件箱里的邀请都收起来（以前留着，点了才说已结束） */
@@ -1278,200 +1325,62 @@ export class WatchRoom {
     if (!uids.length) return;
     this.invited = {};
     if (this.room) await this.ctx.storage.put('invited', {});
-    await Promise.allSettled(uids.map(uid => this.clearInbox(uid)));
+    await Promise.allSettled(uids.map(uid => this.clearInbox(uid, true)));
   }
 
-  // MARK: 借来的影片
+  // MARK: 放的是分享的影片
   //
-  // share（加密存）：{ server: { kind, base, serverId, userId, token }, items, lid, uid, tickets: { 设备那一条的 id: 票 }, dead? }。
-  // 服务器那几样只在这里和取片的那个 Worker 之间走，不进 publicRoom()、广播、后台测试的视图。
-  // 算数以前先去保管那边写上是哪个房间（bind）：关掉 Cuven 云端时照着它来收（share-end）。写的时候、写完以后关掉的都收得到。
+  // 房间只记着是哪一份（谁的、编号），影片、票都不经过这里：进来的人各自拿着钥匙去要（见最后的「分享」）。
+  // 房间结束、发起人走了，分享照旧；停不停由分享的人决定。
 
-  owner() { return `room:${this.room.code}:${this.room.created}`; }
-
-  isHost(a) { return String(a.uid || a.id) === String(this.room.host.id); }
-
-  async loadShare() {
-    if (this.share === undefined) {
-      const blob = this.room ? await this.ctx.storage.get('share') : null;
-      const v = blob ? await unseal(this.env, this.owner(), 'share|' + this.owner(), blob) : null;
-      if (this.share === undefined) this.share = v;
-    }
-    return this.share;
-  }
-
-  /** 一次一次地存：两次叠在一起时，后写进去的不会是先前那一份 */
-  saveShare() {
-    const save = async () => {
-      const v = this.share;
-      if (!v) return;
-      const blob = await seal(this.env, this.owner(), 'share|' + this.owner(), v);
-      if (this.share === v) await this.ctx.storage.put({ share: blob, lent: this.lent });       // 加密的这一会儿里收回了：别写回去
-    };
-    const p = (this.saving || Promise.resolve()).then(save);
-    this.saving = p.catch(() => {});
-    return p;
-  }
-
-  /** 去保管那边写上借给了哪个房间。回 null 是写上了；不让借的，回那边的话 */
-  async bind(v, code) {
-    try {
-      const r = await toVault(this.env, v.uid, 'loan-bind', { lid: v.lid, code });
-      return r.ok ? null : r;
-    } catch { return json({ error: 'cloud_unavailable', message: 'Cuven 云端暂时不可用' }, 503); }
-  }
-
-  /** 换上这一份。就在这当中被收回的：回 false */
-  async setShare(v) {
-    if (this.recalled.includes(v.lid)) return false;
-    const share = { ...v, tickets: {}, windowed: JSON.stringify(v.items.map(listed)).length > SHARE_TEXT };
+  async setShare(share) {
     this.share = share;
-    this.lent = { lid: v.lid, uid: v.uid };
+    this.lent = [...this.lent.filter(x => x.sid !== share.sid), share].slice(-LENT_KEEP);
     this.room.guarded = true;
     await this.saveShare();
-    return this.share === share;
   }
 
-  /** 收回：先把存的、内存里的、票都清掉，再去把令牌登出。tell：告诉房间里的人（结束时不用） */
-  async dropShare(tell = false) {
-    const v = await this.loadShare(), lent = this.lent;
-    this.share = this.lent = null;
-    if (!lent) return;
-    await this.ctx.storage.delete(['share', 'lent']);
-    if (tell) this.broadcast({ t: 'share', share: null });
-    this.ctx.waitUntil(Promise.allSettled([v && signOut(this.env, v.server), toVault(this.env, lent.uid, 'loan-end', { lid: lent.lid })]));
+  saveShare() { return this.ctx.storage.put('share', { now: this.share, all: this.lent }); }
+
+  /** 给房间里的人的那把钥匙 */
+  async given() {
+    const v = this.share;
+    return v ? { share: { id: v.sid, key: await shareKey(this.env, v) } } : {};
   }
 
-  async dropTicket(id) {
-    const v = await this.loadShare();
-    if (!v || !v.tickets[id]) return;
-    delete v.tickets[id];
-    await this.saveShare();
+  /** 完整的邀请链接。放的是分享的影片：带着那一份的钥匙，散场以后点开就是那部影片 */
+  async link() {
+    const { code, link } = this.room, v = this.share;
+    return v ? shareURL(await shareKey(this.env, v), code) : inviteURL(code, link);
   }
 
-  /** 给这台设备的那一份：它的票和清单（没有借来的、只知道房间码的是空的） */
-  async shareFor(id, uid) {
-    const v = this.guest(uid) ? await this.loadShare() : null;
-    if (!v) return {};
-    if (!v.tickets[id]) {
-      v.tickets[id] = b64url(crypto.getRandomValues(new Uint8Array(32)));
-      await this.saveShare();
-      if (this.share !== v) return {};
-    }
-    let items = v.items.map(listed);
-    if (v.windowed) {
-      const at = Math.max(0, v.items.findIndex(i => i.path === this.room.media.path));
-      items = items.slice(Math.max(0, at - SHARE_NEAR), at + SHARE_NEAR + 1);
-    }
-    return { share: { ticket: v.tickets[id], items } };
+  /** 放着的那一份里有没有这一部 */
+  async holds(path) {
+    const v = this.share;
+    try { return !!v && (await toVault(this.env, v.owner, 'share-has', { sid: v.sid, path })).ok; } catch { return false; }
   }
 
-  async sendShare() {
+  /** 换成另一份（只有发起人） */
+  async switchShare({ uid, share, knocked }) {
+    if (this.stranger(uid, this.guest(uid), knocked)) return knockFirst();
+    if (!this.room) return json({ error: 'not_found', message: '没有这个房间' }, 404);
+    if (this.room.ended || Date.now() > this.room.created + MAX_AGE) return json({ error: 'ended', message: '这次一起看已经结束了' }, 410);
+    if (String(this.room.host.id) !== String(uid)) return json({ error: 'not_host', message: '只有发起人能这样做' }, 403);
+    await this.setShare(share);
+    await this.persist();
+    // 放不了的、只知道房间码的，请出去
     for (const ws of this.ctx.getWebSockets()) {
       const a = ws.deserializeAttachment();
-      if (!a || !a.hello || a.left || a.replaced) continue;
-      const s = await this.shareFor(a.id, a.uid || a.id);
-      if (s.share) this.send(ws, { t: 'share', ...s });
+      if (!a || a.left || a.replaced) continue;
+      const why = !a.lends ? UPDATE_FIRST : this.guest(a.uid || a.id) ? null : LINK_FIRST;
+      if (!why) continue;
+      this.send(ws, why);
+      ws.serializeAttachment({ ...a, left: true });
+      try { ws.close(4003, why.code); } catch {}
+      if (a.hello || a.back) await this.left(a);
     }
-  }
-
-  /** 这张票是哪台设备、哪个账户的：连着的，或者掉线 60 秒以内的。每一张都比完，不因为对上了就快一点 */
-  async holder(ticket) {
-    const v = await this.loadShare();
-    if (!v || !this.room || this.room.ended || Date.now() > this.room.created + MAX_AGE) return null;
-    const now = Date.now(), here = new Map(Object.entries(this.away).filter(([, a]) => a.until > now).map(([id, a]) => [id, a.uid || id]));
-    for (const m of this.members()) here.set(m.id, m.uid || m.id);
-    let who = null;
-    for (const [id, t] of Object.entries(v.tickets)) {
-      const hit = await same(t, String(ticket));
-      if (hit && here.has(id)) who = { id, uid: here.get(id) };
-    }
-    return this.share === v ? who : null;
-  }
-
-  async lend(op, b) {
-    if (op === 'share-end' && b.lid) {
-      // 保管那边说的（关掉了 Cuven 云端）。正在交上来、还没算数的也记着：到时候不认
-      this.recalled = [...this.recalled, b.lid].slice(-20);
-      if (this.lent && this.lent.lid === b.lid) await this.dropShare(true);
-      return json({ ok: true });
-    }
-    if (op.startsWith('share-')) {
-      const uid = b.uid ?? (b.share && b.share.uid);
-      if (this.stranger(uid, this.guest(uid), b.knocked)) return knockFirst();
-      const no = () => {
-        if (!this.room) return json({ error: 'not_found', message: '没有这个房间' }, 404);
-        if (this.room.ended || Date.now() > this.room.created + MAX_AGE) return json({ error: 'ended', message: '这次一起看已经结束了' }, 410);
-        return String(this.room.host.id) === String(uid) ? null : json({ error: 'not_host', message: '只有发起人能这样做' }, 403);
-      };
-      if (no()) return no();
-      if (op === 'share-end') await this.dropShare(true);
-      if (op === 'share-put') {
-        await this.loadShare();
-        const refused = (await this.bind(b.share, this.room.code)) || no();
-        if (refused) return refused;
-        const old = this.share, lent = this.lent, kept = await this.setShare(b.share);
-        if (lent && lent.lid !== b.share.lid && (kept || this.lent !== lent)) {
-          const again = old && old.server.base === b.share.server.base && old.server.token === b.share.server.token;
-          this.ctx.waitUntil(Promise.allSettled([old && !again && signOut(this.env, old.server), toVault(this.env, lent.uid, 'loan-end', { lid: lent.lid })]));
-        }
-        if (!kept) return json(NOT_AGREED, 403);
-        await this.persist();
-        // 放不了的、只知道房间码的，请出去
-        for (const ws of this.ctx.getWebSockets()) {
-          const a = ws.deserializeAttachment();
-          if (!a || a.left || a.replaced) continue;
-          const why = !a.lends ? UPDATE_FIRST : this.guest(a.uid || a.id) ? null : LINK_FIRST;
-          if (!why) continue;
-          this.send(ws, why);
-          ws.serializeAttachment({ ...a, left: true });
-          try { ws.close(4003, why.code); } catch {}
-          if (a.hello || a.back) await this.left(a);
-        }
-        await this.sendShare();
-      }
-      return json({ ok: true });
-    }
-    const u = await this.used(), who = await this.holder(b.ticket), v = this.share, now = Date.now();
-    if (op === 'film-meter') {
-      // 房间已经清掉了：什么也不再写
-      if (!this.room) return json({ ok: false }, 403);
-      const n = whole(b.bytes, 1e13) || 0, f = u.flows[b.flow], uid = who ? who.uid : f && f.uid;
-      if (uid) (u.each[uid] || (u.each[uid] = { reqs: 0, bytes: 0 })).bytes += n;
-      u.bytes += n;
-      // 要跳去别的网站（网盘的直链）：一天只去这么多家
-      const far = !b.out || u.outs.includes(b.out) || (u.outs.length < FILM_SITES && !!u.outs.push(b.out));
-      if (b.done) delete u.flows[b.flow];
-      else if (who) u.flows[b.flow] = { key: who.id, uid: who.uid, at: now };
-      await this.ctx.storage.put('usage', u);
-      if (b.dead && v && who) { v.dead = true; await this.saveShare(); }
-      return json({ ok: true }, b.done || (who && far && u.bytes < FILM_ROOM_BYTES && u.each[who.uid].bytes < FILM_BYTES) ? 200 : 403);
-    }
-    if (!who || !v) return json({ error: 'share_ticket', message: '一起看已结束。' }, 401);
-    const item = v.items[b.n], sub = b.k == null ? null : item && item.subs[b.k];
-    if (!item || (b.k != null && !sub)) return json({ error: 'not_found', message: '没有这部影片' }, 404);
-    if (v.dead) return json({ error: 'share_failed', message: '无法读取影片，请稍后再试' }, 502);
-    const mine = u.each[who.uid] || (u.each[who.uid] = { reqs: 0, bytes: 0 });
-    if (mine.reqs >= FILM_REQS || mine.bytes >= FILM_BYTES || u.bytes >= FILM_ROOM_BYTES) return json({ error: 'share_limit', message: '这次一起看用的流量太多了' }, 429);
-    // 这么久没报过用量的那条：取片的那头早就断了
-    for (const [k, f] of Object.entries(u.flows)) if (now - f.at > FLOW_DEAD) delete u.flows[k];
-    const flows = Object.values(u.flows);
-    if (flows.length >= FILM_ROOM_FLOWS || flows.filter(f => f.uid === who.uid).length >= FILM_ACCOUNT_FLOWS || flows.filter(f => f.key === who.id).length >= FILM_FLOWS) return json({ error: 'share_busy', message: '同时读取的太多了，请稍后再试' }, 429);
-    const flow = crypto.randomUUID();
-    u.flows[flow] = { key: who.id, uid: who.uid, at: now };
-    mine.reqs++;
-    await this.ctx.storage.put('usage', u);
-    const url = v.server.base + (sub ? `/Videos/${item.item}/${item.source}/Subtitles/${sub.index}/0/Stream.${sub.ext}` : item.file);
-    return json({ url, kind: v.server.kind, token: v.server.token, flow, outs: u.outs });
-  }
-
-  /** 用了多少：每个账户按这一场算（重新连上、换设备不清零），整个房间和跳去过哪几家（outs，只记哈希）按天算；flows 是正在转的几条 */
-  async used() {
-    const u = this.usage || (await this.ctx.storage.get('usage')) || { each: {}, flows: {}, outs: [], bytes: 0 };
-    if (!this.usage) this.usage = u;
-    const today = day(Date.now());
-    if (this.usage.day !== today) Object.assign(this.usage, { day: today, bytes: 0, outs: [] });
-    return this.usage;
+    this.broadcast({ t: 'share', ...(await this.given()) });
+    return json({ ok: true });
   }
 
   // MARK: 人
@@ -1535,11 +1444,7 @@ const refusal = (code, message) => ({ t: 'error', code, error: code, message });
 const UPDATE_FIRST = refusal('update_required', '请先更新 Cuven，再加入这次一起看。');
 const LINK_FIRST = refusal('link_required', '邀请链接不完整。请让对方重新发给你。');
 const FULL = refusal('full', `房间已满（最多 ${MAX_MEMBERS} 人）`);
-const NOT_AGREED = { error: 'consent_required', message: '还没有同意 Cuven 云端' };
 const knockFirst = () => new Response(null, { status: 425 });
-
-/** 借来的一条，给房间里的人看的样子 */
-const listed = (i, n) => ({ n, path: i.path, name: i.name, container: i.container, size: i.size, duration: i.duration, subs: i.subs.map((t, k) => ({ n: k, ext: t.ext, lang: t.lang, name: t.name })) });
 
 /** 这台设备最后在的时候：连接刚断开就是现在；40 秒没有心跳的（App 早就被系统挂起、断了网，连接过一会儿才关）是最后一次心跳 */
 function lastHeard(a, now) {
@@ -1571,19 +1476,24 @@ function cleanID(v) {
 //
 // App 在前台时连着（GET /v1/inbox/ws）：有人 @ 邀请就马上收到 invite；连上时先收到还有效的那些（invites）。
 // 进了房间或点「×」：dismiss → 这个账户所有设备上的那一条都收起来（removed）；「×」带 declined，房间里会看到「这次来不了」。
-// 一起看结束了 / 到期了：房间叫 /remove，也收起来。
+// 一起看结束了 / 到期了：房间叫 /remove，也收起来；带着分享的钥匙（key）的留着，写上 over：那一份还看得了，点开就是那部影片。
+// gifts：打开过的别人的分享（谁的、编号）。换一台设备、重装了，「朋友分享的」还在。
 // 心跳 {"t":"ping"} 由运行时直接回 {"t":"pong"}，不叫醒这个对象：一直连着也几乎不花钱。
 
 const INBOX_KEEP = 20;
+const GIFTS_MAX = 50;
 
 export class WatchInbox {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
     this.invites = [];
+    this.gifts = [];
     try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}')); } catch {}
     ctx.blockConcurrencyWhile(async () => {
-      this.invites = (await ctx.storage.get('invites')) || [];
+      const v = await ctx.storage.get(['invites', 'gifts']);
+      this.invites = v.get('invites') || [];
+      this.gifts = v.get('gifts') || [];
     });
   }
 
@@ -1592,32 +1502,58 @@ export class WatchInbox {
     return this.invites.filter(i => i.expires > now);
   }
 
+  /** 给这条连接看的样子。老版本的 App（不带 x=2）不认得分享：只有 2 小时内的、没结束的 */
+  shown(ws, i) {
+    if (!i.key || (ws.deserializeAttachment() || {}).full) return i;
+    const { key, over, ...card } = i, expires = i.at + JOIN_WINDOW;
+    return over || expires <= Date.now() ? null : { ...card, expires };
+  }
+
   async fetch(request) {
-    const path = new URL(request.url).pathname;
+    const { pathname: path, searchParams } = new URL(request.url);
     if (path === '/push') {
       const card = await request.json();
       this.invites = [card, ...this.live().filter(i => i.code !== card.code)].slice(0, INBOX_KEEP);
       await this.ctx.storage.put('invites', this.invites);
       await this.schedule();
-      this.broadcast({ t: 'invite', invite: card });
+      this.broadcast(ws => ({ t: 'invite', invite: this.shown(ws, card) }));
       return json({ ok: true, online: this.ctx.getWebSockets().length });
     }
     if (path === '/remove') {
-      // 房间说的：一起看结束了 / 他已经进去了——这条收起来
+      // 房间说的：一起看结束了（over） / 他已经进去了——这条收起来
       const b = await request.json().catch(() => ({}));
-      const code = String(b.code || '');
-      if (this.invites.some(i => i.code === code)) {
-        this.invites = this.live().filter(i => i.code !== code);
+      const code = String(b.code || ''), card = this.invites.find(i => i.code === code);
+      if (card) {
+        const kept = b.over === true && !!card.key;
+        this.invites = kept ? this.live().map(i => (i === card ? { ...i, over: true } : i)) : this.live().filter(i => i.code !== code);
         await this.ctx.storage.put('invites', this.invites);
-        this.broadcast({ t: 'removed', code });
+        this.broadcast(ws => ({ t: kept && (ws.deserializeAttachment() || {}).full ? 'over' : 'removed', code }));
       }
       return json({ ok: true });
+    }
+    if (path === '/gift') {
+      const { owner, sid } = await request.json();
+      if (!this.gifts.some(g => g.sid === sid)) {
+        this.gifts = [{ owner, sid, at: Date.now() }, ...this.gifts].slice(0, GIFTS_MAX);
+        await this.ctx.storage.put('gifts', this.gifts);
+      }
+      return json({ ok: true });
+    }
+    if (path === '/gifts') {
+      // drop：不要了的、对方停止分享了的
+      const { drop = [] } = await request.json(), gone = this.gifts.filter(g => drop.includes(g.sid));
+      if (gone.length) {
+        this.gifts = this.gifts.filter(g => !gone.includes(g));
+        await this.ctx.storage.put('gifts', this.gifts);
+      }
+      return json({ gifts: this.gifts, gone });
     }
     if (path === '/ws') {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
-      server.send(JSON.stringify({ t: 'invites', list: this.live() }));
+      server.serializeAttachment({ full: searchParams.get('x') === '2' });
+      server.send(JSON.stringify({ t: 'invites', list: this.live().map(i => this.shown(server, i)).filter(Boolean) }));
       return new Response(null, { status: 101, webSocket: client });
     }
     return json({ error: 'not_found' }, 404);
@@ -1631,7 +1567,7 @@ export class WatchInbox {
       const before = this.invites.length;
       this.invites = this.live().filter(i => i.code !== msg.code);
       if (this.invites.length !== before) await this.ctx.storage.put('invites', this.invites);
-      this.broadcast({ t: 'removed', code: msg.code });
+      this.broadcast(() => ({ t: 'removed', code: msg.code }));
       // 「×」（这次来不了）：告诉房间，邀请的人那边不再一直显示「等待加入」
       if (msg.declined === true && card && card.to && card.to.id && CODE_RE.test(msg.code)) {
         try { await stub(this.env, msg.code).fetch('https://room/declined', { method: 'POST', body: JSON.stringify({ uid: card.to.id }) }); } catch {}
@@ -1658,22 +1594,22 @@ export class WatchInbox {
       await this.ctx.storage.put('invites', this.invites);
       await this.schedule();
     } else {
-      await this.ctx.storage.deleteAll();
+      await this.ctx.storage.delete('invites');
     }
   }
 
-  broadcast(data) {
-    const s = JSON.stringify(data);
+  broadcast(what) {
     for (const ws of this.ctx.getWebSockets()) {
-      try { ws.send(s); } catch {}
+      try { ws.send(JSON.stringify(what(ws))); } catch {}
     }
   }
 }
 
-// MARK: Cuven 云端：外接服务器（用户自己的 Emby / Jellyfin / WebDAV）的保管、监控、遥测，和一起看借用
+// MARK: Cuven 云端：外接服务器（用户自己的 Emby / Jellyfin / WebDAV）的保管、监控、遥测，和分享
 //
 // 用户要求：「允许后台监控 用户的emby和其他第三方服务器」「允许用户授权第三方服务器遥测和同步数据到Cuven云端储存」
 // 「允许用户分享emby库凭证和一起看的影片地址给Cuven后台」——只给 Cuven 后台，不给一起看的其他人；「一键同意」，关掉就全删。
+// 「由分享人自行决定是否撤回分享令牌，令牌永久保存在Cuven云供用户分发，默认分享的一起看令牌为5天有效期允许用户调整期限5天/7天/30天/永久」（见最后的「分享」）
 //
 //   PUT    /v1/servers                 记下同意 { consent: { version, at, withdrawn? } }（关掉过的：withdrawn 要带对最后一次关掉的时刻）
 //   GET    /v1/servers[?secrets=1]     名单、状态、新加入的（secrets：换设备恢复，带地址和口令，不带令牌，一天 10 次）
@@ -1683,11 +1619,17 @@ export class WatchInbox {
 //   POST   /v1/servers/events          遥测（最多 50 条）
 //   GET    /v1/admin/servers[/:账户]    后台界面用（X-Watch-Admin-Key）：只有种类、版本、状态、错误码
 //   DELETE /v1/admin/servers/:账户      这个账户注销了：和 TA 自己关掉一样，全部删掉
-//   PUT / DELETE /v1/rooms/:code/share            换一份 / 收回（只有发起人）
-//   GET    /v1/rooms/:code/film/:n[/subs/:k]      借来的影片、字幕（X-Watch-Token：welcome、share 里给的票）
+//   POST   /v1/shares                  分享一部（一季）{ share: { consent: 1, server, film, items }, days } → { share }。同一部还有效的接着用那一份，
+//                                      只补新的几集。409 login_needed：App 另外登录一次，带上令牌（server.token）再来；没有 film 的只换令牌
+//   GET    /v1/shares                  我分享的（带链接、有效期、谁打开过）
+//   PUT    /v1/shares/:id              改有效期 { days: 5 | 7 | 30 | 0 }（0 是永久；从现在算起，过期了的又能看）
+//   DELETE /v1/shares/:id              停止分享：链接、手里的票马上都没用了
+//   GET    /v1/share?key=[&d=设备]      打开别人分享的：影片、清单、这台设备的票。不带 key 是全部收到过的
+//   DELETE /v1/share/:id               收到的，不要了
+//   GET    /v1/share/film/:n[/subs/:k] 影片、字幕（X-Watch-Token：票）
 //
-// 存的都用 AES-256-GCM 加密；钥匙从机密 VAULT_KEY 按账户（房间）派生。没有这个机密：这几条接口回 503，别的照常。
-// 服务器的地址、名字、用户、令牌、编号不写日志、不进错误、不发给房间里的人。
+// 存的都用 AES-256-GCM 加密；钥匙从机密 VAULT_KEY 按账户派生。没有这个机密：这几条接口回 503，别的照常。
+// 服务器的地址、名字、用户、令牌、编号不写日志、不进错误、不发给收到分享的人。
 
 const BODY_MAX = 64 * 1024;             // 请求体
 const JSON_DEPTH = 8;
@@ -1713,29 +1655,38 @@ const CHECK_BLOCKED = 24 * 3600_000;    // 被拦的
 const CHECKS_DAY = 160;                 // 一个账户一天最多查几回
 const IDLE_MAX = 30 * 86400_000;        // 这么久没有 App 来过：停下
 const NO_KEY_WAIT = 3600_000;           // 机密不见了：一小时看一次，不一直醒着
-const OWED_RETRY = [60_000, 5 * 60_000, 30 * 60_000, 3600_000];     // 关掉时没说成的（收回、删合计里的），隔多久再说
-const RECALL_TIMEOUT = 10_000;
+const OWED_RETRY = [60_000, 5 * 60_000, 30 * 60_000, 3600_000];     // 关掉时没说成的（删合计里的那一行），隔多久再说
+const SAY_TIMEOUT = 10_000;
 const SMALL_TIMEOUT = 10_000;
 const HOPS_MAX = 5;                     // 跳转最多跟几次
-const LOANS_MAX = 3;                    // 一个账户同时几个房间在借
-const LOANS_DAY = 60;                   // 一天借几回（验不过的也算：不能拿来到处试地址）
-const FILM_ITEMS = 200;
+const TERMS = [5, 7, 30, 0];            // 分享的有效期（天）：默认第一个；0 是永久
+const TERM_DAY = 86400_000;
+const SHARES_MAX = 100;                 // 一个账户最多几份
+const SHARES_DAY = 60;                  // 一天去验几回（验不过的也算：不能拿来到处试地址）
+const GUESTS_MAX = 50;                  // 一份最多几个账户打开
+const LENT_KEEP = 20;                   // 一次一起看里换过的，最多记几份
+const LOGIN_TRUST = 10 * 60_000;        // 刚验过的登录，这么久以内不再验
+const TICKET_MAX = 12 * 3600_000;       // 一张票用多久（到了再换一张）
+const GIFT_CARD = 30 * 86400_000;       // 带着分享的邀请最多留多久
+const OVER_KEEP = 30 * 86400_000;       // 过期这么久的，收到的人那边不再问
+const FILM_ITEMS = 200;                 // 一次交几条
+const ITEMS_KEEP = 400;                 // 一份里最多几条、多长（一季一季地补）：先丢最早交的
+const ITEMS_TEXT = 300_000;
 const FILM_SUBS = 60;
 const FILM_FLOWS = 6;                   // 一台设备同时几条
 const FILM_ACCOUNT_FLOWS = 12;          // 一个账户
-const FILM_ROOM_FLOWS = 24;
-const FILM_REQS = 100_000;              // 一个账户在一个房间里最多要几次
-const FILM_BYTES = 250e9;               // 一个账户在一个房间里最多多少（一部 4K 原盘约 100 GB）
-const FILM_ROOM_BYTES = 800e9;          // 一个房间一天最多转发多少
-const FILM_CHECK = 15_000;              // 转发着的，多久报一次用量（收回了就掐断）
+const FILM_SHARE_FLOWS = 24;            // 一份
+const FILM_REQS = 100_000;              // 一个账户一天在一份里最多要几次
+const FILM_BYTES = 250e9;               // …最多多少（一部 4K 原盘约 100 GB）
+const FILM_SHARE_BYTES = 800e9;         // 一份一天最多转发多少
+const FILM_OWNER_BYTES = 2.4e12;        // 一个人分享出去的，一天一共最多多少
+const FILM_CHECK = 15_000;              // 转发着的，多久报一次用量（停止分享了就掐断）
 const FILM_CHECK_BYTES = 64e6;
-const FILM_STALE = 45_000;              // 这么久没报成：不知道是不是收回了，也掐断
-const FLOW_DEAD = 50_000;               // 房间这么久没听见它报：当它早断了
+const FILM_STALE = 45_000;              // 这么久没报成：不知道是不是停了，也掐断
+const FLOW_DEAD = 50_000;               // 这么久没听见它报：当它早断了
 const FILM_IDLE = 60_000;               // 对方服务器这么久不出声：断开
-const FILM_SITES = 40;                  // 一个房间一天最多跟着跳到几家别的网站（网盘的直链）：不能拿来到处取东西
+const FILM_SITES = 40;                  // 一份一天最多跟着跳到几家别的网站（网盘的直链）：不能拿来到处取东西
 const SUBS_MAX = 12 * 1024 * 1024;
-const SHARE_TEXT = 30_000;              // 清单比这长：只发正在放的前后各 30 集
-const SHARE_NEAR = 30;
 const CLOUD_AGENT = 'CuvenMax-Cloud/1';
 
 const KINDS = new Set(['emby', 'jellyfin', 'webdav']);
@@ -1923,6 +1874,14 @@ async function unseal(env, owner, what, blob) {
   } catch { return null; }
 }
 
+/** 封成一段字，放在链接、请求头里：只有这里写得出、解得开。不用另外存 */
+const pack = async (env, what, value) => b64url(await seal(env, what, what, value));
+async function unpack(env, what, text) {
+  let raw;
+  try { raw = Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)); } catch { return null; }
+  return await unseal(env, what, what, raw);
+}
+
 /** 两串字一样不一样，用的时间不随内容变 */
 async function same(a, b) {
   const [x, y] = await Promise.all([crypto.subtle.digest('SHA-256', utf8(a)), crypto.subtle.digest('SHA-256', utf8(b))]);
@@ -2021,9 +1980,10 @@ async function adminServers(env, request, uid) {
 
 // MARK: 保管（Durable Object，每个账户一个）
 //
-// 存的：consent、withdrawn、uid、seen（App 最后来的时候）、removed（墓碑）、quota（今天用了几次）、loans（借出去的房间）、events（最近 200 条遥测），
+// 存的：consent、withdrawn、uid、seen（App 最后来的时候）、removed（墓碑）、quota（今天用了几次）、events（最近 200 条遥测），
 // 每台一条 s:（全部内容，加密）、n:（新加入的，加密）、m:（种类、版本、状态、下次什么时候查；没有地址和名字）。
-// 关掉以后只剩 withdrawn（关掉的时刻）、当天的次数（过了今天就删），和没说成的 owed（哪几个房间还没收回来、合计里那一行还没删；说成了就删）。
+// 分享（见最后）：每份一条 h:（影片、清单、谁打开过，加密）、u:（今天用了多少），每台服务器一条 k:（另外登录的那个令牌，加密）。
+// 关掉以后只剩 withdrawn（关掉的时刻）、当天的次数（过了今天就删），和没说成的 owed（合计里那一行还没删；说成了就删）。
 
 export class ServerVault {
   constructor(ctx, env) {
@@ -2031,6 +1991,11 @@ export class ServerVault {
     this.env = env;
     this.line = Promise.resolve();
     this.quota = null;
+    this.opened = new Map();   // 解开了的分享、登录
+    this.gen = 0;              // 分享、登录改过几次（见 peek）
+    this.usage = new Map();    // 编号 → 今天用了多少
+    this.flows = new Map();    // 正在转的
+    this.shut = false;         // 正在全部删掉
   }
 
   /** 改东西的一个一个来：加密要等，等的时候别的请求会插进来 */
@@ -2044,7 +2009,8 @@ export class ServerVault {
     const op = new URL(request.url).pathname.slice(1);
     const b = await request.json();
     try {
-      return await this.lock(() => this.act(op, b));
+      // 取影片的不排队：前面可能有一件在等网络
+      return await (op.startsWith('film') ? this.film(op, b) : this.lock(() => this.act(op, b)));
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.code, message: e.message, ...e.extra }, e.status);
       throw e;
@@ -2053,8 +2019,9 @@ export class ServerVault {
 
   /** 今天用了几次；过了一天从头数 */
   async counts() {
-    const today = day(Date.now()), q = this.quota || (await this.ctx.storage.get('quota'));
-    return this.quota = q && q.day === today ? q : { day: today };
+    const q = this.quota || (await this.ctx.storage.get('quota')), today = day(Date.now());
+    this.quota = this.quota || q;
+    return this.quota = this.quota && this.quota.day === today ? this.quota : { day: today };
   }
 
   /** 今天第几次；超了回 false。关掉再打开不清零 */
@@ -2151,6 +2118,7 @@ export class ServerVault {
         const keep = Object.entries(removed).sort((x, y) => y[1] - x[1]).slice(0, REMOVED_MAX);
         await s.delete(['s:' + id, 'm:' + id, 'n:' + id]);
         await s.put('removed', Object.fromEntries(keep));
+        await this.stop(uid, (await this.shares(uid)).filter(h => h.server === id), [id]);
         const events = (await s.get('events')) || [], left = events.filter(e => e.server !== id);
         if (left.length !== events.length) await s.put('events', left);
         await this.visit(seen);
@@ -2162,13 +2130,14 @@ export class ServerVault {
         const { consent, withdrawn, seen } = await this.need(false);
         if (consent) await this.visit(seen);
         if (b.secrets && consent && !(await this.spend('secrets', SECRETS_DAY))) throw slow();
-        const out = [];
+        const out = [], broken = consent ? await this.broken(uid) : [];
         for (const [id, m] of consent ? await this.metas() : []) {
           const rec = await unseal(this.env, uid, `server|${uid}|${id}`, await s.get('s:' + id));
           if (!rec) continue;
           const news = (await unseal(this.env, uid, `news|${uid}|${id}`, await s.get('n:' + id))) || [];
           const { token, ...full } = rec;
-          out.push({ ...(b.secrets ? full : {}), id, kind: m.kind, name: rec.name, updated: m.updated, status: m.status, news });
+          // relogin：分享用的那个登录，服务器不认了，要 App 重新登录一次
+          out.push({ ...(b.secrets ? full : {}), id, kind: m.kind, name: rec.name, updated: m.updated, status: m.status, news, ...(broken.includes(id) ? { relogin: true } : {}) });
         }
         return json({ consent, withdrawn: consent ? null : withdrawn, servers: out, removed: consent ? (await s.get('removed')) || {} : {} });
       }
@@ -2176,17 +2145,18 @@ export class ServerVault {
         const { consent, withdrawn } = await this.need(false);
         const at = consent || !withdrawn ? Math.max(now, consent ? consent.at + 1 : 0) : withdrawn;
         if (consent || !withdrawn) {
-          const all = await s.list(), q = this.quota || all.get('quota');
-          // 欠着没说成的：哪几个房间要收回来、合计里那一行要删
-          const loans = { ...(all.get('owed') || {}).loans, ...Object.fromEntries(Object.entries(all.get('loans') || {}).filter(([, l]) => l.code)) };
-          // 次数留到今天过完（只有数字）：关掉再打开不清零
-          this.quota = q && q.day === day(now) ? Object.fromEntries(Object.entries(q).filter(([, n]) => typeof n === 'number')) : null;
-          this.told = null;
-          // 删旧的、写新的一起交：半路断了也不会只做一半。从这一刻起什么都不剩了，后面的说不成也有闹钟接着说
-          const keys = [...all.keys()], batch = [];
-          for (let i = 0; i < keys.length; i += 128) batch.push(s.delete(keys.slice(i, i + 128)));
-          batch.push(s.put({ withdrawn: at, owed: { uid, loans, index: true, tries: 0, next: now }, ...(this.quota ? { quota: this.quota } : {}) }), s.setAlarm(now + OWED_RETRY[0]));
-          await Promise.all(batch);
+          const list = await this.shares(uid), logins = await this.logins(uid);
+          // 从这一刻起，转着影片的也什么都不再写
+          this.shut = true;
+          try {
+            const all = await s.list(), q = this.quota || all.get('quota');
+            // 次数留到今天过完（只有数字）：关掉再打开不清零
+            this.quota = q && q.day === day(now) ? Object.fromEntries(Object.entries(q).filter(([, n]) => typeof n === 'number')) : null;
+            this.told = null;
+            // 删旧的、写新的一起交：半路断了也不会只做一半。从这一刻起什么都不剩了，后面的说不成也有闹钟接着说
+            await Promise.all([...this.wipe([...all.keys()]), s.put({ withdrawn: at, owed: { uid, tries: 0, next: now }, ...(this.quota ? { quota: this.quota } : {}) }), s.setAlarm(now + OWED_RETRY[0])]);
+          } finally { this.shut = false; }
+          this.farewell(logins, list);
         }
         await this.settle();
         await this.schedule();
@@ -2222,30 +2192,97 @@ export class ServerVault {
         }
         return json({ consent, withdrawn: consent ? null : withdrawn, servers: list });
       }
-      // 一起看借用：先占一个名额；验过了，房间自己来写上是哪个房间（bound），才算数。没写上的两分钟后名额还回来
-      case 'loan': {
+      case 'share-ready': {
+        // 分享之前：有没有现成的登录。没有的（App 也没带新的来）请它另外登录一次；要去验的才算一次
         await this.need();
-        const loans = Object.fromEntries(Object.entries((await s.get('loans')) || {}).filter(([, l]) => now - l.at < (l.bound ? MAX_AGE + EMPTY_GRACE : 120_000)));
-        // 同一个房间换一份：不另占名额
-        if (Object.values(loans).filter(l => !b.code || l.code !== b.code).length >= LOANS_MAX) throw new HttpError(429, 'too_many', `最多同时发起 ${LOANS_MAX} 场一起看`);
-        if (!(await this.spend('loans', LOANS_DAY))) throw slow();
-        const lid = crypto.randomUUID();
-        // 给已经有的房间换一份的，这时就知道是哪个房间：这当中关掉了，照样叫得到它
-        loans[lid] = { code: b.code || null, at: now };
-        await s.put('loans', loans);
-        return json({ lid });
+        const k = await this.peek(uid, 'k:' + b.server), login = k && !k.dead && k.userId === b.userId ? k : null;
+        if (!login && !b.fresh) throw new HttpError(409, 'login_needed', '需要重新登录此服务器');
+        if (!(await this.spend('shares', SHARES_DAY))) throw slow();
+        return json({ login });
       }
-      case 'loan-bind': {
+      case 'share-put': {
         await this.need();
-        const loans = (await s.get('loans')) || {};
-        if (!loans[b.lid]) throw new HttpError(403, 'consent_required', '还没有同意 Cuven 云端');
-        loans[b.lid] = { ...loans[b.lid], code: b.code, bound: true };
-        await s.put('loans', loans);
+        const { token, base, kind, id, userId, serverId } = b.server, old = await this.peek(uid, 'k:' + id);
+        const set = { ['k:' + id]: { kind, base, serverId, userId, token, checked: b.checked } };
+        let h = null, drop = [];
+        if (b.film) {
+          const all = await this.shares(uid), was = all.find(x => x.film.path === b.film.path), live = was && !over(was, now) ? was : null;
+          // 过期了的那一份换成新的：以前发出去的链接不会跟着又能看（想让它又能看，改有效期）
+          if (was && !live) drop.push(was);
+          if (!was && all.length >= SHARES_MAX) {
+            const first = all.filter(x => over(x, now)).sort((x, y) => x.expires - y.expires)[0];
+            if (!first) throw new HttpError(409, 'too_many', `最多分享 ${SHARES_MAX} 部`);
+            drop.push(first);
+          }
+          const until = b.days ? now + b.days * TERM_DAY : null, longer = live && (live.expires == null || (until != null && live.expires >= until));
+          // 同一条（路径一样）照新的，编号不变；新交的排到最后，太多了先丢最早交的
+          const items = new Map((live ? live.items : []).map(i => [i.path, i]));
+          let next = live ? live.next : 0;
+          for (const i of b.items) {
+            const same = items.get(i.path);
+            items.delete(i.path);
+            items.set(i.path, { ...i, n: same ? same.n : next++ });
+          }
+          const sizes = [...items.values()].map(i => [i, JSON.stringify(i).length]);
+          for (let sum = sizes.reduce((n, x) => n + x[1], 0); sizes.length > ITEMS_KEEP || (sum > ITEMS_TEXT && sizes.length > b.items.length);) sum -= sizes.shift()[1];
+          h = { sid: live ? live.sid : b64url(crypto.getRandomValues(new Uint8Array(12))), server: id, kind, by: b.by, film: b.film, items: sizes.map(x => x[0]), next,
+            created: live ? live.created : now, days: longer ? live.days : b.days, expires: longer ? live.expires : until, guests: live ? live.guests : {}, rooms: live ? live.rooms : [] };
+          set['h:' + h.sid] = h;
+        }
+        await this.keep(uid, set, drop.flatMap(x => ['h:' + x.sid, 'u:' + x.sid]));
+        if (old && old.token !== token) this.farewell([old], []);
+        return json({ ok: true, ...(h ? { share: await this.mine(uid, h) } : {}) });
+      }
+      case 'shares': {
+        const { consent, withdrawn } = await this.need(false), list = consent ? await this.shares(uid) : [];
+        return json({ consent, withdrawn: consent ? null : withdrawn, shares: await Promise.all(list.sort((x, y) => y.created - x.created).map(h => this.mine(uid, h))) });
+      }
+      case 'share-days': {
+        await this.need();
+        const h = await this.peek(uid, 'h:' + b.sid);
+        if (!h) throw gone();
+        if (!(await this.spend('writes', WRITES_DAY))) throw slow();
+        const next = { ...h, days: b.days, expires: b.days ? now + b.days * TERM_DAY : null };
+        await this.keep(uid, { ['h:' + h.sid]: next });
+        return json({ ok: true, share: await this.mine(uid, next) });
+      }
+      case 'share-drop': {
+        const h = await this.peek(uid, 'h:' + b.sid);
+        if (h) await this.stop(uid, [h]);
+        else await Promise.all(this.wipe(['h:' + b.sid, 'u:' + b.sid]));       // 解不开了的也删得掉
         return json({ ok: true });
       }
-      case 'loan-end': {
-        const loans = await s.get('loans');
-        if (loans && loans[b.lid]) { delete loans[b.lid]; await s.put('loans', loans); }
+      case 'share-public': {
+        const h = await this.peek(uid, 'h:' + b.sid);
+        return json(!h || over(h, now) ? { ended: true } : { host: h.by.name, title: h.film.title, poster: h.film.poster || null, until: h.expires });
+      }
+      case 'share-has': {
+        const h = await this.live(uid, b.sid);
+        return json({ ok: true }, h.items.some(i => i.path === b.path) ? 200 : 404);
+      }
+      case 'share-open': {
+        // 有人打开：记下是谁（分享的人看得到，影片只给记着的人）
+        const h = await this.live(uid, b.sid), { id, name } = b.who, known = own(h.guests, id);
+        if (b.path && !h.items.some(i => i.path === b.path)) throw invalid();
+        if (id !== uid && (!known || h.guests[id].name !== name)) {
+          if (!known && Object.keys(h.guests).length >= GUESTS_MAX) throw new HttpError(403, 'share_full', '打开这个分享的人太多了');
+          await this.keep(uid, { ['h:' + h.sid]: { ...h, guests: { ...h.guests, [id]: { name, at: known ? h.guests[id].at : now } } } });
+        }
+        return json({ own: id === uid, share: { id: h.sid, server: h.server, kind: h.kind, by: h.by, film: h.film, items: h.items.map(listed), days: h.days, expires: h.expires } });
+      }
+      case 'share-leave': {
+        const h = await this.peek(uid, 'h:' + b.sid);
+        if (h && own(h.guests, b.who)) {
+          const { [b.who]: left, ...guests } = h.guests;
+          await this.keep(uid, { ['h:' + h.sid]: { ...h, guests } });
+        }
+        return json({ ok: true });
+      }
+      case 'share-room': {
+        // 正在哪个房间里放：停止分享时去说一声
+        const h = await this.live(uid, b.sid);
+        const rooms = [...h.rooms.filter(r => r.code !== b.code && now - r.at < MAX_AGE), { code: b.code, at: now }].slice(-LENT_KEEP);
+        await this.keep(uid, { ['h:' + h.sid]: { ...h, rooms } });
         return json({ ok: true });
       }
       default:
@@ -2255,25 +2292,149 @@ export class ServerVault {
 
   // MARK: 关掉以后
 
-  /** 关掉时欠着的：正借着的收回来，合计里那一行删掉（又同意了的，换成现在的）。没说成的记着，隔一会儿再说，说成为止 */
+  /** 关掉时欠着的：合计里那一行删掉（又同意了的，换成现在的）。没说成的记着，隔一会儿再说，说成为止 */
   async settle() {
     const s = this.ctx.storage, owed = await s.get('owed');
     if (!owed) return;
-    // 房间自己早就到期清掉了的，不用再收
-    const lent = Object.entries(owed.loans).filter(([, l]) => Date.now() - l.at < MAX_AGE + EMPTY_GRACE);
-    const back = await Promise.all(lent.map(([lid, l]) => this.recall(l.code, lid)));
-    const loans = Object.fromEntries(lent.filter((x, i) => !back[i]));
-    const index = owed.index && !((await s.get('consent')) ? await this.report(owed.uid) : await this.tell('drop', { uid: owed.uid }));
-    if (!index && !Object.keys(loans).length) await s.delete('owed');
-    else await s.put('owed', { uid: owed.uid, loans, index, tries: owed.tries + 1, next: Date.now() + OWED_RETRY[Math.min(owed.tries, OWED_RETRY.length - 1)] });
+    if ((await s.get('consent')) ? await this.report(owed.uid) : await this.tell('drop', { uid: owed.uid })) await s.delete('owed');
+    else await s.put('owed', { uid: owed.uid, tries: owed.tries + 1, next: Date.now() + OWED_RETRY[Math.min(owed.tries, OWED_RETRY.length - 1)] });
   }
 
-  /** 叫那个房间把借的还回来。说成了回 true */
-  async recall(code, lid) {
-    try {
-      const r = await within(askRoom(this.env, code, 'share-end', { lid }), RECALL_TIMEOUT);
-      return !!r && r.ok;
-    } catch { return false; }
+  // MARK: 分享（见最后）
+
+  /** 解开一条（h: 分享，k: 登录），记在内存里。等着解开的这一会儿里改过的，重新读：停止分享以后，不会拿着旧的接着给 */
+  async peek(uid, key) {
+    for (;;) {
+      if (this.opened.has(key)) return this.opened.get(key);
+      const gen = this.gen, v = await unseal(this.env, uid, `${key}|${uid}`, await this.ctx.storage.get(key));
+      if (gen !== this.gen) continue;
+      if (this.opened.size > 200) this.opened.clear();
+      this.opened.set(key, v);
+      return v;
+    }
+  }
+
+  /** 存几条、删几条，一起交；内存里的同时换掉 */
+  async keep(uid, set, drop = []) {
+    const out = Object.fromEntries(await Promise.all(Object.entries(set).map(async ([k, v]) => [k, await seal(this.env, uid, `${k}|${uid}`, v)])));
+    const jobs = [...this.wipe(drop), this.ctx.storage.put(out)];
+    for (const [k, v] of Object.entries(set)) this.opened.set(k, v);
+    await Promise.all(jobs);
+  }
+
+  /** 删掉几条（一次最多 128 条），内存里的也不留 */
+  wipe(keys) {
+    const jobs = [];
+    for (let i = 0; i < keys.length; i += 128) jobs.push(this.ctx.storage.delete(keys.slice(i, i + 128)));
+    this.gen++;
+    for (const k of keys) { this.opened.delete(k); this.usage.delete(k.slice(2)); }
+    return jobs;
+  }
+
+  async every(uid, prefix) {
+    const keys = [...(await this.ctx.storage.list({ prefix })).keys()], out = [];
+    for (const k of keys) { const v = await this.peek(uid, k); if (v) out.push([k.slice(2), v]); }
+    return out;
+  }
+
+  async shares(uid) { return (await this.every(uid, 'h:')).map(x => x[1]); }
+  async logins(uid) { return (await this.every(uid, 'k:')).map(x => x[1]); }
+
+  /** 还有效的那一份 */
+  async live(uid, sid) {
+    const h = await this.peek(uid, 'h:' + sid), now = Date.now();
+    if (!h || over(h, now)) throw gone(!!h && now - h.expires < OVER_KEEP);
+    return h;
+  }
+
+  /** 哪几台服务器的登录不认了，却还有正分享着的 */
+  async broken(uid) {
+    const dead = (await this.every(uid, 'k:')).filter(([, k]) => k.dead).map(([id]) => id), now = Date.now();
+    if (!dead.length) return dead;
+    const live = (await this.shares(uid)).filter(h => !over(h, now)).map(h => h.server);
+    return dead.filter(id => live.includes(id));
+  }
+
+  /** 给分享的人自己看的 */
+  async mine(uid, h) {
+    const k = await this.peek(uid, 'k:' + h.server);
+    return { id: h.sid, url: shareURL(await shareKey(this.env, { owner: uid, sid: h.sid })), server: h.server, film: h.film, days: h.days, expires: h.expires, created: h.created,
+      people: Object.values(h.guests).sort((x, y) => x.at - y.at).map(g => g.name), ...(!k || k.dead ? { relogin: true } : {}) };
+  }
+
+  /** 停止分享这几份：先从存的、内存里的拿掉，正转着的下一次报用量时就掐断。那台服务器没有别的分享了的，令牌也不留 */
+  async stop(uid, list, servers = list.map(h => h.server)) {
+    const left = new Set((await this.shares(uid)).filter(h => !list.some(x => x.sid === h.sid)).map(h => h.server));
+    const idle = [...new Set(servers)].filter(id => !left.has(id)), logins = [];
+    for (const id of idle) logins.push(await this.peek(uid, 'k:' + id));
+    await Promise.all(this.wipe([...list.flatMap(h => ['h:' + h.sid, 'u:' + h.sid]), ...idle.map(id => 'k:' + id)]));
+    this.farewell(logins.filter(Boolean), list);
+  }
+
+  /** 删掉以后：把用不着的令牌登出，告诉正放着的房间。令牌已经不存了，说不成也只试这一回（App 自己还会登出一次） */
+  farewell(logins, list) {
+    const now = Date.now(), rooms = list.flatMap(h => h.rooms.filter(r => now - r.at < MAX_AGE).map(r => within(askRoom(this.env, r.code, 'share-end', { sid: h.sid }), SAY_TIMEOUT)));
+    this.ctx.waitUntil(Promise.allSettled([...rooms, ...logins.map(k => signOut(this.env, k))]));
+  }
+
+  /** 一份今天用了多少 */
+  async used(sid) {
+    const v = this.usage.get(sid) || (await this.ctx.storage.get('u:' + sid)), today = day(Date.now());
+    let u = this.usage.get(sid) || v;
+    if (!u || u.day !== today) u = { day: today, bytes: 0, outs: [], each: {} };
+    this.usage.set(sid, u);
+    return u;
+  }
+
+  /** 取影片的来问去哪儿取（film）、报用了多少（film-meter）。每一次都重新看这一份还在不在、过期没有、这个人打开过没有 */
+  async film(op, b) {
+    const { uid, sid, who, dev } = b;
+    let h, k, u, q, gen;
+    do {
+      gen = this.gen;
+      h = await this.peek(uid, 'h:' + sid);
+      k = h && (await this.peek(uid, 'k:' + h.server));
+      u = await this.used(sid);
+      q = await this.counts();
+    } while (gen !== this.gen || this.usage.get(sid) !== u || this.quota !== q);
+    // 从这里到写进去为止，中间不等
+    const now = Date.now(), may = !!h && !this.shut && !over(h, now) && (who === uid || own(h.guests, who));
+    if (op === 'film-meter') {
+      if (b.done || !may) this.flows.delete(b.flow); else this.flows.set(b.flow, { sid, who, dev, at: now });
+      // 停止分享了：什么也不再写
+      if (!h || this.shut) return json({ ok: false }, 403);
+      const n = whole(b.bytes, 1e13) || 0, mine = own(u.each, who) ? u.each[who] : (u.each[who] = { reqs: 0, bytes: 0 });
+      mine.bytes += n; u.bytes += n; q.film = (q.film || 0) + n;
+      // 要跳去别的网站（网盘的直链）：一天只去这么多家
+      const far = !b.out || u.outs.includes(b.out) || (u.outs.length < FILM_SITES && !!u.outs.push(b.out));
+      await this.ctx.storage.put({ ['u:' + sid]: u, quota: q });
+      if (b.dead && k) this.ctx.waitUntil(this.lock(() => this.refused(uid, h.server, k)));
+      return json({ ok: true }, b.done || (may && far && mine.bytes < FILM_BYTES && u.bytes < FILM_SHARE_BYTES && q.film < FILM_OWNER_BYTES) ? 200 : 403);
+    }
+    if (!may) throw gone();
+    const item = h.items.find(i => i.n === b.n), sub = b.k == null ? null : item && item.subs[b.k];
+    if (!item || (b.k != null && !sub)) return json({ error: 'not_found', message: '没有这部影片' }, 404);
+    if (!k || k.dead) return json({ error: 'share_failed', message: '无法读取影片，请稍后再试' }, 502);
+    const mine = own(u.each, who) ? u.each[who] : (u.each[who] = { reqs: 0, bytes: 0 });
+    if (mine.reqs >= FILM_REQS || mine.bytes >= FILM_BYTES || u.bytes >= FILM_SHARE_BYTES || (q.film || 0) >= FILM_OWNER_BYTES) return json({ error: 'share_limit', message: '今天用的流量太多了，明天再试' }, 429);
+    // 这么久没报过用量的那条：取片的那头早就断了
+    for (const [id, f] of this.flows) if (now - f.at > FLOW_DEAD) this.flows.delete(id);
+    const flows = [...this.flows.values()].filter(f => f.sid === sid);
+    if (flows.length >= FILM_SHARE_FLOWS || flows.filter(f => f.who === who).length >= FILM_ACCOUNT_FLOWS || flows.filter(f => f.who === who && f.dev === dev).length >= FILM_FLOWS) {
+      return json({ error: 'share_busy', message: '同时读取的太多了，请稍后再试' }, 429);
+    }
+    const flow = crypto.randomUUID();
+    this.flows.set(flow, { sid, who, dev, at: now });
+    mine.reqs++;
+    await this.ctx.storage.put('u:' + sid, u);
+    const url = k.base + (sub ? `/Videos/${item.item}/${item.source}/Subtitles/${sub.index}/0/Stream.${sub.ext}` : item.file);
+    return json({ url, kind: k.kind, token: k.token, flow, outs: u.outs });
+  }
+
+  /** 服务器不认这个令牌了：不再拿它去问，等分享的人的 App 重新登录一次 */
+  async refused(uid, server, login) {
+    const k = await this.peek(uid, 'k:' + server);
+    if (k && k.token === login.token && !k.dead) await this.keep(uid, { ['k:' + server]: { ...k, dead: true } });
   }
 
   // MARK: 监控
@@ -2377,7 +2538,7 @@ export class ServerVault {
   async tell(op, data) {
     try {
       const said = this.env.SERVERS.get(this.env.SERVERS.idFromName('servers')).fetch('https://servers/' + op, { method: 'POST', body: JSON.stringify(data) });
-      const r = await within(said, RECALL_TIMEOUT);
+      const r = await within(said, SAY_TIMEOUT);
       return !!r && r.ok;
     } catch { return false; }
   }
@@ -2452,15 +2613,35 @@ export class ServerIndex {
   }
 }
 
-// MARK: 一起看借用服务器
+// MARK: 分享
 //
-// 发起人把自己服务器上另外登录的一个令牌交给房间；没有这台服务器的人从这里拿影片：后台拿着令牌去取，一边收一边转出去，不留存。
-// 房间里的人只看得到一张票和清单（第几条、文件名、大小、字幕）。
+// 用户把自己 Emby / Jellyfin 上的一部（一季）分享给朋友：在服务器上另外登录一次，那个令牌和清单存在 TA 自己的保管里（ServerVault）；
+// 没有这台服务器的人从这里拿影片：后台拿着令牌去取，一边收一边转出去，不留存。停不停、多久有效都由分享的人决定，和一起看结束没有不相干。
+//
+// 钥匙（链接里的 ?key=）：封好的「哪个账户的哪一份」，只有这里写得出。拿着它、登录着的人都打得开（最多 50 个账户），打开过的记着。
+// 票（X-Watch-Token）：封好的「哪一份、谁、哪台设备、到几点」。每次取影片都回保管那边看这一份还在不在：停止分享了，钥匙和票马上都没用了。
+// 收到的人只看得到影片叫什么、清单（第几条、文件名、大小、字幕）和分享的人的名字；看不到地址、账户、令牌。
 
-const invalid = () => new HttpError(400, 'share_invalid', '无法一起看这部影片');
+const invalid = () => new HttpError(400, 'share_invalid', '无法分享这部影片');
+/** expired：只是过期了（对方改一下有效期，又能看） */
+const gone = expired => Object.assign(new HttpError(410, 'share_gone', '这个分享已失效'), { extra: expired ? { expired } : {} });
+const over = (h, now) => h.expires != null && now >= h.expires;
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+/** 一份分享的钥匙：同一份要多少把有多少把 */
+const shareKey = (env, { owner, sid }) => pack(env, '*links', { o: owner, s: sid });
+async function readKey(env, key) {
+  const v = is(SHARE_RE, key) ? await unpack(env, '*links', key) : null;
+  return v && typeof v.o === 'string' && typeof v.s === 'string' ? { owner: v.o, sid: v.s } : null;
+}
+
+/** 清单里的一条，给收到的人看的样子 */
+const listed = i => ({ n: i.n, path: i.path, name: i.name, container: i.container, size: i.size, duration: i.duration, ep: i.ep, last: i.last, label: i.label, title: i.title,
+  subs: i.subs.map((t, k) => ({ n: k, ext: t.ext, lang: t.lang, name: t.name })) });
+
 const SUB_EXTS = new Set(['srt', 'ass', 'ssa', 'vtt']);
 
-/** 播放清单、网页、字幕、图片：借的是影片，要这些做什么 */
+/** 播放清单、网页、字幕、图片：分享的是影片，要这些做什么 */
 const NOT_FILM_EXT = /^(?:m3u8?|mpd|xml|x?html?|json|js|css|txt|nfo|srt|ass|ssa|vtt|sub|idx|smi|ttml|dfxp|lrc|jpe?g|png|webp|gif|bmp|svg|tiff?|avif|heic|ico)$/i;
 
 /** App 取流得到的地址（去掉前面的 base 和令牌）：只认这一种写法（/Videos/<编号>/stream 或 original），拼回去的也只有认得的那几项。
@@ -2479,45 +2660,52 @@ function cleanFile(raw) {
   return m[1] + (q.size ? '?' + [...q.values()].join('&') : '');
 }
 
+/** 交上来的一份。没有 film：只是换一个新的登录 */
 function cleanShare(s, env) {
   if (!s || typeof s !== 'object') throw invalid();
   if (s.consent !== 1) throw new HttpError(403, 'consent_required', '还没有同意 Cuven 云端');
-  const v = s.server;
-  if (!v || typeof v !== 'object' || (v.kind !== 'emby' && v.kind !== 'jellyfin') || !is(KEY_RE, v.serverId) || !is(KEY_RE, v.userId) || !is(TOKEN_RE, v.token)) throw invalid();
+  const v = s.server, f = s.film;
+  if (!v || typeof v !== 'object' || (v.kind !== 'emby' && v.kind !== 'jellyfin') || !is(ID_RE, v.id) || !is(KEY_RE, v.serverId) || !is(KEY_RE, v.userId) || (v.token != null && !is(TOKEN_RE, v.token))) throw invalid();
   const base = cleanBase(v.base);
   if (!base) throw invalid();
-  if (!publicURL(base, env)) throw new HttpError(422, 'share_unreachable', 'Cuven 云端无法连接此服务器，无法一起看。');
-  if (!Array.isArray(s.items) || !s.items.length || s.items.length > FILM_ITEMS) throw invalid();
-  const paths = new Set(), prefix = String((s.items[0] || {}).path).slice(0, 13);
-  if (!/^ext:[0-9a-f]{8}\/$/.test(prefix)) throw invalid();
+  if (!publicURL(base, env)) throw new HttpError(422, 'share_unreachable', 'Cuven 云端无法连接此服务器，无法分享。');
+  const server = { id: v.id, kind: v.kind, base, serverId: v.serverId, userId: v.userId, token: v.token || null };
+  if (f == null && v.token) return { server };
+  const prefix = `ext:${v.id}/`, paths = new Set();
+  const path = p => { if (typeof p !== 'string' || p.length > 200 || !p.startsWith(prefix) || p.length === prefix.length || /[\p{Cc}\\]/u.test(p)) throw invalid(); return p; };
+  if (!f || typeof f !== 'object' || !word(f.title, 200) || !Array.isArray(s.items) || !s.items.length || s.items.length > FILM_ITEMS) throw invalid();
+  // 一部电影，或者一季（路径同 App 里的）
+  const film = { path: path(f.path), title: word(f.title, 200), original: word(f.original, 200) || undefined, year: whole(f.year, 3000) || undefined, tmdb: whole(f.tmdb, 1e9) || undefined,
+    overview: word(f.overview, 1000) || undefined, poster: cleanPoster(f.poster) || undefined };
   const items = s.items.map(i => {
-    if (!i || typeof i !== 'object' || typeof i.path !== 'string' || i.path.length > 200 || !i.path.startsWith(prefix) || i.path.length === prefix.length || /[\p{Cc}\\]/u.test(i.path) || paths.has(i.path)) throw invalid();
+    if (!i || typeof i !== 'object' || paths.has(path(i.path))) throw invalid();
     paths.add(i.path);
     if (!is(KEY_RE, i.item) || !is(/^[A-Za-z0-9_-]{1,80}$/, i.source)) throw invalid();
     if (i.subs != null && (!Array.isArray(i.subs) || i.subs.length > FILM_SUBS)) throw invalid();
     return { path: i.path, item: i.item, source: i.source, file: cleanFile(i.file), name: word(i.name, 255).replace(/[/\\]/g, ' '),
       container: is(/^[a-z0-9]{1,12}$/i, i.container) ? i.container.toLowerCase() : '', size: whole(i.size, 1e13) || 0,
       duration: Number.isFinite(i.duration) && i.duration > 0 ? Math.min(i.duration, 86400) : 0,
+      ep: whole(i.ep, 1e6) ?? undefined, last: whole(i.last, 1e6) ?? undefined, label: word(i.label, 100) || undefined, title: word(i.title, 200) || undefined,
       subs: (i.subs || []).map(t => {
         if (!t || whole(t.index, 9999) == null || !SUB_EXTS.has(t.ext)) throw invalid();
         return { index: t.index, ext: t.ext, lang: is(/^[A-Za-z0-9-]{1,35}$/, t.lang) ? t.lang : '', name: word(t.name, 100) };
       }) };
   });
-  return { server: { kind: v.kind, base, serverId: v.serverId, userId: v.userId, token: v.token }, items };
+  return { server, film, items };
 }
 
 /** 真的连一下：在不在、是不是这台、令牌行不行（两个小请求） */
 async function verifyShare(env, { server: v }) {
   const info = await ask(env, v.base + '/System/Info/Public', { headers: { Accept: 'application/json' } });
-  if (info && (info.code === 401 || info.code === 403 || info.wall)) throw new HttpError(422, 'share_refused', '服务器拒绝了 Cuven 云端，无法一起看。');
-  if (!info || info.code !== 200 || !info.own) throw new HttpError(422, 'share_unreachable', 'Cuven 云端无法连接此服务器，无法一起看。');
-  if (!info.data || typeof info.data.Id !== 'string' || info.data.Id.toLowerCase() !== v.serverId.toLowerCase()) throw new HttpError(422, 'share_mismatch', '连到的不是这台服务器，无法一起看。');
+  if (info && (info.code === 401 || info.code === 403 || info.wall)) throw new HttpError(422, 'share_refused', '服务器拒绝了 Cuven 云端，无法分享。');
+  if (!info || info.code !== 200 || !info.own) throw new HttpError(422, 'share_unreachable', 'Cuven 云端无法连接此服务器，无法分享。');
+  if (!info.data || typeof info.data.Id !== 'string' || info.data.Id.toLowerCase() !== v.serverId.toLowerCase()) throw new HttpError(422, 'share_mismatch', '连到的不是这台服务器，无法分享。');
   const me = await ask(env, `${v.base}/Users/${v.userId}`, { headers: { Accept: 'application/json' }, secret: pass(v.kind, v.token) });
-  if (!me || !me.own || (me.code !== 200 && ![400, 401, 403, 404].includes(me.code))) throw new HttpError(422, 'share_unreachable', 'Cuven 云端无法连接此服务器，无法一起看。');
-  if (me.code !== 200 || !me.data || String(me.data.Id).replace(/-/g, '').toLowerCase() !== v.userId.replace(/-/g, '').toLowerCase()) throw new HttpError(422, 'share_refused', '服务器拒绝了 Cuven 云端，无法一起看。');
+  if (!me || !me.own || (me.code !== 200 && ![400, 401, 403, 404].includes(me.code))) throw new HttpError(422, 'share_unreachable', 'Cuven 云端无法连接此服务器，无法分享。');
+  if (me.code !== 200 || !me.data || String(me.data.Id).replace(/-/g, '').toLowerCase() !== v.userId.replace(/-/g, '').toLowerCase()) throw new HttpError(422, 'share_refused', '服务器拒绝了 Cuven 云端，无法分享。');
 }
 
-/** 登出借来的令牌（只试两次；App 自己也会登出一次兜底） */
+/** 登出一个令牌（只试两次；App 自己也会登出一次兜底） */
 async function signOut(env, v) {
   for (let i = 0; i < 2; i++) {
     const r = await ask(env, v.base + '/Sessions/Logout', { method: 'POST', secret: pass(v.kind, v.token) });
@@ -2525,41 +2713,90 @@ async function signOut(env, v) {
   }
 }
 
-/** 占名额 → 验 → 交给房间（房间先在保管那边写上是哪个房间，才算数）。没借成的把名额还回去 */
-async function openShare(env, user, raw, media, code, put) {
+/** 我分享的 */
+async function shares(env, ctx, request, sid) {
+  const method = request.method, user = await whoami(env, request);
+  // 停止分享不用钥匙：机密没了也停得掉
+  if (sid && method === 'DELETE') return await toVault(env, user.id, 'share-drop', { sid });
   needCloud(env);
-  const share = cleanShare(raw, env);
-  if (media && !share.items.some(i => i.path === media.path)) throw invalid();
-  const r = await toVault(env, user.id, 'loan', { code });
-  if (!r.ok) return r;
-  const { lid } = await r.json(), back = () => toVault(env, user.id, 'loan-end', { lid });
-  let done;
-  try {
-    await verifyShare(env, share);
-    done = await put({ ...share, lid, uid: user.id });
-  } catch (e) {
-    await back();
-    throw e;
-  }
-  if (done.body) return json(done.body);
-  // 就在这当中关掉了 Cuven 云端、房间结束了：验过的令牌没人用了，登出。云端那边一时出错的（5xx）不登出：房间可能还用着同一个
-  await Promise.all([back(), done.res.status < 500 && signOut(env, share.server)]);
-  return done.res;
+  if (!sid && method === 'GET') return await toVault(env, user.id, 'shares');
+  if (!sid && method === 'POST') return await stay(ctx, offer(env, user, await readJSON(request)));
+  if (!sid || method !== 'PUT') return json({ error: 'not_found', message: '没有这个接口' }, 404);
+  const { days } = await readJSON(request);
+  if (!TERMS.includes(days)) throw new HttpError(400, 'bad_days', '有效期不对');
+  return await toVault(env, user.id, 'share-days', { sid, days });
 }
 
-async function roomShare(env, ctx, request, code) {
-  const user = await whoami(env, request), method = request.method;
-  const first = op => knock(env, request, user.id, knocked => askRoom(env, code, op, { uid: user.id, knocked }));
-  if (method === 'DELETE') return await first('share-end');
-  if (method !== 'PUT') return json({ error: 'not_found', message: '没有这个接口' }, 404);
+/** 分享一部（一季）。App 先不带令牌来问：有现成的登录就用它，没有的请它登录一次再来。真的连一下，连得上才算 */
+async function offer(env, user, b) {
+  const v = cleanShare(b.share, env), fresh = !!v.server.token;
+  const r = await toVault(env, user.id, 'share-ready', { server: v.server.id, userId: v.server.userId, fresh });
+  if (!r.ok) return r;
+  const { login } = await r.json(), server = fresh ? v.server : { ...v.server, token: login.token };
+  let checked = login ? login.checked : 0;
+  if (fresh || login.base !== server.base || Date.now() - checked > LOGIN_TRUST) {
+    checked = Date.now();
+    try { await verifyShare(env, { server }); } catch (e) {
+      // 存着的那个，服务器不认了：换一个新的来
+      if (!fresh && e.code === 'share_refused') throw new HttpError(409, 'login_needed', '需要重新登录此服务器');
+      throw e;
+    }
+  }
+  const put = await toVault(env, user.id, 'share-put', { server, checked, film: v.film, items: v.items, by: { name: user.name }, days: TERMS.includes(b.days) ? b.days : TERMS[0] });
+  // 就在这当中关掉了 Cuven 云端：新登录的没人用了，登出
+  if (fresh && put.status === 403) await signOut(env, server);
+  return put;
+}
+
+/** 分享给我的：打开一份（key）、全部收到过的、不要了（sid） */
+async function gifts(env, request, url, sid) {
+  const user = await whoami(env, request);
+  const box = async (op, data = {}) => (await inbox(env, user.id).fetch('https://inbox/' + op, { method: 'POST', body: JSON.stringify(data) })).json();
+  if (sid && request.method === 'DELETE') {
+    const { gone } = await box('gifts', { drop: [sid] });
+    for (const g of gone) await toVault(env, g.owner, 'share-leave', { sid: g.sid, who: user.id }).catch(() => {});
+    return json({ ok: true });
+  }
+  if (sid || request.method !== 'GET') return json({ error: 'not_found', message: '没有这个接口' }, 404);
   needCloud(env);
-  const b = await readJSON(request);
-  const check = await first('share-check');
-  if (!check.ok) return check;
-  return await stay(ctx, openShare(env, user, b.share, null, code, async share => {
-    const res = await askRoom(env, code, 'share-put', { share, knocked: true });
-    return res.ok ? { body: { ok: true } } : { res };
+  await slowly(env, 'share:' + user.id);
+  const d = url.searchParams.get('d') || '', dev = /^[A-Za-z0-9-]{8,64}$/.test(d) ? d : '';
+  const open = async at => {
+    const r = await toVault(env, at.owner, 'share-open', { sid: at.sid, who: user });
+    if (!r.ok) return { r };
+    const { share, own } = await r.json();
+    return { own, share: { ...share, own, key: await shareKey(env, at), ticket: await pack(env, '*tickets', { o: at.owner, s: at.sid, u: user.id, d: dev, e: Date.now() + TICKET_MAX }) } };
+  };
+  if (url.searchParams.has('key')) {
+    const at = await readKey(env, url.searchParams.get('key'));
+    if (!at) throw gone();
+    const { r, own, share } = await open(at);
+    if (r) return r;
+    if (!own) await box('gift', at);
+    return json({ share });
+  }
+  const list = await Promise.all((await box('gifts')).gifts.map(async g => {
+    try {
+      const { r, share } = await open(g);
+      if (share) return share;
+      // 对方停止分享了的，不再问；过期的留着（对方可能改有效期）；别的是这会儿问不出来
+      const e = r.status === 410 ? await r.json() : null;
+      return { id: g.sid, ...(e ? { gone: e.expired ? 'expired' : 'stopped' } : {}) };
+    } catch { return { id: g.sid }; }
   }));
+  const drop = list.filter(x => x.gone === 'stopped').map(x => x.id);
+  if (drop.length) await box('gifts', { drop });
+  return json({ shares: list });
+}
+
+/** 一起看换成另一份（发起人） */
+async function roomShare(env, request, code) {
+  const user = await whoami(env, request), { key } = await readJSON(request);
+  const { share, res } = await shareFor(env, user, key);
+  if (res) return res;
+  const r = await knock(env, request, user.id, knocked => askRoom(env, code, 'share-put', { uid: user.id, share, knocked }));
+  if (r.ok) await placed(env, share, code);
+  return r;
 }
 
 const FILM_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'attachment', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'private, no-store' };
@@ -2578,16 +2815,16 @@ function plain(bytes) {
   try { new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true }); return true; } catch { return false; }
 }
 
-async function film(env, ctx, request, code, n, k) {
+async function film(env, ctx, request, n, k) {
   needCloud(env);
-  const ticket = request.headers.get('X-Watch-Token') || '';
-  if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) return filmError(401, 'share_ticket', '一起看已结束。');
+  const t = await unpack(env, '*tickets', (request.headers.get('X-Watch-Token') || '').slice(0, 600));
+  if (!t || !(t.e > Date.now())) return filmError(401, 'share_ticket', '请重新打开这部影片');
   const range = k == null ? cleanRange(request.headers.get('Range')) : null;
   if (range === false) return filmError(416, 'bad_range', '无法读取这一段');
-  const g = await askRoom(env, code, 'film', { ticket, n, k });
+  const who = { sid: t.s, who: t.u, dev: t.d }, g = await toVault(env, t.o, 'film', { ...who, n, k });
   if (!g.ok) return filmError(g.status, ...Object.values(await g.json()).slice(0, 2));
   const { url, kind, token, flow, outs } = await g.json();
-  const meter = async data => (await askRoom(env, code, 'film-meter', { ...data, flow, ticket })).ok;
+  const meter = async data => (await toVault(env, t.o, 'film-meter', { ...who, ...data, flow })).ok;
   const abort = new AbortController();
   // 看的人走了：对方服务器那头也马上停
   request.signal?.addEventListener('abort', () => abort.abort());
@@ -2602,7 +2839,7 @@ async function film(env, ctx, request, code, n, k) {
     // 跳到别的主机（网盘的直链）：字幕不跟；影片一天只跟这么多家
     const far = async name => {
       if (k != null) return false;
-      const out = [...new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(code + '|' + name)))].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
+      const out = [...new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(t.s + '|' + name)))].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
       return outs.includes(out) || await meter({ bytes: 0, out });
     };
     const got = await reach(env, url, { headers, secret: pass(kind, token), timeout: 30_000, abort, far });
@@ -2665,7 +2902,7 @@ async function film(env, ctx, request, code, n, k) {
   }
 }
 
-/** 一边收一边转。每隔一会儿报一次用量：收回了、超了，对方服务器很久不出声，或者一直报不成（不知道是不是收回了），就掐断。
+/** 一边收一边转。每隔一会儿报一次用量：停止分享了、超了，对方服务器很久不出声，或者一直报不成（不知道是不是停了），就掐断。
  *  head：已经读出来的头几块；max：最多转多少 */
 async function pump(reader, writable, { abort, meter, head = [], max = Infinity }) {
   const writer = writable.getWriter();
@@ -2705,7 +2942,7 @@ async function pump(reader, writable, { abort, meter, head = [], max = Infinity 
     stop();
   } finally {
     clearInterval(timer);
-    if (asking) await within(asking, RECALL_TIMEOUT);
-    await within(meter({ bytes: bytes - told, done: true }), RECALL_TIMEOUT).catch(() => {});
+    if (asking) await within(asking, SAY_TIMEOUT);
+    await within(meter({ bytes: bytes - told, done: true }), SAY_TIMEOUT).catch(() => {});
   }
 }
