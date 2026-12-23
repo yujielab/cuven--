@@ -129,6 +129,9 @@ struct ServerNoticeSheet: View {
     @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 64
     @ScaledMetric(relativeTo: .headline) private var tick: CGFloat = 14
     @ScaledMetric(relativeTo: .headline) private var row: CGFloat = 36
+    /// 卡片宽（iPhone Duo、iPad）的时候清单多宽
+    @ScaledMetric(relativeTo: .headline) private var list: CGFloat = 320
+    @State private var wide = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -318,14 +321,18 @@ struct ServerNoticeSheet: View {
             .animation(.easeInOut(duration: 0.42).delay(beat == n ? delay : 0), value: beat)
     }
 
-    /// 在这边用得上的（清单和说法是用户定的，2026-12-24）：一行一项，只用细线隔开，两边和按钮对齐
+    /// 在这边用得上的（清单是用户定的，2026-12-24）：一行一项，只用细线隔开。
+    /// 七行写得一样长（用户要求「扩展文字让他们长度一致」）：中文都是十三个字的宽，带英文的差一点点，用字距匀到最长的那行；差得多的（别的语言）不硬撑
     private var features: some View {
-        let all = [L("Cuven Max 引擎"), L("深度训练的神经网络"), L("字幕清洗技术"), L("Apple 原生色准管理"),
-                   L("Apple 原生音频校准"), L("Cuven Max Cloud 云端扩展"), L("全部的扩展功能")]
+        let all = [L("Cuven Max 原生解码播放引擎"), L("经过反复深度训练的神经网络"), L("字幕自动清洗与乱码修复技术"), L("Apple 原生广色域与色准管理"),
+                   L("Apple 原生多声道与音频校准"), L("Cloud 云端多设备同步与扩展"), L("以及全部已经推出的扩展功能")]
+        let font = UIFont.preferredFont(forTextStyle: .headline)
+        let wide = all.map { NSAttributedString(string: $0, attributes: [.font: font]).size().width }
+        let widest = wide.max() ?? 0
         return VStack(spacing: 0) {
             ForEach(Array(all.enumerated()), id: \.offset) { i, name in
-                let at = 1.62 + Double(i) * 0.06
-                feature(name, at)
+                let at = 1.62 + Double(i) * 0.06, short = widest - wide[i]
+                feature(name, Font(font), short < widest * 0.1 ? short / CGFloat(max(1, name.count - 1)) : 0, at)
                     .overlay(alignment: .top) {
                         if i > 0 { rule(at) }
                     }
@@ -333,10 +340,11 @@ struct ServerNoticeSheet: View {
         }
     }
 
-    private func feature(_ name: String, _ at: Double) -> some View {
+    private func feature(_ name: String, _ font: Font, _ extra: CGFloat, _ at: Double) -> some View {
         reveal(HStack(spacing: 12) {
             Text(name)
-                .font(.headline)
+                .font(font)
+                .tracking(extra)
                 .foregroundStyle(.white)
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
@@ -389,6 +397,8 @@ struct ServerNoticeSheet: View {
                 .multilineTextAlignment(.center)
                 .padding(.top, 6), 1.53)
             features
+                // 卡片宽的时候两边收进来，和白的那一屏的说明一样宽（用户要求「duo上设置左右边距」）；手机上和按钮对齐
+                .frame(maxWidth: wide ? list : .infinity)
                 .padding(.top, 24)
         } button: {
             VStack(spacing: 18) {
@@ -417,6 +427,7 @@ struct ServerNoticeSheet: View {
         .padding(.bottom, 54)
         .frame(maxWidth: 460)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Bool.self) { $0.size.width > 430 } action: { wide = $0 }
     }
 
     private func title(_ t: String, _ c: Color) -> some View {
