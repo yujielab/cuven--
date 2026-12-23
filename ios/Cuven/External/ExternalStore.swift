@@ -293,6 +293,7 @@ final class ExternalStore {
         refusals[id] = nil
         ExternalPages.shared.drop(id)
         ExternalPool.shared.forget(id)
+        TrackMemory.shared.forget(server: id)
         ExternalVault.delete(user, id)
         DiskCache.remove(Self.catalogFile(id))
         save()

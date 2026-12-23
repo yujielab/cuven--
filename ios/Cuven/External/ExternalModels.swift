@@ -495,9 +495,9 @@ struct ExternalDevice: Sendable {
     var version: String
 }
 
-/// 服务器标在时间线上的一处：章节，片头从哪儿到哪儿，片尾字幕从哪儿起
+/// 服务器标在时间线上的一处：章节，片头、前情提要、广告、下集预告从哪儿到哪儿，片尾字幕从哪儿起
 struct ExternalChapter: Codable, Hashable, Sendable {
-    enum Kind: String, Codable, Sendable { case chapter, introStart, introEnd, credits }
+    enum Kind: String, Codable, Sendable { case chapter, introStart, introEnd, credits, recapStart, recapEnd, adStart, adEnd, previewStart, previewEnd }
     var kind: Kind
     /// 第几秒
     var start: Double
@@ -535,6 +535,9 @@ struct ExternalStream: Sendable {
     var chapters: [ExternalChapter] = []
     /// 文件里有哪几条音轨：服务器转码出来的只有一条，换别的要重新要一份
     var sounds: [ExternalStreamSound] = []
+    /// 服务器上的音轨、字幕怎么编号，和它记着人选过哪条（EmbyClient+Tracks）
+    var tracks: [ExternalServerTrack] = []
+    var picked: ExternalServerPick?
 
     /// 不是文件，是一份 HLS 列表（.strm 指到 m3u8 的）
     var isList: Bool { container == "hls" && url?.isFileURL == false }
@@ -602,4 +605,22 @@ struct ExternalStreamSubtitle: Hashable, Sendable {
     var isOnline = false
     /// 给听障的人看的（SDH、CC）：连音效也写着
     var isHearing = false
+    /// 在服务器上的编号
+    var index: Int?
+}
+
+/// 服务器列出来的一条（图形的、放不了的也在里面：几条、第几条都要数得对）
+struct ExternalServerTrack: Hashable, Sendable {
+    var index: Int
+    var isAudio: Bool
+    /// BCP 47；没写的是 nil
+    var lang: String?
+    /// 旁边单独的文件，不在影片里面
+    var isExternal = false
+}
+
+/// 记着的是哪条；字幕的 -1 是关着
+struct ExternalServerPick: Hashable, Sendable {
+    var audio: Int?
+    var subtitle: Int?
 }

@@ -8,4 +8,5 @@ open class AVMediaSelectionGroup: NSObject { public var options: [AVMediaSelecti
 open class AVMediaSelection: NSObject { public func selectedMediaOption(in g: AVMediaSelectionGroup) -> AVMediaSelectionOption? { nil } }
 open class AVAsset: NSObject, @unchecked Sendable { public func loadMediaSelectionGroup(for c: AVMediaCharacteristic) async throws -> AVMediaSelectionGroup? { nil } }
 @MainActor open class AVPlayerItem: NSObject { public var asset: AVAsset { AVAsset() }; public var currentMediaSelection: AVMediaSelection { AVMediaSelection() }
+    public nonisolated static let mediaSelectionDidChangeNotification = Notification.Name("media-selection")
     public func select(_ o: AVMediaSelectionOption?, in g: AVMediaSelectionGroup) {} }

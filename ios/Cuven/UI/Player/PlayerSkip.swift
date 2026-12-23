@@ -4,6 +4,8 @@ import UIKit
 
 // MARK: - 「跳过片头」「跳过片尾」「下一集」和章节
 //
+// 前情提要、广告也有各自的（Jellyfin 标的）。账户页「自动跳过片头」开着的，放到片头、前情提要自己跳过去（ExternalAutoSkip），
+// 右下出一颗「返回片头」，五秒后收起；一起看里不自己跳：不能替大家拖进度。
 // 标记是用户自己那台服务器给的（ExternalPlayback.chapters）；什么时候出、什么时候收在 ExternalMarks 里算，这里只管看着播放器。
 // 三处画面各挂同一个按钮：系统播放器（PlayerSkipChrome）、半折面板的画面、3D 光学重建（PlayerSkipButton）。
 // 点了就是 player.seek：一起看会当成本人拖了进度，大家一起跳。
@@ -15,17 +17,33 @@ final class PlayerSkip {
     static let shared = PlayerSkip()
 
     enum Kind: Equatable {
-        case intro(Double), credits, next
+        case intro(Double), recap(Double), ad(Double), credits, next
+        /// 刚自己跳过了片头：回到第几秒
+        case back(Double)
 
         var title: String {
             switch self {
             case .intro: return L("跳过片头")
+            case .recap: return L("跳过前情提要")
+            case .ad: return L("跳过广告")
+            case .back: return L("返回片头")
             case .credits: return L("跳过片尾")
             case .next: return L("下一集")
             }
         }
 
-        var symbol: String { self == .next ? "forward.end.fill" : "forward.fill" }
+        var symbol: String {
+            switch self {
+            case .next: return "forward.end.fill"
+            case .back: return "backward.fill"
+            default: return "forward.fill"
+            }
+        }
+
+        var isBack: Bool {
+            if case .back = self { return true }
+            return false
+        }
     }
 
     /// 后面接着什么：没有、下一集、这部片的下一段（片尾不在这儿，不出按钮）
@@ -54,6 +72,16 @@ final class PlayerSkip {
     @ObservationIgnored private weak var edgePlayer: AVPlayer?
     @ObservationIgnored private var notes: [NSObjectProtocol] = []
     @ObservationIgnored private var dimTask: Task<Void, Never>?
+    /// 账户页「自动跳过片头」
+    nonisolated static let autoKey = "auto_skip_intro"
+    @ObservationIgnored private var auto = ExternalAutoSkip()
+    /// 跳过以后又回来看片头的那几集：这回打开 App 不再替它跳
+    @ObservationIgnored private var refused: Set<String> = []
+    /// 自己正在跳到哪儿：这一下不算人拖的
+    @ObservationIgnored private var leap: Double?
+    /// 刚说进度跳了，还不知道跳到哪儿、是不是人拖的：到这一刻以前不自己跳
+    @ObservationIgnored private var unsure = Date.distantPast
+    @ObservationIgnored private var backTask: Task<Void, Never>?
 
     // MARK: 跟着播放器
 
@@ -67,6 +95,7 @@ final class PlayerSkip {
         path = new
         player = p
         item = it
+        if refused.contains(new) { auto.refuse() }
         guard ExternalPath.isExternal(new) else { return }
         asking = Task { [weak self] in
             let got = await ExternalPlayback.shared.chapters(new)
@@ -86,6 +115,7 @@ final class PlayerSkip {
         asking = nil
         path = nil
         list = nil
+        auto = ExternalAutoSkip()
         if !chapters.isEmpty { chapters = [] }
         if chapter != nil { chapter = nil }
         set(nil)
@@ -99,6 +129,9 @@ final class PlayerSkip {
         marks = nil
         player = nil
         item = nil
+        leap = nil
+        backTask?.cancel()
+        backTask = nil
     }
 
     private func arrange() {
@@ -116,9 +149,11 @@ final class PlayerSkip {
         notes = [
             nc.addObserver(forName: AVPlayerItem.timeJumpedNotification, object: it, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.unsure = Date().addingTimeInterval(1)
                     self?.check()
                     // 有时候说跳了的那一刻，读出来的还是旧位置
                     try? await Task.sleep(for: .milliseconds(400))
+                    self?.moved()
                     self?.check()
                 }
             },
@@ -126,11 +161,26 @@ final class PlayerSkip {
                 Task { @MainActor [weak self] in self?.check() }
             },
         ]
-        check()
+        check(fresh: true)
     }
 
-    /// 现在该出哪个
-    func check() {
+    /// 进度跳了一下，看清楚跳到哪儿了：人拖的才记
+    private func moved() {
+        unsure = .distantPast
+        guard let p = player, let it = item, p.currentItem === it, !PlayerCoordinator.shared.isPreparingStart else { return }
+        let t = p.currentTime().seconds
+        if let l = leap {
+            // 自己跳的还没跳完
+            if abs(t - l) < 2 { leap = nil }
+            return
+        }
+        auto.jumped(to: t)
+        if auto.isOver, let path { refused.insert(path) }
+        if auto.isOver, kind?.isBack == true { set(nil) }
+    }
+
+    /// 现在该出哪个。fresh：标记刚到手
+    func check(fresh: Bool = false) {
         guard let m = marks, let p = player, let it = item, p.currentItem === it else { return set(nil) }
         // 正要跳到上次的位置：先不看
         guard !PlayerCoordinator.shared.isPreparingStart else { return }
@@ -138,8 +188,15 @@ final class PlayerSkip {
         let now = m.chapter(at: t)
         if chapter != now { chapter = now }
         guard !p.isExternalPlaybackActive, !PlayerCoordinator.shared.isInPictureInPicture else { return set(nil) }
+        if leap == nil, Date() >= unsure, p.rate > 0, UserDefaults.standard.bool(forKey: Self.autoKey), !WatchParty.shared.inRoom, let r = auto.skip(at: t, m, fresh: fresh) {
+            return pass(r, p)
+        }
+        // 「返回片头」在的那几秒不换别的
+        if kind?.isBack == true { return }
         switch m.prompt(at: t) {
         case .intro(let end)?: set(.intro(end))
+        case .recap(let end)?: set(.recap(end))
+        case .ad(let end)?: set(.ad(end))
         case .credits?:
             switch after() {
             case .nothing: set(.credits)
@@ -150,17 +207,40 @@ final class PlayerSkip {
         }
     }
 
+    /// 自己跳过去，留一颗「返回片头」
+    private func pass(_ r: ClosedRange<Double>, _ p: AVPlayer) {
+        leap = r.upperBound
+        p.seek(to: CMTime(seconds: r.upperBound, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] done in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // 说跳了的那条通知可能晚一点才来
+                try? await Task.sleep(for: .seconds(1))
+                self.leap = nil
+                // 没跳完，人又拖走了
+                if !done { self.moved() }
+            }
+        }
+        set(.back(r.lowerBound))
+        backTask?.cancel()
+        backTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, !Task.isCancelled, self.kind?.isBack == true else { return }
+            self.set(nil)
+            self.check()
+        }
+    }
+
     private func set(_ k: Kind?) {
         guard k != kind else { return }
         // 按钮在、只是字换了（下一季刚问到）：不重新亮
-        let appears = kind == nil
+        let appears = kind == nil || k?.isBack == true
         kind = k
         if k == nil || appears {
             dimTask?.cancel()
             if dimmed { dimmed = false }
         }
         if let k, appears {
-            UIAccessibility.post(notification: .announcement, argument: k.title)
+            UIAccessibility.post(notification: .announcement, argument: k.isBack ? L("已跳过片头") : k.title)
             dimTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(6))
                 guard let self, !Task.isCancelled, self.kind != nil, !UIAccessibility.isVoiceOverRunning, !UIAccessibility.isSwitchControlRunning else { return }
@@ -178,7 +258,13 @@ final class PlayerSkip {
         Haptics.light()
         set(nil)
         switch k {
-        case .intro(let end): jump(p, to: end)
+        case .intro(let end), .recap(let end), .ad(let end): jump(p, to: end)
+        case .back(let start):
+            backTask?.cancel()
+            leap = nil
+            auto.refuse()
+            if let path { refused.insert(path) }
+            jump(p, to: start)
         case .next: onNext()
         case .credits:
             // 到最后一秒，让它自己放完：看完的那几步（记进度、收起播放器）照平常走

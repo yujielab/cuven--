@@ -246,6 +246,8 @@ actor ExternalReel: ReelService {
         /// 已经取回来的（认语言时读过一遍）
         var cues: [RemuxCue]?
         var place = Place.beside
+        /// 在用户服务器上的编号（ExternalTracks）
+        var index: Int?
         /// 在线找来的：不去用户的服务器取，问 Cuven 要（ExternalOnline.text）
         var fetch: (@Sendable () async -> Data?)?
     }
@@ -266,10 +268,12 @@ actor ExternalReel: ReelService {
     nonisolated let film: Film
     private nonisolated let file: ExternalFileReader
     private nonisolated let sidecars: [Sidecar]
-    private let master: String
+    private nonisolated let master: String
     /// 章节（setChapters 以后可能才有）
     private var chapters: [ExternalChapter]
     private nonisolated let texts: SidecarTexts
+    /// 两种语言并成的那条
+    private nonisolated let duet: ExternalDuet?
     /// 默认开着的是旁边那几条里的哪一条
     private nonisolated let first: Int?
     /// 能不能在本机把 DTS / TrueHD 转成 AC-3
@@ -319,11 +323,16 @@ actor ExternalReel: ReelService {
             subs += Self.listed(sidecars)
             let shown = Self.shown(subs, own: index.subs.count)
             if let shown { subs[shown].isDefault = true }
+            // 能放的几条音轨，默认的在前
+            let main = RemuxPlaylist.defaultAudio(index, transcoding: transcoding), sounds = index.audio.enumerated().filter { !$0.element.commentary }.sorted { ($0.offset == main ? -1 : $0.offset) < ($1.offset == main ? -1 : $1.offset) }
+            duet = ExternalDuet(index, beside: sidecars, shown: shown, spoken: sounds.map(\.element.lang))
+            if let duet { subs.append(duet.listed) }
             first = shown.flatMap { $0 >= index.subs.count ? $0 - index.subs.count : nil }
             master = RemuxPlaylist.master(index, transcoding: transcoding, audioName: audioName, subtitles: subs)
         } else {
             master = ""
             first = nil
+            duet = nil
         }
     }
 
@@ -455,6 +464,9 @@ actor ExternalReel: ReelService {
         case "x":
             guard let j = track, sidecars.indices.contains(j) else { throw ExternalError.notFound }
             try await Self.send(await sidecar(index, j, k), "text/vtt", reply)
+        case "d":
+            guard let duet, track == 0 else { throw ExternalError.notFound }
+            try await Self.send(try await both(duet, index, k), "text/vtt", reply)
         default:
             throw ExternalError.notFound
         }
@@ -473,7 +485,7 @@ actor ExternalReel: ReelService {
             guard index.audio.indices.contains(i) else { throw ExternalError.notFound }
             if name.first == "t" { activeRaw[i] = Date() }
             return RemuxPlaylist.audio(index, i, transcoding: transcoding)
-        case "s" where index.subs.indices.contains(i), "x" where sidecars.indices.contains(i):
+        case "s" where index.subs.indices.contains(i), "x" where sidecars.indices.contains(i), "d" where duet != nil && i == 0:
             let dir = name
             return RemuxPlaylist.subtitles(index, transcoding: transcoding) { "\(dir)/\($0).vtt" }
         default:
@@ -730,6 +742,26 @@ actor ExternalReel: ReelService {
         }
     }
 
+    /// 两种语言并成的那条：影片里的只读这一段前后那几句，旁边的整份都在
+    private nonisolated func both(_ duet: ExternalDuet, _ index: RemuxIndex, _ k: Int) async throws -> Data {
+        let (from, to) = RemuxSubtitles.window(index, k)
+        return RemuxSubtitles.vtt(try await duet.cues(from: from, to: to) { [file, texts, sidecars] s, a, b in
+            switch s {
+            case .inside(let i): return try await RemuxSubtitles.cues(index, sub: i, from: a, to: b, file) ?? []
+            case .beside(let j):
+                guard case .cues(let c)? = await texts.got(j, within: sidecars[j].fetch == nil ? 10 : 5) else { return [] }
+                return c.filter { $0.start < b && $0.end > a }
+            }
+        } times: { [texts] s in
+            switch s {
+            case .inside(let i): return ExternalDuet.times(index, i)
+            case .beside(let j):
+                guard case .cues(let c)? = await texts.got(j, within: 0) else { return nil }
+                return c.map { ($0.start, $0.end) }
+            }
+        })
+    }
+
     /// 旁边的一条、这一段的。还没取回来的先等一会儿，等不到这一段就空着，不把画面拖住
     private nonisolated func sidecar(_ index: RemuxIndex, _ j: Int, _ k: Int) async -> Data {
         switch await texts.got(j, within: sidecars[j].fetch == nil ? 10 : 5) {
@@ -742,6 +774,11 @@ actor ExternalReel: ReelService {
     }
 
     func setChapters(_ list: [ExternalChapter]) { chapters = list }
+
+    /// 菜单里的几条是服务器上的第几条
+    nonisolated func tracks(_ server: [ExternalServerTrack]) -> ExternalTracks {
+        ExternalTracks(master.components(separatedBy: "\n").filter { $0.hasPrefix("#EXT-X-MEDIA:") }, index: film.index, beside: sidecars, server: server)
+    }
 
     // MARK: MP4：原样转
 

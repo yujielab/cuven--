@@ -108,7 +108,8 @@ enum Live {
                     streams[s("name")] = t
                     out["value"] = ["url": t.url?.absoluteString ?? NSNull(), "headers": t.headers, "container": t.container, "size": t.size ?? NSNull(),
                                     "transcode": t.transcode?.absoluteString ?? NSNull(), "session": t.playSession ?? NSNull(), "item": t.item ?? NSNull(), "entry": t.entry ?? NSNull(),
-                                    "source": t.source ?? NSNull(), "duration": t.duration ?? NSNull(),
+                                    "source": t.source ?? NSNull(), "duration": t.duration ?? NSNull(), "tracks": t.tracks.map { "\($0.isAudio ? "a" : "s")\($0.index)\($0.isExternal ? "x" : "") \($0.lang ?? "-")" },
+                                    "picked": t.picked.map { [$0.audio ?? -9, $0.subtitle ?? -9] } ?? [],
                                     "subtitles": t.subtitles.map { ["url": $0.url.absoluteString, "ext": $0.ext, "lang": $0.lang ?? NSNull(), "name": $0.name ?? NSNull(),
                                                                     "forced": $0.forced, "default": $0.isDefault, "embedded": $0.isEmbedded] as [String: Any] }] as [String: Any]
                 case "sound":
@@ -124,7 +125,8 @@ enum Live {
                     let e: EmbyClient.PlaybackEvent = s("event") == "started" ? .started : s("event") == "progress" ? .progress : .stopped
                     // bare：像下载在本机的那一份，没有服务器给的会话编号
                     if c["bare"] as? Bool == true { t.playSession = ExternalStream.newSession(); streams[s("name")] = t }
-                    let wrong = await (try need(clients[who])).report(e, stream: t, position: (c["at"] as? NSNumber)?.doubleValue ?? 0, paused: c["paused"] as? Bool ?? false, length: (c["length"] as? NSNumber)?.doubleValue)
+                    let wrong = await (try need(clients[who])).report(e, stream: t, position: (c["at"] as? NSNumber)?.doubleValue ?? 0, paused: c["paused"] as? Bool ?? false, length: (c["length"] as? NSNumber)?.doubleValue,
+                                                                             audio: c["audio"] as? Int, subtitle: c["subtitle"] as? Int)
                     if let wrong { throw wrong }
                 case "trim":
                     out["value"] = EmbyClient.trimmed(s("list"))

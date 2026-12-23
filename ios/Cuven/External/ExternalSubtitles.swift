@@ -10,7 +10,7 @@ enum ExternalSubtitles {
         let list = stream.subtitles.filter { (inside || !$0.isEmbedded) && ($0.ext != "sup" || EngineCaptions.isAvailable) }
         var out = list.map { s in
             ExternalReel.Sidecar(url: s.url, headers: stream.access, ext: s.ext, lang: s.lang ?? "und",
-                                 name: files ? "" : s.name ?? "", forced: s.forced, isDefault: s.isDefault, isHearing: s.isHearing, place: s.isOnline ? .online : s.isEmbedded ? .own : .beside)
+                                 name: files ? "" : s.name ?? "", forced: s.forced, isDefault: s.isDefault, isHearing: s.isHearing, place: s.isOnline ? .online : s.isEmbedded ? .own : .beside, index: s.index)
         }
         let unknown = out.indices.filter { out[$0].lang == "und" && !list[$0].isEmbedded && !out[$0].isPicture }.prefix(8)
         for (i, cues) in await fetch(Array(unknown), of: out, http: http, duration: stream.duration, seconds: wait, goOn: false) {
@@ -96,9 +96,15 @@ enum ExternalSubtitles {
         for (i, cues) in await fetch(order.filter { list[$0].cues == nil }, of: list, http: http, duration: mp4.duration, seconds: left, goOn: true) { list[i].cues = cues }
         list.removeAll { $0.cues?.isEmpty != false }
         let shown = first()
-        return list.enumerated().map { i, s in
+        var out = list.enumerated().map { i, s in
             RemuxMP4.Text(lines: (s.cues ?? []).map(plain), lang: s.lang, name: s.name, forced: s.forced, isDefault: i == shown)
         }
+        // 两种语言并成的那条：两份都在手上了才有
+        let spoken = mp4.tracks.filter { $0.kind == "soun" }.compactMap(\.lang).map { EmbyNaming.language($0, hints: []) ?? $0 }
+        if let duet = ExternalDuet(nil, beside: list, shown: shown, spoken: spoken), case (.beside(let a), .beside(let b)) = (duet.chinese, duet.other) {
+            out.append(RemuxMP4.Text(lines: ExternalDuet.join(list[a].cues ?? [], list[b].cues ?? []).map(plain), lang: ExternalDuet.tag, name: duet.name))
+        }
+        return out
     }
 
     private static func rank(_ s: ExternalReel.Sidecar, _ isMain: Bool) -> Int {

@@ -27,22 +27,27 @@ enum RemuxSubtitles {
     /// 自己去文件里取。Cues 里写了每一块的位置就只读那几块；没写的把这一段扫一遍
     static func segment(_ index: RemuxIndex, sub i: Int, _ segment: Int, from source: RemuxSource) async throws -> Data {
         guard index.subs.indices.contains(i), (0..<index.segmentCount).contains(segment) else { return vtt([]) }
-        let s = index.subs[i], (from, to) = window(index, segment)
+        let (from, to) = window(index, segment)
+        guard let cues = try await cues(index, sub: i, from: from, to: to, source) else { return try await scan(index, i, segment, source) }
+        return vtt(cues)
+    }
+
+    /// 从 from 到 to 的几句，清洗过的。Cues 里没写每一块在哪儿的是 nil
+    static func cues(_ index: RemuxIndex, sub i: Int, from: Double, to: Double, _ source: RemuxSource) async throws -> [RemuxCue]? {
+        let s = index.subs[i]
         var picks: [Pick] = []
         for p in stride(from: 0, to: s.positions.count - 3, by: 4) {
             let pick = Pick(time: s.positions[p], duration: s.positions[p + 1], cluster: s.positions[p + 2], relative: s.positions[p + 3])
             let start = index.seconds(pick.time), end = pick.duration >= 0 ? start + index.seconds(pick.duration) : start + 10
             if start < to, end > from { picks.append(pick) }
         }
-        guard !s.positions.isEmpty, picks.allSatisfy({ $0.relative >= 0 }) else {
-            return try await scan(index, i, segment, source)
-        }
+        guard !s.positions.isEmpty, picks.allSatisfy({ $0.relative >= 0 }) else { return nil }
         var cues: [RemuxCue] = []
         for (p, b) in try await read(picks, s.number, index, source) {
             let duration = b.duration >= 0 ? b.duration : p.duration
             if let c = cue(index, s, p.time, duration, b.frames.first) { cues.append(c) }
         }
-        return vtt(SubtitleClean.clean(cues, duration: index.duration, partial: true))
+        return SubtitleClean.clean(cues, duration: index.duration, partial: true)
     }
 
     /// 从 RemuxSegment 留下来的块

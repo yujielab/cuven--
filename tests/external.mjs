@@ -468,7 +468,9 @@ async function relay() {
   const net = await new Finder({ late: 1, subs: [MAIN], texts: { '': vttOf(NET) } }).listen();
   const o = await app.ask('raw', { transcode: `${base}/videos/7/master.m3u8?k=ts&ApiKey=${secret}`, headers: { 'X-Emby-Token': secret }, duration: 36, subtitles: [{ url: `${base}/en.srt`, ext: 'srt', lang: 'en' }], online: { url: net.url, tmdb: 5, name: 'a.WEB-DL.mkv' } });
   const l = media_((await get(o.url)).text), c = await cues(new URL(l[0].URI, o.url).href);
-  ok(l.map(x => `${x.LANGUAGE} ${x.NAME} ${x.DEFAULT}`).join() === 'zh-Hans 简体中文-(智能) YES,en 英语（备用） NO' && near(c.cues, NET) && Math.abs(c.clock - 900_000) <= 9000, '转码：在线字幕也列、时间跟着画面', [l, c.clock, c.cues.slice(0, 2)]);
+  ok(l.map(x => `${x.LANGUAGE} ${x.NAME} ${x.DEFAULT}`).join() === 'zh-Hans 简体中文-(智能) YES,en 英语（备用） NO,mul 简体中文 + English NO' && near(c.cues, NET) && Math.abs(c.clock - 900_000) <= 9000, '转码：在线字幕也列、时间跟着画面', [l, c.clock, c.cues.slice(0, 2)]);
+  const both = await cues(new URL(l[2].URI, o.url).href);
+  ok(both.cues.length === NET.length && both.cues.every((x, i) => Math.abs(x[0] - NET[i][0]) < 0.01 && x[2].startsWith(NET[i][2])) && both.cues.filter(x => /\nThis is what they said/.test(x[2])).length > 12 && Math.abs(both.clock - 900_000) <= 9000, '转码：两种语言并成的那条', [both.clock, both.cues.slice(0, 3)]);
   ok(JSON.stringify(net.lists[0].q) === JSON.stringify({ kind: 'movie', id: '5', dur: '36', rel: 'web' }) && net.gets.length === 2, '转码：按编号、片长找', net.log.map(e => e.q));
   net.close();
   ok(seen.every(e => e.token === secret), '转码：令牌放在请求头里', seen.filter(e => e.token !== secret).slice(0, 3));
@@ -1172,6 +1174,44 @@ async function online() {
   s.close(); d2.close(); app.end(); dav.close();
 }
 
+/** 两种语言并成一条：影片里的两条、一条在里一条在外；跨着分段的那句两段里一样；没人选就不去取；时间对不上的只给中文 */
+async function duet() {
+  const app = new App(), unit = await app.ask('unit');
+  ok(unit.passed > 50 && !unit.wrong?.length, '并字幕、对编号的小函数', unit.error ?? unit.wrong);
+  // 每两秒一句，正好压着分段的边
+  const say = Array.from({ length: 30 }, (_, i) => [i * 2 + 0.3, i * 2 + 2.1]);
+  const zh = say.map(([a, b], i) => [a, b, `第 ${i + 1} 句：这是说话的内容`]), en = say.map(([a, b], i) => [a + 0.2, b + 0.1, `This is line number ${i + 1}`]);
+  fs.writeFileSync(at('duo.zh.srt'), srt(zh)); fs.writeFileSync(at('duo.en.srt'), srt(en)); fs.writeFileSync(at('duo.far.srt'), srt(zh.map(([a, , t]) => [a + 1.92, a + 2.18, t])));
+  const r = await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24', '-f', 'lavfi', '-i', 'sine=440:sample_rate=48000', '-i', at('duo.en.srt'), '-i', at('duo.zh.srt'), '-t', '62', '-map', '0:v', '-map', '1:a', '-map', '2:s', '-map', '3:s',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '48', '-c:a', 'aac', '-c:s', 'srt', '-metadata:s:a:0', 'language=eng', '-metadata:s:s:0', 'language=eng', '-metadata:s:s:1', 'language=chi', '-metadata:s:s:1', 'title=简体', at('duo-raw.mkv')]);
+  // 索引里要写着每句字幕在哪儿：mkvmerge 才写
+  const m = r.code ? r : await sh('mkvmerge', ['-q', '-o', at('duo.mkv'), at('duo-raw.mkv')]), one = m.code ? m : await sh('mkvmerge', ['-q', '-o', at('duo-en.mkv'), '-s', '2', at('duo-raw.mkv')]);
+  if (m.code === 'ENOENT') { app.end(); return; }
+  ok(m.code === 0 && one.code === 0, '双语：样片做得出来', [m.err, m.out, one.out]);
+  const dav = await new Dav({ 'both.mkv': at('duo.mkv'), 'en.mkv': at('duo-en.mkv'), 'zh.srt': at('duo.zh.srt'), 'far.srt': at('duo.far.srt'), 'en.srt': at('duo.en.srt'), 'film.mp4': at('film.mp4') }, { auth: 'none' }).listen();
+  const menu = async u => media_((await get(u)).text), sub = (n, lang) => ({ url: `${dav.address}/${n}`, ext: 'srt', lang }), names = l => l.map(s => `${s.LANGUAGE} ${s.NAME} ${s.DEFAULT}`).join();
+  const whole = c => c.length === 30 && c.every((x, i) => Math.abs(x[0] - zh[i][0]) < 0.01 && Math.abs(x[1] - zh[i][1]) < 0.01 && x[2] === `${zh[i][2]}\n${en[i][2]}`);
+  let o = await app.ask('raw', { url: dav.address + '/both.mkv' }), l = o.error ? [] : await menu(o.url);
+  ok(names(l) === 'en 英语 NO,zh-Hans 简体 YES,mul 简体中文 + English NO', '双语：影片里的两条', o.error ?? l);
+  let c = l[2] ? (await cues(new URL(l[2].URI, o.url).href)).cues : [];
+  ok(whole(c), '双语：时间照中文的，中文在上，跨段的两段里一样', c.slice(0, 4));
+  o = await app.ask('raw', { url: dav.address + '/en.mkv', subtitles: [sub('zh.srt', 'zh-Hans')] }); l = o.error ? [] : await menu(o.url);
+  ok(names(l) === 'en 英语 NO,zh-Hans 简体中文 YES,mul 简体中文 + English NO', '双语：一条在影片里，一条在旁边', o.error ?? l);
+  ok(!dav.log?.some(e => /zh\.srt/.test(e.url ?? e.path ?? '')), '双语：没人选就不去取');
+  c = l[2] ? (await cues(new URL(l[2].URI, o.url).href)).cues : [];
+  ok(whole(c), '双语：里外各一条', c.slice(0, 4));
+  o = await app.ask('raw', { url: dav.address + '/en.mkv', subtitles: [{ ...sub('far.srt', 'zh-Hans') }] }); l = o.error ? [] : await menu(o.url);
+  c = l[2] ? (await cues(new URL(l[2].URI, o.url).href)).cues : [];
+  ok(l.length === 3 && c.length > 25 && c.every(x => /^第 \d+ 句：这是说话的内容$/.test(x[2])), '双语：时间对不上的只给中文', [l.length, c.slice(0, 3)]);
+  // MP4：两份都在手上了才有
+  o = await app.ask('raw', { url: dav.address + '/film.mp4', subtitles: [sub('zh.srt', 'zh-Hans'), sub('en.srt', 'en')] });
+  const s = JSON.parse((await sh('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', o.url])).out || '{}').streams?.filter(x => x.codec_type === 'subtitle').map(x => x.tags?.language) ?? [];
+  const t = (await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', o.url, '-map', '0:s:2', '-f', 'srt', '-'])).out;
+  ok(s.join() === 'zho,eng,mul' && /第 1 句：这是说话的内容\r?\nThis is line number 1/.test(t), '双语：MP4 多一条轨', o.error ?? [s, t.slice(0, 200)]);
+  app.end(); dav.close();
+}
+
+if (process.env.EXTERNAL_ONLY === 'duet') { await part(duet); finish(); }
 if (process.env.EXTERNAL_ONLY === 'tracks') { await part(tracks); finish(); }
 if (process.env.EXTERNAL_ONLY === 'online') { await part(online); finish(); }
 if (process.env.EXTERNAL_ONLY === 'refused') { await part(refused); finish(); }
@@ -1181,6 +1221,7 @@ if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await Promise.all([rough, odd, post, relay, online, refused].map(part));
   await part(kept);
   await part(tracks);
+  await part(duet);
   if (LIB) await part(sound);
 }
 if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') { await part(engine); await part(discs); } await part(engineKept); }

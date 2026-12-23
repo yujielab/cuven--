@@ -70,6 +70,9 @@ actor Driver {
     private func run(_ c: [String: Any]) async throws -> [String: Any] {
         func s(_ k: String) -> String { c[k] as? String ?? "" }
         switch s("op") {
+        case "unit":
+            let r = Unit.run()
+            return ["passed": r.passed, "wrong": r.wrong]
         case "find":
             let f = try await ExternalConnect.find(ExternalKind(rawValue: s("kind"))!, address: s("address"), trusted: c["trusted"] as? String, device: device)
             found = f

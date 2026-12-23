@@ -18,6 +18,8 @@ import os
 //   「关闭」是不显示字幕。
 // 系统的自动选择可能在片源「可以播了」时又改一遍：播放器在那一刻和开播那一刻各对一次（reassert），被改了就改回来。
 // 只在开始时挑；开播以后在系统播放器里手动换的不动。
+// 排在首选项前面的：同一集换片源时人正选着的（keep）→ 这部剧、这部片上次亲手选的（TrackMemory）；
+// 首选项是「自动」的，先看用户自己的服务器上记着在别的客户端里选过哪条（server）。
 // 语言按 HLS 播放列表里的 LANGUAGE 认：Worker 给的是 BCP-47（zh / zh-Hans / zh-Hant / yue / en / ja / ko …），
 // 中文音轨按轨道名分出了粤语；字幕抽样认出繁体的已经标成 zh-Hant。直连的 MP4 是文件里写的（常是 eng / jpn 这种三个字母的）。
 
@@ -112,6 +114,13 @@ enum TrackPrefs {
     final class Picks {
         fileprivate(set) var legible: (group: AVMediaSelectionGroup, option: AVMediaSelectionOption?)?
         fileprivate(set) var audible: (group: AVMediaSelectionGroup, option: AVMediaSelectionOption)?
+        /// 没有记着的话，首选项会挑哪条（字幕的 nil：不开）。人选回了它，就不用再记着
+        fileprivate(set) var plainSubtitle: AVMediaSelectionOption?
+        fileprivate(set) var plainAudio: AVMediaSelectionOption?
+        /// 首选项（或者服务器上记着的）就是不要字幕，不是没有合适的
+        fileprivate(set) var plainOff = false
+        /// 都挑好了
+        fileprivate(set) var done = false
         /// 诊断用：只有语种标签（不带轨道名：轨道名可能带着片名、字幕组）
         var summary: String {
             let s = legible.map { "subs \($0.option.map(TrackPrefs.describe) ?? "off")" } ?? "subs -"
@@ -147,30 +156,68 @@ enum TrackPrefs {
         options.first { tag($0) == k.tag && $0.displayName == k.name } ?? options.first { tag($0) == k.tag && !isForced($0) }
     }
 
+    /// 首选项会开哪条字幕。off：说好了不开（别的「没有」只是没有合适的，系统自己选着的不去关）
+    private static func plainSubtitle(_ g: AVMediaSelectionGroup, server: Keep?) -> (option: AVMediaSelectionOption?, off: Bool) {
+        let s = subtitle
+        switch s {
+        case .off:
+            return (nil, true)
+        case .auto:
+            if server?.legibleOff == true { return (nil, true) }
+            if let l = server?.legible, let o = match(g.options, l) { return (o, false) }
+            return (autoSubtitle(g), false)
+        default:
+            // 同样对得上时，片子自带的（播放列表里排在前面）先于在线找来的（名字里写着「在线」）
+            let scored = g.options.compactMap { o -> (option: AVMediaSelectionOption, score: Int)? in
+                guard !isForced(o), let r = s.rank(tag(o)) else { return nil }
+                return (o, r * 2 + (isOnline(o) ? 1 : 0))
+            }
+            return (scored.min(by: { $0.score < $1.score })?.option ?? autoSubtitle(g), false)
+        }
+    }
+
+    /// 首选项会放哪条音轨
+    private static func plainAudio(_ g: AVMediaSelectionGroup, origin: Origin?, current: AVMediaSelectionOption?, server: Keep?) -> AVMediaSelectionOption? {
+        let a = audio, pick: AVMediaSelectionOption?
+        switch a {
+        case .auto: pick = server?.audible.flatMap { match(g.options, $0) }
+        case .natural: pick = naturalPick(g.options, origin: origin, current: current)
+        default: pick = g.options.first(where: { !isSideTrack($0) && a.matches(tag($0)) })
+        }
+        // 「自动」、对不上的：片源默认的那条（DEFAULT=YES）。没有默认的（直连的 MP4 有时没标）就不动
+        return pick ?? g.defaultOption
+    }
+
+    /// 这一条是什么样的（TrackMemory 照它记、照它找）
+    static func label(_ o: AVMediaSelectionOption, audio: Bool) -> TrackLabel {
+        TrackLabel(tag: tag(o), name: o.displayName, audio: audio,
+                   .init(forced: isForced(o), hearing: o.hasMediaCharacteristic(.transcribesSpokenDialogForAccessibility),
+                         described: o.hasMediaCharacteristic(.describesVideoForAccessibility), auxiliary: o.hasMediaCharacteristic(.isAuxiliaryContent)))
+    }
+
+    private static func recall(_ t: TrackLabel?, _ g: AVMediaSelectionGroup, audio: Bool) -> AVMediaSelectionOption? {
+        t.flatMap { $0.best(g.options.map { label($0, audio: audio) }) }.map { g.options[$0] }
+    }
+
     /// 按首选项给这个片源挑字幕和音轨，挑了就选上（「自动」也选，见文件头）。片源一挂上就调（和播放器读播放列表同时进行），
-    /// 通常赶在首帧之前挑好。origin / refresh：「自然」用的原声语种——手上已有的，和（手上的不是 TMDB 给的时候）正在重新问的那一次
+    /// 通常赶在首帧之前挑好。origin / refresh：「自然」用的原声语种——手上已有的，和（手上的不是 TMDB 给的时候）正在重新问的那一次。
+    /// chosen：这一部上次亲手选的；server：用户自己的服务器上记着的
     @MainActor
-    static func apply(to item: AVPlayerItem, picks: Picks, origin: Origin? = nil, refresh: Task<Origin?, Never>? = nil, keep: Keep? = nil) async {
-        let a = audio, s = subtitle
+    static func apply(to item: AVPlayerItem, picks: Picks, origin: Origin? = nil, refresh: Task<Origin?, Never>? = nil, keep: Keep? = nil,
+                      chosen: TrackChoice? = nil, server: Keep? = nil) async {
+        defer { picks.done = true }
         let asset = item.asset
         // 字幕先挑：不用等「自然」查原声语种
         if let g = try? await asset.loadMediaSelectionGroup(for: .legible) {
-            var pick: AVMediaSelectionOption?
-            switch s {
-            case .off:
-                pick = nil
-            case .auto:
-                pick = autoSubtitle(g)
-            default:
-                // 同样对得上时，片子自带的（播放列表里排在前面）先于在线找来的（名字里写着「在线」）
-                let scored = g.options.compactMap { o -> (option: AVMediaSelectionOption, score: Int)? in
-                    guard !isForced(o), let r = s.rank(tag(o)) else { return nil }
-                    return (o, r * 2 + (isOnline(o) ? 1 : 0))
-                }
-                pick = scored.min(by: { $0.score < $1.score })?.option ?? autoSubtitle(g)
+            let plain = plainSubtitle(g, server: server)
+            (picks.plainSubtitle, picks.plainOff) = plain
+            var pick = plain.option, off = plain.off
+            if chosen?.off == true {
+                (pick, off) = (nil, true)
+            } else if let o = recall(chosen?.subtitle, g, audio: false) {
+                (pick, off) = (o, false)
             }
             // 同一集换片源：人自己选着的照旧（对得上的话）
-            var off = s == .off
             if let k = keep {
                 if k.legibleOff {
                     pick = nil
@@ -190,25 +237,14 @@ enum TrackPrefs {
             // 别的情况（「自动」而一条中文都没有）：不开，也不去关系统选着的（强制字幕之类）
         }
         guard let g = try? await asset.loadMediaSelectionGroup(for: .audible) else { return }
-        let pick: AVMediaSelectionOption?
-        // 同一集换片源：人自己选着的那条照旧（对得上的话，不再等「自然」查原声语种）
-        if let k = keep?.audible, let o = match(g.options, k) {
-            pick = o
-        } else {
-        switch a {
-        case .auto:
-            pick = nil
-        case .natural:
-            var o = origin
-            // 重新问的那一次最多再等 2.5 秒（通常早就回来了：和取片源同时开始的）；等不到就用手上的
-            if let refresh, let fresh = await value(of: refresh, within: 2.5) { o = fresh }
-            pick = naturalPick(g.options, origin: o, current: item.currentMediaSelection.selectedMediaOption(in: g))
-        default:
-            pick = g.options.first(where: { !isSideTrack($0) && a.matches(tag($0)) })
-        }
-        }
-        // 「自动」、对不上的：片源默认的那条（DEFAULT=YES）。没有默认的（直连的 MP4 有时没标）就不动
-        guard let chosen = pick ?? g.defaultOption else { return }
+        // 同一集换片源：人自己选着的那条照旧（对得上的话，不再等「自然」查原声语种）；再是上次亲手选的
+        let known = keep?.audible.flatMap { match(g.options, $0) } ?? recall(chosen?.audio, g, audio: true)
+        var o = origin
+        // 重新问的那一次最多再等 2.5 秒（通常早就回来了：和取片源同时开始的）；等不到就用手上的
+        if known == nil, audio == .natural, let refresh, let fresh = await value(of: refresh, within: 2.5) { o = fresh }
+        let plain = plainAudio(g, origin: o, current: known == nil ? item.currentMediaSelection.selectedMediaOption(in: g) : nil, server: server)
+        picks.plainAudio = plain
+        guard let chosen = known ?? plain else { return }
         if item.currentMediaSelection.selectedMediaOption(in: g) != chosen { item.select(chosen, in: g) }
         picks.audible = (g, chosen)
     }
