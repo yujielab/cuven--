@@ -655,6 +655,32 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
     }
 
+    /// 自己的另一台设备叫这台放（ExternalStore+Summon）。正一起看着、出着错的提示时不听
+    func summoned(_ e: WatchEntry, model: AppModel) {
+        guard !WatchParty.shared.inRoom, !gaveUp, whenActive == nil, !(UIApplication.topViewController() is UIAlertController) else { return }
+        plog("asked to play by another device")
+        resume(e, model: model)
+    }
+
+    /// 自己的另一台设备当遥控器：只认那台服务器上的、正在放的这一部
+    func obey(_ o: EmbyClient.RemoteOrder, from server: String) {
+        guard let req = current, ExternalPath.server(of: req.path) == server, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
+        plog("remote: \(o)")
+        switch o {
+        case .pause: p.pause()
+        case .resume: p.play()
+        case .toggle: if p.timeControlStatus == .paused { p.play() } else { p.pause() }
+        case .seek(let t):
+            let at = max(0, t - (req.part?.before ?? 0))
+            p.seek(to: CMTime(seconds: at, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] done in
+                guard done else { return }
+                Task { @MainActor [weak self] in self?.saveProgress() }
+            }
+        case .stop:
+            if let vc = controller, vc.presentingViewController != nil { vc.dismiss(animated: true) } else { p.pause() }
+        }
+    }
+
     /// 后来才拿到的后面几集（继续观看先开播、分集列表晚一点回来）：还在放这一集就排上（半折面板的「下一集」跟着出来）；
     /// 片源还没挂上就先记着，挂上时补
     private func attachQueue(_ queue: [PlayRequest], to path: String) {

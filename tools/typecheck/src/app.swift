@@ -183,7 +183,11 @@ struct MediaSpec {
     static func trailers(for v: Video) -> [Trailer] { [] }
     static func person(_ m: CastMember) -> PersonInfo { fatalError() }
 }
-@MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var isOpen: Bool { false }; func play(_ r: PlayRequest, model: AppModel) {} }
+@MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var isOpen: Bool { false }; func play(_ r: PlayRequest, model: AppModel) {}
+    /// 被点名放的、听到的吩咐
+    var summons: [WatchEntry] = [], orders: [String] = []
+    func summoned(_ e: WatchEntry, model: AppModel) { summons.append(e) }
+    func obey(_ o: EmbyClient.RemoteOrder, from server: String) { orders.append("\(o)") } }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); var paths: [String] { [] }; func schedule() {} }
 @MainActor final class TrailerCache { static let shared = TrailerCache(); func wantHeroes(_ l: [(key: String, hls: String)]) {} }
 final class ImagePipeline: @unchecked Sendable { static let shared = ImagePipeline(); func clearDisk() {}; var diskUsage: Int64 { 0 } }

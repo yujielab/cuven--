@@ -51,7 +51,7 @@ private struct EmbySession: Decodable {
 }
 
 extension EmbyClient {
-    enum RemoteOrder: Equatable, Sendable { case pause, resume, stop, seek(Double) }
+    enum RemoteOrder: Equatable, Sendable { case pause, resume, toggle, stop, seek(Double) }
 
     /// 能叫它放片的别的设备
     func screens() async throws -> [ExternalScreen] {
@@ -71,6 +71,7 @@ extension EmbyClient {
         switch o {
         case .pause: (name, q) = ("Pause", [])
         case .resume: (name, q) = ("Unpause", [])
+        case .toggle: (name, q) = ("PlayPause", [])
         case .stop: (name, q) = ("Stop", [])
         case .seek(let t): (name, q) = ("Seek", [("SeekPositionTicks", String(Int64(max(0, t) * 10_000_000)))])
         }

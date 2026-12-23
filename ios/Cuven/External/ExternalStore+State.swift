@@ -272,7 +272,7 @@ extension ExternalStore {
     }
 
     /// 下一集在清单里还没有的那一季（刚更新的新一季）：补上，点开时再取全
-    private func grow(_ id: String, _ rows: [ExternalMark]) -> Bool {
+    func grow(_ id: String, _ rows: [ExternalMark]) -> Bool {
         var any = false
         for r in rows {
             guard let show = r.show, let n = r.season, let i = catalogs[id]?.shows.firstIndex(where: { $0.key == show }), let seasons = catalogs[id]?.shows[i].seasons,

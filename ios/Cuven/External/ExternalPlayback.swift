@@ -431,6 +431,8 @@ final class ExternalPlayback {
             if position >= end - 2 { return }
             s.over = nil
         }
+        // 跳到别处了：马上报，遥控着它的、别的设备上看着的才对得上
+        let leapt = abs(position - s.position) > 15
         s.position = position
         if let length, length.isFinite, length > 0 { s.length = length }
         if reporting !== s {
@@ -439,7 +441,7 @@ final class ExternalPlayback {
             (s.paused, s.reported, s.began) = (paused, Date(), Date())
             send(.started, s)
         // 前面的还没发完（服务器连不上、答得慢）：隔十秒报一次的先不报，不越积越多
-        } else if paused != s.paused || (Date().timeIntervalSince(s.reported) >= 10 && s.unsent == 0) {
+        } else if paused != s.paused || leapt && s.unsent < 2 || (Date().timeIntervalSince(s.reported) >= 10 && s.unsent == 0) {
             s.calls = s.calls || paused && !s.paused
             (s.paused, s.reported) = (paused, Date())
             send(.progress, s)

@@ -73,7 +73,7 @@ struct ExternalRemoteSheet: View {
     @ViewBuilder private var picker: some View {
         if let l = remote.screens {
             if l.isEmpty {
-                Text(L("在电视或其他设备上打开 Emby 或 Jellyfin，并登录同一个账户。"))
+                Text(L("在电视或其他设备上打开 Cuven Max、Emby 或 Jellyfin，并登录同一个账户。"))
                     .font(.subheadline)
                     .foregroundStyle(DSInk.secondary)
                     .fixedSize(horizontal: false, vertical: true)

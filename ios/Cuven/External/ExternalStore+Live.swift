@@ -117,6 +117,8 @@ final class ExternalLive {
         let socket = ExternalSocket()
         e.socket = socket
         socket.heard = { [weak self, weak e, weak socket] word in Task { @MainActor in if let e, let socket, e.socket === socket { self?.heard(word, on: id) } } }
+        // 连上了：告诉它这台能被点名放片（ExternalStore+Summon）
+        socket.ready = { Task { @MainActor in if let s = ExternalStore.shared.server(id) { try? await ExternalStore.shared.media(s) { try await $0.offer() } } } }
         socket.ended = { [weak e, weak socket] in Task { @MainActor in if let e, let socket, e.socket === socket { e.socket = nil } } }
         store.http(s).socket(r) { socket.start($0) }
     }
@@ -136,8 +138,19 @@ final class ExternalLive {
             let c = ExternalStore.shared.catalogs[id]
             guard grown || ids.contains(where: { c?.movie($0) != nil || c?.show($0) != nil }) else { return }
             read(id, e)
+        case .play(let item, let at, let by):
+            guard let s = own(by, id) else { return }
+            Task { await ExternalStore.shared.summoned(s, item, at: at) }
+        case .order(let o, let by):
+            if own(by, id) != nil { PlayerCoordinator.shared.obey(o, from: id) }
         case .alive: break
         }
+    }
+
+    /// 是这个账户自己说的（管理员也能点名别人的设备：不听）
+    private func own(_ by: String?, _ id: String) -> ExternalServer? {
+        guard let s = ExternalStore.shared.server(id), let me = s.userId, by == nil || by?.caseInsensitiveCompare(me) == .orderedSame else { return nil }
+        return s
     }
 
     /// 攒一下，只问变了的那几条。正放着片的，播放器关了再说
@@ -187,6 +200,9 @@ enum ExternalWord: Equatable, Sendable {
     case library([String], grown: Bool)
     /// Jellyfin 要人隔一阵说一声还在：几秒
     case alive(Double)
+    /// 别处叫这台放这个条目，从第几秒起；叫它暂停、跳、停。by：是谁说的
+    case play(String, at: Double, by: String?)
+    case order(EmbyClient.RemoteOrder, by: String?)
 
     init?(_ text: String) {
         guard let w = try? JSONDecoder().decode(Raw.self, from: Data(text.utf8)), let v = w.value else { return nil }
@@ -221,6 +237,39 @@ enum ExternalWord: Equatable, Sendable {
             }
         }
 
+        private struct Play: Decodable {
+            /// Emby 给的是数字，Jellyfin 是字
+            private struct ID: Decodable {
+                var text: String
+                init(from d: Decoder) throws {
+                    let c = try d.singleValueContainer()
+                    text = try (try? c.decode(String.self)) ?? String(c.decode(Int64.self))
+                }
+            }
+            var item: String?, at: Double, now: Bool, by: String?
+            init(from d: Decoder) throws {
+                let f = try EmbyFields(d), ids: [ID] = f.list("ItemIds", most: 1000), i = f.int("StartIndex") ?? 0
+                item = ids.indices.contains(i) ? ids[i].text : ids.first?.text
+                (at, now, by) = (Double(f.long("StartPositionTicks") ?? 0) / 10_000_000, f.text("PlayCommand") == "PlayNow", f.text("ControllingUserId"))
+            }
+        }
+
+        private struct Order: Decodable {
+            var order: EmbyClient.RemoteOrder?, by: String?
+            init(from d: Decoder) throws {
+                let f = try EmbyFields(d)
+                by = f.text("ControllingUserId")
+                switch f.text("Command") {
+                case "Pause": order = .pause
+                case "Unpause": order = .resume
+                case "PlayPause": order = .toggle
+                case "Stop": order = .stop
+                case "Seek": order = f.long("SeekPositionTicks").map { .seek(Double($0) / 10_000_000) }
+                default: break
+                }
+            }
+        }
+
         init(from d: Decoder) throws {
             let f = try EmbyFields(d), c = try d.container(keyedBy: EmbyFields.Key.self), data = EmbyFields.Key("Data")
             switch f.text("MessageType") {
@@ -230,6 +279,12 @@ enum ExternalWord: Equatable, Sendable {
             case "LibraryChanged":
                 guard let l = try? c.decode(Library.self, forKey: data) else { return }
                 value = .library(l.added + l.gone + l.changed, grown: !l.added.isEmpty || !l.gone.isEmpty)
+            case "Play":
+                guard let p = try? c.decode(Play.self, forKey: data), p.now, let i = p.item, !i.isEmpty else { return }
+                value = .play(i, at: max(0, p.at), by: p.by)
+            case "Playstate":
+                guard let o = try? c.decode(Order.self, forKey: data), let order = o.order else { return }
+                value = .order(order, by: o.by)
             case "ForceKeepAlive":
                 value = .alive(min(max((f.number("Data") ?? 60) / 2, 5), 60))
             default: break
@@ -240,8 +295,9 @@ enum ExternalWord: Equatable, Sendable {
 
 /// 一条连接。出什么错都一样：关掉，不再试
 final class ExternalSocket: @unchecked Sendable {
-    /// 说了一句；断了。建好就定下，不再改
+    /// 说了一句；连上了；断了。建好就定下，不再改
     var heard: (@Sendable (ExternalWord) -> Void)?
+    var ready: (@Sendable () -> Void)?
     var ended: (@Sendable () -> Void)?
 
     private let lock = NSLock()
@@ -300,7 +356,13 @@ final class ExternalSocket: @unchecked Sendable {
         if !was { ended?() }
     }
 
-    private func up() { lock.lock(); opened = true; lock.unlock() }
+    private func up() {
+        lock.lock()
+        let first = !opened && !over
+        opened = true
+        lock.unlock()
+        if first { ready?() }
+    }
 
     /// sure：连上过了，没有回音就是断了
     private func ping(_ t: URLSessionWebSocketTask, sure: Bool) {

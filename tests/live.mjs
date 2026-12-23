@@ -76,7 +76,10 @@ async function screen(kind, root) {
   };
   await new Promise((r, no) => { ws.onopen = r; ws.onerror = () => no(new Error('电视连不上')); });
   await call('/Sessions/Capabilities/Full', { PlayableMediaTypes: ['Video'], SupportedCommands: ['DisplayMessage'], SupportsMediaControl: true });
-  return { at, off: async () => { ws.close(); await call('/Sessions/Logout'); } };
+  // 反过来：叫 App 那一台放、暂停、跳
+  const mine = async () => (await (await fetch(base + '/Sessions', { headers: { authorization: auth(), 'x-emby-authorization': auth(), 'x-emby-token': t } })).json()).find(s => s.DeviceId !== 'cuven-screen' && s.UserName === who && s.SupportsRemoteControl);
+  const order = async q => { const s = await mine(); at.found = !!s; if (s) await call(`/Sessions/${s.Id}/Playing${q}`); };
+  return { at, order, off: async () => { ws.close(); await call('/Sessions/Logout'); } };
 }
 
 const made = [], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cuven-live-'));
@@ -92,6 +95,7 @@ try {
       // 开、关那台「电视」；问它听到过什么
       if (x.has('tv')) {
         if (x.get('tv') === 'on') tv = await screen(a.kind, a.root); else if (x.get('tv') === 'off') { await tv?.off(); tv = null; }
+        if (x.has('order')) await tv.order(x.get('order'));
         return r.end(JSON.stringify(tv?.at ?? {}));
       }
       log = [];

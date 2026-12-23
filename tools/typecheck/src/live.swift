@@ -60,6 +60,11 @@ import Observation
         T.ok(ExternalWord(#"{"MessageType":"LibraryChanged","Data":{"ItemsAdded":["1"],"ItemsUpdated":["2"],"ItemsRemoved":[],"FoldersAddedTo":["9"]}}"#) == .library(["1", "2"], grown: true), "新加的")
         T.ok(ExternalWord(#"{"MessageType":"LibraryChanged","Data":{"ItemsUpdated":["2"]}}"#) == .library(["2"], grown: false), "只改了资料")
         T.ok(ExternalWord(#"{"MessageType":"ForceKeepAlive","Data":60}"#) == .alive(30) && ExternalWord(#"{"MessageType":"ForceKeepAlive","Data":"x"}"#) == .alive(30), "要人说还在")
+        T.ok(ExternalWord(#"{"MessageType":"Play","Data":{"Id":"s","ItemIds":[25,26],"StartIndex":1,"StartPositionTicks":600000000,"PlayCommand":"PlayNow","ControllingUserId":"u"}}"#) == .play("26", at: 60, by: "u")
+             && ExternalWord(#"{"MessageType":"Play","Data":{"ItemIds":["ab"],"PlayCommand":"PlayNow"}}"#) == .play("ab", at: 0, by: nil) && ExternalWord(#"{"MessageType":"Play","Data":{"ItemIds":["ab"],"PlayCommand":"PlayLast"}}"#) == nil
+             && ExternalWord(#"{"MessageType":"Play","Data":{"ItemIds":[],"PlayCommand":"PlayNow"}}"#) == nil, "点名放片")
+        T.ok(ExternalWord(#"{"MessageType":"Playstate","Data":{"Command":"Seek","SeekPositionTicks":900000000,"ControllingUserId":"u"}}"#) == .order(.seek(90), by: "u")
+             && ExternalWord(#"{"MessageType":"Playstate","Data":{"Command":"PlayPause"}}"#) == .order(.toggle, by: nil) && ExternalWord(#"{"MessageType":"Playstate","Data":{"Command":"NextTrack"}}"#) == nil, "暂停、跳")
         T.ok(["", "x", "[]", #"{"MessageType":"Sessions","Data":[]}"#, #"{"MessageType":"UserDataChanged"}"#, #"{"MessageType":"UserDataChanged","Data":3}"#, #"{"MessageType":7}"#].allSatisfy { ExternalWord($0) == nil }, "别的、写坏的不理")
     }
 
@@ -210,7 +215,7 @@ import Observation
         store.status[b.id] = .idle
 
         // ── 叫电视放，手机当遥控器 ──
-        struct Told: Decodable { var orders: [String]?, item: String?, pos: Double?, paused: Bool? }
+        struct Told: Decodable { var orders: [String]?, item: String?, pos: Double?, paused: Bool?, found: Bool? }
         func box(_ q: String) async -> Told { (try? await URLSession.shared.data(from: URL(string: "\(env["KNOB"]!)/?tv=\(q)")!)).flatMap { try? JSONDecoder().decode(Told.self, from: $0.0) } ?? Told() }
         let screens = ExternalScreens.shared, rc = ExternalRemote(path(film), title: "Heat")!
         ok(!screens.offers(path(film)), "没见过能遥控的：菜单里没有这一项")
@@ -248,6 +253,20 @@ import Observation
         await rc.start(on: ExternalScreen(id: "nobody", name: "x", app: nil), at: 0)
         ok(await T.wait(8) { rc.current == nil && (rc.isSilent || rc.problem != nil) }, "没有动静：说一声", [rc.isSilent, rc.problem as Any])
         eyes.cancel()
+
+        // ── 反过来：别的设备叫这台放 ──
+        let me = PlayerCoordinator.shared
+        func order(_ q: String) async -> Told { await box("now&order=" + EmbyClient.escape(q)) }
+        ok(await T.wait(8) { live.isListening(a.id) }, "长连接开着")
+        await T.rest(0.5)
+        told = await order("?ItemIds=\(film)&StartPositionTicks=70000000&PlayCommand=PlayNow")
+        ok(told.found == true, "别的设备看得见这一台")
+        ok(await T.wait(8) { me.summons.last?.path == path(film) && me.summons.last?.position == 7 }, "叫它放电影，从第 7 秒起", me.summons)
+        _ = await order("?ItemIds=\(e2)&StartPositionTicks=0&PlayCommand=PlayNow")
+        ok(await T.wait(8) { me.summons.last?.seriesPath == sp && me.summons.last?.episode == 2 && me.summons.last?.position == 0 }, "叫它放一集：是哪一季第几集", me.summons.last as Any)
+        _ = await order("?ItemIds=\(film)&PlayCommand=PlayNext")
+        for q in ["/Pause", "/Unpause", "/Seek?SeekPositionTicks=90000000", "/Stop"] { _ = await order(q) }
+        ok(await T.wait(6) { me.orders == ["pause", "resume", "seek(9.0)", "stop"] } && me.summons.count == 2, "暂停、接着放、跳、停；「排在下一个」的不理", [me.orders, me.summons.count] as [Any])
         told = await box("off")
 
         // ── 移除 ──
