@@ -59,9 +59,9 @@ final class CloudNudge {
         }
     }
 
-    /// 在这台媒体服务器上看到哪儿变了（停了、标了已看）：别的设备直接去问那台服务器。没同意 Cuven Max Cloud 的一句都不说
+    /// 在这台媒体服务器上看到哪儿变了（停了、标了已看）：别的设备直接去问那台服务器。没同意 Cuven Max Cloud 的、不进云端的（Plex）一句都不说
     func tell(state server: String) {
-        guard ExternalCloud.shared.agreed else { return }
+        guard ExternalCloud.shared.agreed, ExternalStore.shared.servers.first(where: { $0.id == server })?.kind.joinsCloud != false else { return }
         tell("state:" + server)
     }
 

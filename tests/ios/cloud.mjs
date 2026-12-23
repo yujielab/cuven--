@@ -240,7 +240,9 @@ export default ({ code, cut, ok, swift }) => {
     b.model.playback.set(film("/ram/二.mkv", 333, at: 2e11)); CloudNudge.shared.heard(["progress"]); await settle(); same(b.model.playback.entries["/ram/二.mkv"]?.position, 333, "本机更新的留着")
     // 名单、分享变了：只去问那一样；断开了、换了人：不再说
     since = Net.log.count; b.cloud.quiet = .distantPast; CloudNudge.shared.heard(["servers"]); await settle(); ok(Net.log[since...].contains { $0.path == "/v1/servers" }, "名单变了：马上去拿"); let g0 = ExternalGifts.shared.asked; CloudNudge.shared.heard(["gifts", "不认得的"]); await settle(); same(ExternalGifts.shared.asked, g0 + 1, "朋友分享的变了")
-    CloudNudge.shared.peers(1); b.said = []; CloudNudge.shared.tell(state: emby.id); CloudNudge.shared.flush(); same(b.said, [["state:" + emby.id]], "只说编号"); CloudNudge.shared.alone(); CloudNudge.shared.tell("progress"); CloudNudge.shared.flush(); same(b.said.count, 1, "断开了不说")
+    CloudNudge.shared.peers(1); b.said = []; CloudNudge.shared.tell(state: emby.id); CloudNudge.shared.flush(); same(b.said, [["state:" + emby.id]], "只说编号")
+    var px = emby; px.id = "pppppppp"; px.kind = .plex; ExternalStore.shared.servers.append(px); b.said = []; CloudNudge.shared.tell(state: px.id); CloudNudge.shared.flush(); same(b.said, [], "Plex 不进云端：一句都不说"); ExternalStore.shared.servers.removeLast(); b.said = [[]]
+    CloudNudge.shared.alone(); CloudNudge.shared.tell("progress"); CloudNudge.shared.flush(); same(b.said.count, 1, "断开了不说")
     b.sync.lastPull = Date().addingTimeInterval(-15); since = Net.log.count; b.sync.appActive(); await settle(); ok(Net.log.count > since, "刚才还有别的设备开着：回到前台离上次十秒就再拉"); CloudNudge.shared.clear(); b.sync.lastPull = Date().addingTimeInterval(-15); since = Net.log.count; b.sync.appActive(); await settle(); same(Net.log.count, since, "只有一台的：照旧一分钟")
     a.use()
 
