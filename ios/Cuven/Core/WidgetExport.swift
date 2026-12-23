@@ -127,7 +127,7 @@ final class WidgetExport {
             guard out.count < 6 else { break }
             let line = PlayerPanelData.remainingLabel(e)
             if let sp = e.seriesPath {
-                guard let s = model.series.first(where: { $0.path == sp }), seen.insert("s:" + sp).inserted else { continue }
+                guard let s = model.season(path: sp), seen.insert("s:" + sp).inserted else { continue }
                 let wide = model.seriesWideArt(s)
                 // 进度里存的是中文片名：按现在的界面语言现算（AppModel.displayTitle）
                 out.append(Pick(item: WidgetItem(id: "s:" + sp, title: model.displayTitle(e), line: line,

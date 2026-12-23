@@ -583,6 +583,9 @@ enum Route: Hashable {
     case shortWatch(ShortWatchTarget)
     /// 一家平台的整页：全部片单、分类、横幅（用户要求 2026-12-16「确保所有平台的api接口都用上」）
     case shortPlatform(String)
+    /// 自己的媒体服务器（UI/ServerViews.swift）：一台、它的一个媒体库
+    case server(String)
+    case serverLibrary(String, ExternalRoot)
 }
 
 /// 「全部影片」下面「电影 ›」「剧集 ›」打开的分类页（用户要求：可立即播放、可申请各自一页，电视剧和电影分开，UI 和布局照专区）。

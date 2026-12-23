@@ -1,0 +1,423 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking        // 只有 Linux 上测的时候要
+#endif
+
+/// 媒体服务器上有什么。**不整库读**（用户要求 2026-12-23「不要扫库应该用高效的办法对这种大型emby库」）：公开的大服务器动辄几十万部，
+/// 一页页全取来要几分钟，片库也装不下，还把别人的服务器拖慢。和它们自家的客户端一样，用到什么问什么：
+/// · 打开 App：最新加入的一小批（newest）；
+/// · 翻一个库：翻到哪儿取到哪儿，先后交给服务器排（page）；
+/// · 搜索：把字发过去，让它自己找（search）；想知道有没有某一部，拿 TMDB 编号问（matching）；
+/// · 点开一部：这一部的全部资料，剧还有哪几季（movies、shows、seasons），点到哪一季再取那一季的集（episodes）。
+/// 列表里的一条只要画卡片用得着的几样（brief）：每部的音视频轨、演员、简介服务器都得现查，一页几十部加起来就慢了
+extension EmbyClient {
+    /// 一页几条
+    static let pageSize = 60
+
+    // MARK: 有哪些库
+
+    /// 只要放电影、剧集的，和不分种类的（混合）
+    func libraries() async throws -> [ExternalRoot] {
+        let old = "/Users/\(try account())/Views"
+        var d: Data
+        if kind == .jellyfin {
+            // 10.8 还没有 /UserViews
+            do { d = try await call("GET", "/UserViews", [("userId", userId ?? "")]) } catch ExternalError.notFound { d = try await call("GET", old) }
+        } else {
+            d = try await call("GET", old)
+        }
+        let p: EmbyPage = try Self.decode(d)
+        return p.items.compactMap { i in
+            // 频道、播放列表也列在这里，没写种类的不一定是混合库
+            guard ["CollectionFolder", "UserView", "Folder"].contains(i.type ?? "Folder") else { return nil }
+            let type: String
+            switch (i.collection ?? "").lowercased() {
+            case "movies": type = "movies"
+            case "tvshows": type = "tvshows"
+            case "", "mixed", "unknown": type = "mixed"
+            default: return nil
+            }
+            return ExternalRoot(id: i.id, name: i.name ?? "", type: type)
+        }
+    }
+
+    /// 选好的那几个库现在的编号：管理员把库删了重建，编号就变了，按名字认。一个都没有了是 notFound。
+    /// 空的 = 全部，还是空的；用户在服务器上藏起来过几个库的，换成没藏的那几个——整台一起问会把藏起来的也带出来
+    func resolve(_ roots: [ExternalRoot]) async throws -> [ExternalRoot] {
+        if roots.isEmpty {
+            do {
+                guard (try Self.decode(try await call("GET", "/Users/\(try account())")) as EmbyUser).hides else { return [] }
+            } catch ExternalError.notFound { return [] } catch ExternalError.forbidden { return [] } catch ExternalError.badResponse { return [] }
+        }
+        let now = try await libraries()
+        if roots.isEmpty {
+            // 全藏起来了：给空的就又成了「整台」
+            if now.isEmpty { throw ExternalError.notFound }
+            return now
+        }
+        var out: [ExternalRoot] = []
+        for r in roots { if let m = now.first(where: { $0.id == r.id }) ?? now.first(where: { $0.name == r.name && $0.type == r.type }), !out.contains(m) { out.append(m) } }
+        if out.isEmpty { throw ExternalError.notFound }
+        return out
+    }
+
+    // MARK: 一小批、一页页
+
+    /// 最新加入的电影、最近更新的剧，各最多 limit 部。roots 是空的 = 整台一起问，两个请求就够
+    func newest(in roots: [ExternalRoot], limit: Int) async throws -> (movies: [ExternalMovie], shows: [ExternalShow]) {
+        let asks: [(root: String?, shows: Bool)] = Self.places(roots, true).map { ($0, false) } + Self.places(roots, false).map { ($0, true) }
+        let got = try await two(asks) { a in
+            try await self.list([("SortBy", a.shows ? "DateLastContentAdded,DateCreated,SortName" : "DateCreated,SortName"), ("SortOrder", "Descending")]
+                + Self.within(a.root), a.shows ? "Series" : "Movie", limit: limit).titles
+        }
+        var seen = Set<String>(), movies: [ExternalMovie] = [], shows: [ExternalShow] = []
+        for (a, l) in zip(asks, got) {
+            for m in l.compactMap(\.movie) where seen.insert(m.key).inserted { movies.append(m) }
+            guard a.shows else { continue }
+            // 按最近添了集的排的，可是 Emby 不说是哪天添的：至少不比排在后面的早，照这个补上，和别处的片子合在一起时先后才对
+            var latest = "", own: [ExternalShow] = []
+            for var s in l.compactMap(\.show).reversed() {
+                latest = max(latest, s.added ?? "")
+                s.added = latest.isEmpty ? nil : latest
+                own.append(s)
+            }
+            for s in own.reversed() where seen.insert(s.key).inserted { shows.append(s) }
+        }
+        movies.sort { ($0.added ?? "", $1.key) > ($1.added ?? "", $0.key) }
+        shows = Self.stable(shows) { ($0.added ?? "") > ($1.added ?? "") }
+        return (Array(movies.prefix(limit)), Array(shows.prefix(limit)))
+    }
+
+    /// 一个库（nil = 整台）里从第 at 部起的一页
+    func page(in root: ExternalRoot?, sort: ExternalSort, at: Int, limit: Int = EmbyClient.pageSize) async throws -> ExternalPage {
+        let types = root?.type == "movies" ? "Movie" : root?.type == "tvshows" ? "Series" : "Movie,Series"
+        let by: String
+        switch sort {
+        case .added: by = types == "Series" ? "DateLastContentAdded,DateCreated,SortName" : "DateCreated,SortName"
+        case .released: by = "PremiereDate,ProductionYear,SortName"
+        case .rating: by = "CommunityRating,SortName"
+        case .name: by = "SortName"
+        }
+        return try await list([("SortBy", by), ("SortOrder", sort == .name ? "Ascending" : "Descending")] + Self.within(root?.id), types, at: at, limit: limit)
+    }
+
+    /// 某一年的、某几种类型的（片库的年份页、类型页接着往下翻时用），新加入的在前
+    func page(in root: ExternalRoot?, years: [Int], genres: [String], movies: Bool, shows: Bool, at: Int, limit: Int = EmbyClient.pageSize) async throws -> ExternalPage {
+        var q = [("SortBy", "DateCreated,SortName"), ("SortOrder", "Descending")] + Self.within(root?.id)
+        if !years.isEmpty { q.append(("Years", years.map(String.init).joined(separator: ","))) }
+        if !genres.isEmpty { q.append(("Genres", genres.joined(separator: "|"))) }
+        return try await list(q, [movies ? "Movie" : nil, shows ? "Series" : nil].compactMap { $0 }.joined(separator: ","), at: at, limit: limit)
+    }
+
+    // MARK: 找
+
+    /// 按名字找。Emby 只认每个词的开头（搜「地球」找不到「流浪地球」），Jellyfin 中间的也认
+    func search(_ text: String, in roots: [ExternalRoot], limit: Int = 30) async throws -> [ExternalTitle] {
+        try await each(roots) { root, types in
+            try await self.list([("SearchTerm", text)] + Self.within(root), types, limit: limit, patient: false).titles
+        }
+    }
+
+    /// 这几部这台服务器上有没有：有 TMDB 编号的按编号找。Emby 一次能问几十个；Jellyfin 不能按编号问，拿片名去搜、再对编号，只问前几部
+    func matching(_ wanted: [ExternalWanted], in roots: [ExternalRoot], full: Bool = false) async throws -> [ExternalTitle] {
+        guard !wanted.isEmpty else { return [] }
+        let known = wanted.filter { $0.tmdb != nil }
+        var out: [ExternalTitle] = []
+        if kind != .jellyfin, !known.isEmpty {
+            for movies in [true, false] {
+                let ids = known.filter { $0.isMovie == movies }.compactMap(\.tmdb).prefix(100)
+                guard !ids.isEmpty else { continue }
+                // 电影和剧的编号是两本账，数字会一样：分开问。不认这样问的会把整个库给回来，再对一遍
+                out += try await two(Self.places(roots, movies)) { root in
+                    try await self.list([("AnyProviderIdEquals", ids.map { "tmdb.\($0)" }.joined(separator: ","))] + Self.within(root),
+                                        movies ? "Movie" : "Series", limit: 100, full: full, patient: false).titles
+                }.flatMap { $0 }.filter { t in t.tmdb.map(ids.contains) ?? false }
+            }
+        }
+        // 只能按名字找的：Jellyfin，和没有编号的。每部、每个名字、每个库各一句，摊开来问：一样最多两个同时
+        let named = (kind == .jellyfin ? wanted : wanted.filter { $0.tmdb == nil }).prefix(4)
+        let asks: [(ExternalWanted, String, String?)] = named.flatMap { w in Self.calls(w.names).flatMap { name in Self.places(roots, w.isMovie).map { (w, name, $0) } } }
+        for l in try await two(asks, { w, name, root in
+            try await self.list([("SearchTerm", name)] + Self.within(root), w.isMovie ? "Movie" : "Series", limit: 12, patient: false).titles.filter { w.isSame($0) }
+        }) { out += l }
+        var seen = Set<String>()
+        out = out.filter { seen.insert($0.key).inserted }
+        guard full, kind == .jellyfin || !named.isEmpty else { return out }
+        // 上面搜来的是简要的：再按编号取一次全的
+        let brief = Set(out.filter(\.isBrief).map(\.key))
+        guard !brief.isEmpty else { return out }
+        let whole = Dictionary((try await titles(Array(brief))).map { ($0.key, $0) }) { a, _ in a }
+        return out.compactMap { brief.contains($0.key) ? whole[$0.key] : $0 }
+    }
+
+    // MARK: 按编号取
+
+    /// 这几部的资料。没有了的不在里面。brief：只要列表用的那几样（看看还在不在、改过没有）
+    func titles(_ ids: [String], brief: Bool = false) async throws -> [ExternalTitle] {
+        let chunks = stride(from: 0, to: ids.count, by: 100).map { Array(ids[$0..<min($0 + 100, ids.count)]) }
+        // 一部片有几个版本的，Jellyfin 的列表里只有当头的那个：10.8 上别的几个种类写的是 Video
+        let types = kind == .jellyfin ? "Movie,Series,Video" : "Movie,Series"
+        let out = try await two(chunks) { try await self.list([("Ids", $0.joined(separator: ","))], types, limit: $0.count, full: !brief).titles }.flatMap { $0 }
+        guard kind == .jellyfin else { return out }
+        // 新的连这样也不给：看到一半的那一份，后来添了更清楚的、不当头了，得拿它的编号单独问，不然就当成没有了
+        let there = Set(out.map(\.key)), lack = Array(ids.filter { !there.contains($0) }.prefix(100))
+        return out + (try await two(lack) { try await self.one($0, full: !brief) }).compactMap { $0 }
+    }
+
+    private func one(_ id: String, full: Bool) async throws -> ExternalTitle? {
+        do {
+            let i: EmbyItem = try Self.decode(try await call("GET", "/Items/\(Self.escape(id))", [("userId", try account())], limit: Self.large, turns: 2))
+            return title(i, ["Movie", "Series", "Video"], full)
+        } catch ExternalError.notFound { return nil } catch ExternalError.badResponse { return nil }          // 10.8 没有这样问的
+    }
+
+    /// 一部剧有哪几季。没有能放的集的季不要
+    func seasons(of show: String) async throws -> [ExternalSeason] {
+        _ = try account()
+        let d = try await call("GET", "/Shows/\(Self.escape(show))/Seasons",
+                               [("UserId", userId ?? ""), ("Fields", "ChildCount,DateCreated,ProviderIds,ProductionYear"), ("EnableUserData", "false"),
+                                ("EnableImageTypes", "Primary"), ("ImageTypeLimit", "1"), ("IsMissing", "false")], limit: Self.large, turns: 2)
+        var out: [ExternalSeason] = [], unknown: ExternalSeason?
+        for i in (try Self.decode(d) as EmbyPage).items where i.type == nil || i.type == "Season" {
+            // 有的老版本不说几集：当有。没有资料的季，Jellyfin 写的年份是文件的日期，不要
+            let one = ExternalSeason(number: i.number ?? 0, key: i.id, name: i.name, year: i.ids.isEmpty ? nil : i.year, added: Self.date(i.created),
+                                     count: i.children ?? 1, episodes: [], poster: image(i.id, "Primary", i.primary, 780))
+            guard one.count > 0 else { continue }
+            if i.number == nil {
+                if unknown == nil { unknown = one }
+            } else if let k = out.firstIndex(where: { $0.number == one.number }) {
+                // 同一季分成了两个条目（「Season 1」和「Season 01」）：并成一季，取集的时候按季号取。海报、年份哪个有用哪个的
+                out[k].key = nil
+                out[k].count += one.count
+                out[k].name = out[k].name ?? one.name
+                out[k].year = out[k].year ?? one.year
+                out[k].poster = out[k].poster ?? one.poster
+                out[k].added = [out[k].added, one.added].compactMap { $0 }.max()
+            } else {
+                out.append(one)
+            }
+        }
+        // 没写第几季的：只有它就当第 1 季，不然放进特别篇那一格
+        if var one = unknown {
+            let used = Set(out.map(\.number))
+            one.number = used.isEmpty ? 1 : !used.contains(0) ? 0 : !used.contains(1) ? 1 : (used.max() ?? 0) &+ 1
+            out.append(one)
+        }
+        return out.sorted { $0.number < $1.number }
+    }
+
+    /// 一季里的每一集
+    func episodes(show: ExternalShow, season: ExternalSeason) async throws -> [ExternalEpisode] {
+        _ = try account()
+        var q = [("UserId", userId ?? ""), ("Fields", "Overview,MediaSources,AlternateMediaSources,Path"), ("EnableUserData", "false"),
+                 ("EnableImageTypes", "Primary"), ("ImageTypeLimit", "1"), ("IsMissing", "false")]
+        q.append(season.key.map { ("SeasonId", $0) } ?? ("Season", String(season.number)))
+        let d = try await call("GET", "/Shows/\(Self.escape(show.key))/Episodes", q, limit: Self.large, timeout: 60, turns: 2)
+        let all = (try Self.decode(d) as EmbyPage).items.filter { !$0.isVirtual && !Self.files($0).isEmpty }
+        // 「在季里显示特别篇」开着时，这一季里还夹着第 0 季的几集，集号会撞
+        let own = all.filter { $0.parentNumber == nil || $0.parentNumber == season.number || $0.season != nil && $0.season == season.key }
+        var best: [Int: (item: EmbyItem, source: EmbySource, pixels: Int)] = [:], order: [Int] = []
+        var spare = (all.compactMap(\.number).max() ?? 0) &+ 1
+        for i in own.isEmpty ? all : own {
+            // 同一集有几份的（几个版本，或者放重了）取清楚的那份；一个文件里有两集的按头一集算
+            guard let s = Self.files(i).max(by: { Self.pixels($0) < Self.pixels($1) }) else { continue }
+            let n = i.number ?? spare
+            if i.number == nil { spare &+= 1 }
+            if let b = best[n], b.pixels >= Self.pixels(s) { continue }
+            if best[n] == nil { order.append(n) }
+            best[n] = (i, s, Self.pixels(s))
+        }
+        return order.sorted().compactMap { n in
+            guard let (i, s, _) = best[n] else { return nil }
+            let first = kind == .jellyfin ? s.id == nil || s.id == i.id : s.item == nil || s.item == i.id
+            let label = show.title + String(format: " S%02dE%02d", season.number, n)
+            guard let f = file(s, item: i.id, key: i.id, first: first, label: label, year: nil) else { return nil }
+            // 没有资料的，名字就是文件名（有几份的，是其中哪一份的说不准）
+            let files = Self.files(i).flatMap { [$0.name ?? "", EmbyNaming.stem($0.path)] }
+            let name = i.name.flatMap { files.contains($0) ? nil : $0 }
+            return ExternalEpisode(number: n, name: name, overview: i.overview, still: image(i.id, "Primary", i.primary, 780), runtime: Self.minutes(i.ticks ?? s.ticks), file: f)
+        }
+    }
+
+    // MARK: 问一页
+
+    /// Emby 要带着用户问（/Users/…/Items），不然几个版本不并在一起
+    func items() throws -> String {
+        let u = try account()
+        return kind == .jellyfin ? "/Items" : "/Users/\(u)/Items"
+    }
+
+    /// 还没播的、缺的集是空壳，不要
+    func user(_ q: [(String, String)]) -> [(String, String)] {
+        q + (kind == .jellyfin ? [("userId", userId ?? ""), ("isMissing", "false"), ("collapseBoxSetItems", "false")] : [("GroupItemsIntoCollections", "false")])
+    }
+
+    private static let light = "ProviderIds,Genres,OriginalTitle,DateCreated,DateLastMediaAdded,Path"
+        + ",ProductionYear,PremiereDate,CommunityRating,Container,Width,Height"          // 这一行 Emby 要点名才给，Jellyfin 的几个本来就给
+    private static let whole = light + ",Overview,People,MediaSources,AlternateMediaSources"
+
+    private static func within(_ root: String?) -> [(String, String)] { root.map { [("ParentId", $0)] } ?? [] }
+
+    /// 要去哪几个库里找电影（剧）：放不了这一种的库不问。没选 = 整台问一次
+    private static func places(_ roots: [ExternalRoot], _ movies: Bool) -> [String?] {
+        roots.isEmpty ? [nil] : roots.filter { $0.type != (movies ? "tvshows" : "movies") }.map(\.id)
+    }
+
+    /// 拿去搜的名字，最多两个：写法一样的（中文名就是原名）只搜一次；只有标点的不搜，服务器会把整个库给回来
+    private static func calls(_ names: [String]) -> [String] {
+        var seen = Set([""])
+        return Array(names.filter { seen.insert(TitleText.bare($0)).inserted }.prefix(2))
+    }
+
+    /// 不数一共多少（EnableTotalRecordCount=false）：几十万部的库，数一遍比取这一页还慢
+    /// patient：可以慢慢等、断了再试一次的；搜索时人在看着，连不上就快点说
+    private func list(_ asked: [(String, String)], _ types: String, at: Int = 0, limit: Int, full: Bool = false, patient: Bool = true) async throws -> ExternalPage {
+        var q = asked + [("Recursive", "true"), ("IncludeItemTypes", types), ("Limit", String(limit)), ("Fields", full ? Self.whole : Self.light),
+                         ("EnableUserData", "false"), ("EnableTotalRecordCount", "false"), ("EnableImageTypes", "Primary,Backdrop,Logo"), ("ImageTypeLimit", "1")]
+        if at > 0 { q.append(("StartIndex", String(at))) }
+        let p: EmbyPage = try Self.decode(try await call("GET", try items(), user(q), limit: Self.large, timeout: patient ? 40 : 20, turns: patient ? 2 : 1))
+        let wanted = types.split(separator: ",").map(String.init)
+        return ExternalPage(titles: p.items.compactMap { title($0, wanted, full) },
+                            next: p.count > 0 ? at + p.count : nil)          // 有的反代限制一页的条数：按它给的往后走，取到空的才算完
+    }
+
+    private func title(_ i: EmbyItem, _ wanted: [String], _ full: Bool) -> ExternalTitle? {
+        guard i.type.map(wanted.contains) ?? (wanted.count == 1) else { return nil }
+        return (i.type ?? wanted[0]) == "Series" ? show(i, full).map { .show($0) } : movie(i, full).map { .movie($0) }
+    }
+
+    /// 每个库各问一次（没选 = 整台问一次），结果接起来
+    private func each(_ roots: [ExternalRoot], _ ask: @escaping @Sendable (String?, String) async throws -> [ExternalTitle]) async throws -> [ExternalTitle] {
+        guard !roots.isEmpty else { return try await ask(nil, "Movie,Series") }
+        var seen = Set<String>()
+        return try await two(roots) { try await ask($0.id, $0.type == "movies" ? "Movie" : $0.type == "tvshows" ? "Series" : "Movie,Series") }
+            .flatMap { $0 }.filter { seen.insert($0.key).inserted }
+    }
+
+    /// 最多两个同时：服务器常常就是家里的 NAS，一边还在放片
+    private func two<A: Sendable, B: Sendable>(_ list: [A], _ work: @escaping @Sendable (A) async throws -> B) async throws -> [B] {
+        try await withThrowingTaskGroup(of: (Int, B).self) { g in
+            var out = [B?](repeating: nil, count: list.count), next = 0
+            for i in 0..<min(2, list.count) { g.addTask { (i, try await work(list[i])) }; next += 1 }
+            while let (i, b) = try await g.next() {
+                out[i] = b
+                let j = next
+                if j < list.count { g.addTask { (j, try await work(list[j])) }; next += 1 }
+            }
+            return out.compactMap { $0 }
+        }
+    }
+
+    /// 一样大的照原来的先后
+    private static func stable<T>(_ l: [T], _ before: (T, T) -> Bool) -> [T] {
+        l.enumerated().sorted { before($0.element, $1.element) || !before($1.element, $0.element) && $0.offset < $1.offset }.map(\.element)
+    }
+
+    // MARK: 电影
+
+    private func movie(_ i: EmbyItem, _ full: Bool) -> ExternalMovie? {
+        let (title, year) = EmbyNaming.title(i.name ?? EmbyNaming.stem(i.path), year: i.year ?? Self.year(i.premiere) ?? EmbyNaming.year(in: i.path))
+        guard !i.isVirtual, !title.isEmpty else { return nil }
+        var out = ExternalMovie(key: i.id, title: title, original: i.original == title ? nil : i.original, year: year, tmdb: Self.tmdb(i), imdb: Self.imdb(i),
+                                rating: Self.rating(i), runtime: Self.minutes(i.ticks), genres: i.genres.isEmpty ? nil : i.genres,
+                                images: images(i), added: Self.date(i.created), files: [])
+        guard full else {
+            // 列表里不问有几个版本、是什么音视频轨：文件名和条目自己写着的分辨率先用着，点开再取全的
+            out.brief = true
+            out.files = [ExternalFile(key: i.id, name: EmbyNaming.file(i, label: title, year: year), size: i.own.flatMap(Self.size),
+                                      container: i.own.map(EmbyNaming.container) ?? "mkv", item: i.id, disc: i.own?.isDisc == true ? true : nil)]
+            return out
+        }
+        var sources = Self.files(i)
+        guard !sources.isEmpty else { return nil }
+        // 问的是哪一个条目，那个版本就在最前：路径（观看进度跟着它）认的是条目的编号。Emby 4.7 不说哪一份是哪个条目，看是哪个文件
+        if let n = sources.firstIndex(where: { ($0.item ?? $0.id) == i.id }) ?? sources.firstIndex(where: { $0.item == nil && i.path != nil && $0.path == i.path }) {
+            sources.insert(sources.remove(at: n), at: 0)
+        }
+        var seen = Set<String>()
+        out.files = sources.enumerated().compactMap { n, s in file(s, item: i.id, key: i.id, first: n == 0, label: title, year: year) }.filter { seen.insert($0.key).inserted }
+        out.runtime = Self.minutes(i.ticks ?? sources[0].ticks)
+        out.overview = i.overview
+        out.director = i.people.first { $0.type == "Director" }?.name
+        out.people = people(i, 12)
+        return out
+    }
+
+    /// 能放的那几份：光盘的空壳不算
+    private static func files(_ i: EmbyItem) -> [EmbySource] { i.sources.filter { !$0.isPlaceholder } }
+
+    private func file(_ s: EmbySource, item: String, key: String, first: Bool, label: String, year: Int?) -> ExternalFile? {
+        guard first || s.id != nil else { return nil }
+        return ExternalFile(key: first ? key : "\(key)~\(s.id ?? "")", name: EmbyNaming.file(s, label: label, year: year), size: Self.size(s),
+                            container: EmbyNaming.container(s), item: s.item ?? (first ? key : item), source: s.id, disc: s.isDisc ? true : nil)
+    }
+
+    /// .strm 的大小 Jellyfin 报的是那个小文本文件的
+    static func size(_ s: EmbySource) -> Int64? { s.size.flatMap { $0 > 4096 ? $0 : nil } }
+
+    private static func pixels(_ s: EmbySource) -> Int {
+        guard let v = s.streams.first(where: { $0.type == "Video" }) else { return 0 }
+        return min(max(v.width ?? 0, 0), 100_000) * min(max(v.height ?? 0, 0), 100_000)
+    }
+
+    // MARK: 剧
+
+    /// 有哪几季不在这里：点开再问（seasons）
+    private func show(_ i: EmbyItem, _ full: Bool) -> ExternalShow? {
+        let (title, year) = EmbyNaming.title(i.name ?? EmbyNaming.last(i.path), year: i.year ?? Self.year(i.premiere) ?? EmbyNaming.year(in: i.path))
+        guard !title.isEmpty else { return nil }
+        return ExternalShow(key: i.id, title: title, original: i.original == title ? nil : i.original, year: year, tmdb: Self.tmdb(i), imdb: Self.imdb(i),
+                            overview: i.overview, rating: Self.rating(i), genres: i.genres.isEmpty ? nil : i.genres, people: people(i, 12), images: images(i),
+                            added: Self.date(i.updated) ?? Self.date(i.created), seasons: [], brief: full ? nil : true)
+    }
+
+    // MARK: 零碎
+
+    /// 图不用登录就能取，地址里不放令牌。要多宽的由用的地方改（ExternalImages.sized）
+    private func image(_ id: String, _ type: String, _ tag: String?, _ width: Int) -> String? {
+        tag.map { "\(base)/Items/\(Self.escape(id))/Images/\(type)?tag=\(Self.escape($0))&maxWidth=\(width)&quality=90" }
+    }
+
+    private func images(_ i: EmbyItem) -> ExternalImages? {
+        let m = ExternalImages(poster: image(i.id, "Primary", i.primary, 780), backdrop: image(i.id, "Backdrop/0", i.backdrop, 1280), logo: image(i.id, "Logo", i.logo, 500))
+        return m.poster == nil && m.backdrop == nil && m.logo == nil ? nil : m
+    }
+
+    private func people(_ i: EmbyItem, _ most: Int) -> [ExternalPerson]? {
+        let l = i.people.filter { $0.type == "Actor" }.prefix(most).map { p in ExternalPerson(name: p.name, role: p.role, image: p.id.flatMap { image($0, "Primary", p.tag, 300) }) }
+        return l.isEmpty ? nil : Array(l)
+    }
+
+    /// 值里偶尔夹着别的（「438631-dune」）；TmdbCollection 是系列的编号，不能当成它
+    private static func tmdb(_ i: EmbyItem) -> Int? {
+        let own = (i.ids["tmdb"] ?? i.ids["themoviedb"]).flatMap { Int($0.trimmingCharacters(in: .whitespaces).prefix { $0.isNumber }) }
+        return own.flatMap { $0 > 0 ? $0 : nil } ?? EmbyNaming.tmdb(in: i.path) ?? EmbyNaming.tmdb(in: i.name)
+    }
+
+    private static func imdb(_ i: EmbyItem) -> String? {
+        i.ids["imdb"].flatMap { $0.hasPrefix("tt") && $0.count > 6 && $0.dropFirst(2).allSatisfy(\.isNumber) ? $0 : nil }
+    }
+
+    private static func rating(_ i: EmbyItem) -> Double? { i.rating.flatMap { $0 > 0 && $0 <= 10 ? $0 : nil } }
+    static func minutes(_ ticks: Int64?) -> Int? { ticks.flatMap { $0 > 0 ? Int(($0 / 600_000_000) + ($0 % 600_000_000 >= 300_000_000 ? 1 : 0)) : nil }.flatMap { $0 > 0 ? $0 : nil } }
+    private static func year(_ s: String?) -> Int? { s.flatMap { Int($0.prefix(4)) }.flatMap { $0 > 1870 ? $0 : nil } }
+
+    // MARK: 时间
+
+    /// 服务器给的带着 7 位小数（「2026-12-22T20:08:34.8006199Z」），App 的日期格式器不认：去掉
+    static func date(_ s: String?) -> String? {
+        guard let s, s.count >= 19, !s.hasPrefix("0001") else { return nil }
+        let head = String(s.prefix(19)), tail = s.dropFirst(19).drop { $0 == "." || $0.isNumber }
+        guard head.dropFirst(4).first == "-", head.dropFirst(10).first == "T" else { return nil }
+        if tail.isEmpty || tail == "Z" || tail == "+00:00" { return head + "Z" }
+        return formatter("yyyy-MM-dd'T'HH:mm:ssXXXXX").date(from: head + tail).map { formatter("yyyy-MM-dd'T'HH:mm:ss'Z'").string(from: $0) }
+    }
+
+    private static func formatter(_ format: String) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = format
+        return f
+    }
+}

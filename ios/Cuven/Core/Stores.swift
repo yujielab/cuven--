@@ -291,6 +291,8 @@ final class WatchlistStore {
         } else {
             items.insert(WatchItem(key: key, kind: kind, added: Date()), at: 0)
             removed[key] = nil
+            // 媒体服务器上翻到的、搜到的：收进清单，下次打开还在
+            if ExternalPath.isExternal(key) { ExternalStore.shared.adopt(key) }
         }
         saveRemoved()
         save(upload: !ExternalPath.isExternal(key))
@@ -513,6 +515,10 @@ final class AppModel {
     @ObservationIgnored private(set) var ownVideos: [Video] = []
     @ObservationIgnored private(set) var ownSeries: [Series] = []
     @ObservationIgnored private var shelf = ExternalShelf()
+    /// 翻服务器的库、搜索时看到的外接影片的资料（路径 → 资料）：没并进片库，只给它们的卡片和详情页用（host）。
+    /// 剧集的另外也放进 seriesMetas（好些页直接按目录读它）
+    private(set) var guestMetas: [String: Meta] = [:]
+    @ObservationIgnored private var guestSeriesMetas: [String: Meta] = [:]
     var heroes: [Hero] = []
     var metaReady = false
     /// 演员弹层「在资料库中搜索」：要搜的词。根视图看到就换到「搜索」标签，搜索页填进搜索框后清掉
@@ -554,6 +560,8 @@ final class AppModel {
     @ObservationIgnored private var dataVersion = 0
     @ObservationIgnored private var derivedVersion = -1
     @ObservationIgnored private var cachedMovies: [Video] = []
+    /// TMDB 编号 → cachedMovies 里第几张
+    @ObservationIgnored private var cachedSlots: [Int: Int] = [:]
     @ObservationIgnored private var cachedYearGroups: [(year: Int, videos: [Video])] = []
     @ObservationIgnored private var cachedPicks: (version: Int, seed: UInt32, list: [Video])?
 
@@ -651,7 +659,7 @@ final class AppModel {
         let list = playback.continueWatching.filter { e in
             // 外接的：那台服务器删掉了、那一部没有了就不列（清单在本机，不用等取到）。下载好的照样列
             guard ExternalPath.isExternal(e.path) else { return true }
-            let listed = e.seriesPath.map { sp in series.contains { $0.path == sp } } ?? (video(path: e.path) != nil)
+            let listed = e.seriesPath.map { season(path: $0) != nil } ?? (video(path: e.path) != nil)
             return listed || Precache.shared.item(path: e.path)?.isWhole == true
         }
         guard libraryFetched, seriesFetched, !ownVideos.isEmpty, !ownSeries.isEmpty else { return Array(list.prefix(20)) }
@@ -737,8 +745,58 @@ final class AppModel {
 
     /// 外接的剧集点开过的，问到的全量资料（字标、演员）也按路径存在 seriesPair 里；它没有的拿服务器自己给的补
     private func mergedSeriesMetas(english: Bool) -> [String: Meta] {
-        let own = seriesPair.merged(english: english)
-        return shelf.seriesMetas.isEmpty ? own : own.merging(shelf.seriesMetas) { ExternalShelf.merge($1, $0) }
+        var all = seriesPair.merged(english: english)
+        if !shelf.seriesMetas.isEmpty { all.merge(shelf.seriesMetas) { ExternalShelf.merge($1, $0) } }
+        if !guestSeriesMetas.isEmpty { all.merge(guestSeriesMetas) { a, _ in a } }
+        return all
+    }
+
+    /// 翻库、搜索时看到的（ExternalStore.host）：片库里没有的才记
+    func host(_ s: ExternalShelf) {
+        var films = guestMetas
+        for (p, m) in s.metas where metas[p] == nil { films[p] = m }
+        if films.count > 12_000 { films = s.metas }
+        if films != guestMetas { guestMetas = films }
+        guard !s.seriesMetas.isEmpty else { return }
+        for (p, m) in s.seriesMetas { guestSeriesMetas[p] = m }
+        var all = seriesMetas
+        for (p, m) in s.seriesMetas where all[p] == nil { all[p] = m }
+        if all.count != seriesMetas.count { seriesMetas = all }
+    }
+
+    // MARK: 同一部片、同一部剧在几处都有
+
+    /// 片库里的一季（连同没有列出来的：别处有同一季，见 ExternalShelf.seasons）
+    func season(path: String) -> Series? {
+        if let s = series.first(where: { $0.path == path }) ?? shelf.series.first(where: { $0.path == path }) { return s }
+        // 整部剧当一张卡时加进想看的，点开过以后换成了一季一季的
+        return ExternalPath.tv(path).flatMap { $0.season == nil ? season(ofShow: path) : nil }
+    }
+
+    /// 媒体服务器上的一部剧（ext:…/tv/编号）在片库里是哪一张卡：同一部剧别处也有的，就是别处那张
+    func season(ofShow path: String) -> Series? {
+        let mine = shelf.series.filter { $0.path == path || $0.path.hasPrefix(path + "/") }
+        guard let first = mine.first else { return nil }
+        let key = showKey(first)
+        return uniqueSeries.first { showKey($0) == key } ?? mine.dropFirst().reduce(first) { Self.preferredSeason($1, over: $0) ? $1 : $0 }
+    }
+
+    /// 同一季的几处来源：片库自己的、几台服务器上的。只有一处的就是它自己
+    func sources(of s: Series) -> [Series] {
+        guard !s.isWhole, !shelf.series.isEmpty else { return [s] }
+        let key = showKey(s), slot = s.isExternal ? s.seasonSlot : max(1, s.seasonSlot)
+        var seen = Set<String>()
+        let all = (ownSeries + shelf.series).filter { x in
+            !x.isWhole && (x.isExternal ? x.seasonSlot : max(1, x.seasonSlot)) == slot && showKey(x) == key && seen.insert(x.path).inserted
+        }
+        return all.contains { $0.path == s.path } ? all : [s] + all
+    }
+
+    /// 这个文件在片库里由哪张卡代表：同一部片几份文件只出一张卡（derive）
+    func lead(of v: Video) -> Video {
+        derive()
+        if let id = metas[v.metaKey]?.id, let i = cachedSlots[id], i < cachedMovies.count { return cachedMovies[i] }
+        return shelf.lead[v.path].flatMap { video(path: $0) } ?? v
     }
 
     /// 外接的那份换了：加了、删了服务器，读到新的清单，资料问到了
@@ -1358,9 +1416,9 @@ final class AppModel {
         if let hit = fullMetaCache[v.metaKey], hit.lang == lang { return hit }
         if v.isExternal {
             // 外接的只按编号问；没有编号的就是那台服务器自己给的那份
-            guard let base = metas[v.path], let id = base.id, id > 0,
+            guard let base = meta(v), let id = base.id, id > 0,
                   let found = try? await APIClient.shared.tmdb(query: "", year: nil, type: "movie", id: id, full: true, lang: lang)
-            else { return fullMetaCache[v.path] ?? metas[v.path] }
+            else { return fullMetaCache[v.path] ?? meta(v) }
             let m = ExternalShelf.merge(base, found)
             fullMetaCache[v.path] = m
             return m
@@ -1383,7 +1441,7 @@ final class AppModel {
     /// settled = 是 TMDB 给的原始语言；不是（按原名猜的、或者不知道：老 Worker、存在本机的旧结果）就值得重新问一次
     /// key：Video.metaKey（片库自己的是文件名，外接的是路径）
     func audioOrigin(name key: String, seriesPath: String?) -> (origin: TrackPrefs.Origin?, settled: Bool) {
-        let found: [Meta?] = seriesPath.map { [seriesMetas[$0]] } ?? [fullMetaCache[key], metas[key]]
+        let found: [Meta?] = seriesPath.map { [seriesMetas[$0]] } ?? [fullMetaCache[key], metas[key] ?? guestMetas[key]]
         for m in found { if let o = TrackPrefs.origin(of: m), o.fromTMDB { return (o, true) } }
         for m in found { if let o = TrackPrefs.origin(of: m) { return (o, false) } }
         return (nil, false)
@@ -1393,7 +1451,7 @@ final class AppModel {
     func refreshAudioOrigin(name: String, seriesPath: String?) async -> TrackPrefs.Origin? {
         if !DemoData.enabled, originAsked.insert(seriesPath ?? name).inserted {
             if let sp = seriesPath {
-                if let s = series.first(where: { $0.path == sp }) { await ensureSeriesMeta(s, force: true) }
+                if let s = season(path: sp) { await ensureSeriesMeta(s, force: true) }
             } else if ExternalPath.isExternal(name) {
                 if let v = video(path: name) { _ = await fullMeta(for: v) }
             } else if let r = try? await APIClient.shared.metaBatch([name], full: true, lang: ContentLanguage.current), let hit = r[name], let meta = hit {
@@ -1408,24 +1466,24 @@ final class AppModel {
 
     // MARK: 取用
 
-    func meta(_ v: Video) -> Meta? { metas[v.metaKey] }
+    func meta(_ v: Video) -> Meta? { metas[v.metaKey] ?? (v.isExternal ? guestMetas[v.path] : nil) }
 
     /// 给人看的片名（跟界面语言走：英文界面优先英文片名）
     func title(_ v: Video) -> String {
-        if let t = metas[v.metaKey]?.displayTitle, !t.isEmpty { return t }
+        if let t = meta(v)?.displayTitle, !t.isEmpty { return t }
         return FileName.title(v.name)
     }
 
     /// 服务器给的中文片名，和界面语言无关。存进观看记录、发给一起看的人的用这个：老版本、别的设备、别人那边认的都是它
     func rawTitle(_ v: Video) -> String {
-        if let t = metas[v.metaKey]?.title, !t.isEmpty { return t }
+        if let t = meta(v)?.title, !t.isEmpty { return t }
         return FileName.title(v.name)
     }
 
     /// 要存下来、发出去的片名：按路径在片库里找到那一部，用它的中文名；找不到用给的那个
     func storedTitle(path: String, seriesPath: String?, fallback: String) -> String {
         if let sp = seriesPath {
-            if let s = series.first(where: { $0.path == sp }) { return seriesMetas[sp]?.title ?? s.name }
+            if let s = season(path: sp) { return seriesMetas[sp]?.title ?? s.name }
         } else if let v = video(path: path) {
             return rawTitle(v)
         }
@@ -1435,7 +1493,7 @@ final class AppModel {
     /// 反过来：存下来的、别人发来的片名换成现在界面语言的。片库里找不到（被移走了、对方的片库不一样）用给的那个
     func displayTitle(path: String, seriesPath: String?, fallback: String) -> String {
         if let sp = seriesPath {
-            if let s = series.first(where: { $0.path == sp }) { return s.displayTitle(seriesMetas[sp]) }
+            if let s = season(path: sp) { return s.displayTitle(seriesMetas[sp]) }
         } else if let v = video(path: path) {
             return title(v)
         }
@@ -1448,7 +1506,7 @@ final class AppModel {
     }
 
     func year(_ v: Video) -> Int? {
-        if let y = metas[v.metaKey]?.year, let n = Int(y.prefix(4)) { return n }
+        if let y = meta(v)?.year, let n = Int(y.prefix(4)) { return n }
         return FileName.year(v.name)
     }
 
@@ -1548,6 +1606,7 @@ final class AppModel {
             out.append(v)
         }
         cachedMovies = out
+        cachedSlots = slot
         var by: [Int: [Video]] = [:]
         for v in out { if let y = year(v) { by[y, default: []].append(v) } }
         cachedYearGroups = by.keys.sorted(by: >).map { ($0, by[$0]!) }
@@ -1572,7 +1631,7 @@ final class AppModel {
 
     /// 同一部片的所有文件（4K / 1080p 等不同版本）
     func versions(of v: Video) -> [Video] {
-        guard let id = metas[v.metaKey]?.id else {
+        guard let id = meta(v)?.id else {
             // 没认出来的外接影片：同一部的几份是一起记着的
             guard v.isExternal else { return [v] }
             let lead = shelf.lead[v.path] ?? v.path
@@ -1860,7 +1919,7 @@ final class AppModel {
 
     /// 素材表的键：认出了 TMDB 编号的按编号（同一部片的 4K / 1080p 等版本共用一份），没认出的按文件路径
     func atvArtKey(_ v: Video) -> String {
-        if let id = metas[v.metaKey]?.id { return "m\(id)" }
+        if let id = meta(v)?.id { return "m\(id)" }
         return v.path
     }
 
@@ -2662,65 +2721,12 @@ final class AppModel {
         return a
     }
 
-    // MARK: 搜索
+    // MARK: 搜索（LibrarySearch.swift）
 
-    struct SearchHit: Identifiable, Hashable {
-        enum Kind: Hashable { case movie(Video), series(Series) }
-        var kind: Kind
-        var title: String
-        var subtitle: String
-        var image: URL?
-        var score: Int
-        var id: String {
-            switch kind { case .movie(let v): return "m:" + v.path; case .series(let s): return "s:" + s.path }
-        }
-    }
-
-    func search(_ raw: String) -> [SearchHit] {
-        let q = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return [] }
-        func score(_ keys: [String?]) -> Int {
-            var best = 0
-            for k in keys.compactMap({ $0?.lowercased() }) where !k.isEmpty {
-                if k == q { best = max(best, 100) }
-                else if k.hasPrefix(q) { best = max(best, 80) }
-                else if k.contains(q) { best = max(best, 60) }
-            }
-            return best
-        }
-        var hits: [SearchHit] = []
-        for v in movies {
-            let m = metas[v.metaKey]
-            var s = score([m?.title, m?.en, m?.originalTitle, FileName.title(v.name)])
-            if s == 0, let y = year(v), String(y) == q { s = 40 }
-            guard s > 0 else { continue }
-            let sub = [year(v).map { String($0) }, m?.genres?.prefix(2).joined(separator: " · ")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            // 海报地址排完序、只剩前 80 条以后再算（要跑正则换尺寸；输入一个字母能命中上千部，每打一个字都算一遍会卡）
-            hits.append(SearchHit(kind: .movie(v), title: title(v), subtitle: sub.isEmpty ? L("电影", "kind") : sub,
-                                  image: nil, score: s))
-        }
-        var showHits: [SearchHit] = []
-        for se in series {
-            let m = seriesMetas[se.path]
-            var s = score([se.title, se.zh, se.en, m?.title, m?.en, se.folder])
-            if s == 0, se.year == q { s = 40 }
-            guard s > 0 else { continue }
-            // 不写集数（用户要求全局去掉计数）
-            let sub = [se.year, se.seasonText].compactMap { $0 }.joined(separator: " · ")
-            showHits.append(SearchHit(kind: .series(se), title: se.displayTitle(m), subtitle: sub,
-                                      image: TMDBImage.url(m?.poster ?? m?.posterClean, "w185"), score: s + 1))
-        }
-        // 同一部剧只出一行（用户反馈重复影片）：别的季在详情页的季菜单里切
-        hits += dedupeShows(showHits) { h in
-            if case .series(let s) = h.kind { return s }
-            return nil
-        }
-        return hits.sorted { $0.score != $1.score ? $0.score > $1.score : $0.title < $1.title }.prefix(80).map { h in
-            guard case .movie(let v) = h.kind else { return h }
-            var out = h
-            out.image = thumbArt(v)
-            return out
-        }
+    /// 片名索引（TitleIndexer）是照哪一份片库建的
+    var titleKey: String {
+        derive()
+        return "\(dataVersion)-\(series.count)-\(seriesMetas.count - guestSeriesMetas.count)"
     }
 
     /// 清除缓存：片库清单与影片信息（Caches/cuven）、接口回包（URLCache.shared）、海报和剧照（图片管线的磁盘缓存，以前漏了）。

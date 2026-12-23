@@ -15,7 +15,7 @@ extension ExternalKind {
 }
 
 /// 推进去的两页共用的外框：和「我的」同一种底，标题在导航栏里
-private struct ExternalPage<Content: View>: View {
+private struct ServerSettingsFrame<Content: View>: View {
     let title: String
     let tint: Color
     @ViewBuilder var content: () -> Content
@@ -56,7 +56,7 @@ struct ExternalServersView: View {
     private var store: ExternalStore { .shared }
 
     var body: some View {
-        ExternalPage(title: L("我的服务器"), tint: tint) {
+        ServerSettingsFrame(title: L("我的服务器"), tint: tint) {
             if !store.servers.isEmpty {
                 AccountCard {
                     ForEach(store.servers) { s in
@@ -127,9 +127,17 @@ struct ExternalServerView: View {
     var body: some View {
         // 移除的那一下它已经不在名单里了，这一页还在往回收
         let s = store.servers.first { $0.id == id }
-        ExternalPage(title: s?.name ?? "", tint: tint) {
+        ServerSettingsFrame(title: s?.name ?? "", tint: tint) {
             if let s {
                 AccountCard {
+                    if s.kind.isMediaServer {
+                        NavigationLink(value: Route.server(s.id)) {
+                            AccountRow(icon: "rectangle.grid.2x2", title: L("浏览")) { AccountChevron() }
+                        }
+                        .buttonStyle(AccountRowPress())
+                        .accessibilityIdentifier("server-browse")
+                        AccountDivider()
+                    }
                     Button { name = s.name; renaming = true } label: {
                         AccountRow(icon: "pencil", title: L("名称")) { AccountValue(s.name) }
                     }

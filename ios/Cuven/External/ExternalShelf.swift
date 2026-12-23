@@ -9,6 +9,8 @@ extension Video {
 
 extension Series {
     var isExternal: Bool { ExternalPath.isExternal(path) }
+    /// 媒体服务器上还没点开过的剧：不知道有哪几季，先拿整部剧当一张卡。点开问到了，换成要看的那一季
+    var isWhole: Bool { season == nil && isExternal }
     /// 在季菜单里排第几、和谁算同一季。片库自己的 0 是目录没写第几季（当第 1 季）；外接的 0 是特别篇，排在最后
     var seasonSlot: Int { isExternal && season == 0 ? .max : season ?? 0 }
 }
@@ -21,8 +23,8 @@ struct ExternalShelf: Codable, Equatable, Sendable {
     /// 路径 → 资料。片库自己的按文件名记；外接的文件名可能重（几个文件夹里都叫 movie.mkv），一律按路径
     var metas: [String: Meta] = [:]
     var seriesMetas: [String: Meta] = [:]
-    /// 没认出 TMDB 编号的电影有几份文件时：每一份 → 规格最高的那一份（卡片只放它，别的在详情页的版本里）。
-    /// 认得出编号的不用记，片库本来就按编号归到一起
+    /// 没认出 TMDB 编号的电影有几份文件时（几台服务器上同名、同年的也算同一部）：每一份 → 规格最高的那一份
+    /// （卡片只放它，别的在详情页的版本里）。认得出编号的不用记，片库本来就按编号归到一起
     var lead: [String: String] = [:]
     /// 是哪个 Cuven 账户的（ExternalStore.owner）：存在本机的那一份，换了人登录就不认
     var owner = ""
@@ -31,24 +33,26 @@ struct ExternalShelf: Codable, Equatable, Sendable {
 
     var isEmpty: Bool { videos.isEmpty && series.isEmpty }
 
-    static func build(_ list: [(server: ExternalServer, catalog: ExternalCatalog)], book: ExternalBook, english: Bool) -> ExternalShelf {
-        var out = ExternalShelf()
+    /// films、shows：片库里已经有资料的。没有编号的，和其中哪一部同名同年就当成那一部
+    static func build(_ list: [(server: ExternalServer, catalog: ExternalCatalog)], book: ExternalBook, english: Bool,
+                      films: [String: Meta] = [:], shows: [String: Meta] = [:]) -> ExternalShelf {
+        var out = ExternalShelf(), alike: [String: [Video]] = [:]
+        let same = ExternalSame(list.map(\.catalog), book, films, shows)
         for (server, catalog) in list {
             for m in catalog.movies {
-                let meta = Self.meta(m, book: book, english: english)
+                let id = known(m.tmdb) ?? book.id(.movie, m.title, m.year) ?? same.id(.movie, m.title, m.original, m.year)
+                let meta = Self.meta(m, id: id, book: book, english: english)
                 let files = m.files.map { f in
                     Video(name: f.name, path: ExternalPath.file(server.id, f.key), size: f.size, modified: f.modified, added: m.added ?? f.modified)
                 }
                 for v in files { out.metas[v.path] = meta }
                 out.videos += files
-                if (meta.id ?? 0) <= 0, files.count > 1 {
-                    let best = files.dropFirst().reduce(files[0]) { AppModel.higherSpec($1, than: $0) ? $1 : $0 }
-                    for v in files where v.path != best.path { out.lead[v.path] = best.path }
-                }
+                if id == nil { alike[m.year.map { "\(TitleText.bare(m.title))|\($0)" } ?? "\(server.id)/\(m.key)", default: []] += files }
             }
             for s in catalog.shows {
-                let meta = Self.meta(s, book: book, english: english)
-                for n in s.seasons where n.count > 0 {
+                let id = known(s.tmdb) ?? book.id(.tv, s.title, s.year) ?? same.id(.tv, s.title, s.original, s.year)
+                let meta = Self.meta(s, id: id, book: book, english: english), seasons = s.seasons.filter { $0.count > 0 }
+                for n in seasons {
                     let path = ExternalPath.season(server.id, s.key, n.number)
                     var one = Series(id: path, path: path, title: s.title, en: s.original, season: n.number,
                                      year: (n.year ?? s.year).map(String.init) ?? "", episodes: n.count, full: true, added: n.added ?? s.added ?? "")
@@ -58,20 +62,40 @@ struct ExternalShelf: Codable, Equatable, Sendable {
                     out.series.append(one)
                     out.seriesMetas[path] = meta
                 }
+                if seasons.isEmpty, server.kind.isMediaServer {
+                    let path = ExternalPath.show(server.id, s.key)
+                    var one = Series(id: path, path: path, title: s.title, en: s.original, season: 0, year: s.year.map(String.init) ?? "",
+                                     episodes: 0, full: true, added: s.added ?? "")
+                    one.season = nil; one.seasonLabel = nil; one.episodes = nil; one.total = nil
+                    one.tmdbId = meta.id
+                    out.series.append(one)
+                    out.seriesMetas[path] = meta
+                }
             }
+        }
+        for files in alike.values where files.count > 1 {
+            let best = files.dropFirst().reduce(files[0]) { AppModel.higherSpec($1, than: $0) ? $1 : $0 }
+            for v in files where v.path != best.path { out.lead[v.path] = best.path }
         }
         out.videos.sort { $0.addedKey > $1.addedKey }
         out.series.sort { ($0.added ?? "") > ($1.added ?? "") }
         return out
     }
 
-    /// 片库自己已经有的季不再列一份：详情页的季菜单里会出现两个「第 1 季」。外接的集数更多才留着。
-    /// 几台服务器都有同一季的，留集数多的那份（一样多留先加的服务器的）
+    /// 片库自己已经有的季不再列一份：外接的集数更多才留着。几台服务器都有同一季的，留集数多的那份（一样多留先加的服务器的）。
+    /// 没列的那几份在详情页的季菜单里还能换过去（AppModel.sources）
     static func seasons(_ list: [Series], besides own: [Series]) -> [Series] {
         func key(_ s: Series) -> String? {
-            guard let id = s.tmdbId, id > 0 else { return nil }
+            guard let id = s.tmdbId, id > 0, !s.isWhole else { return nil }
             // 片库自己的目录没写第几季时记的是 0，其实是第 1 季；外接的 0 是特别篇
             return "\(id)|\(s.isExternal ? s.season ?? 1 : max(1, s.season ?? 1))"
+        }
+        // 整部剧当一张卡的：这部剧的季别处已经有了就不用它；几台都有的只留一张
+        let there = Set((own + list.filter { !$0.isWhole }).compactMap { s in s.tmdbId.flatMap { $0 > 0 ? $0 : nil } })
+        var whole = Set<Int>()
+        let list = list.filter { s in
+            guard s.isWhole, let id = s.tmdbId, id > 0 else { return true }
+            return !there.contains(id) && whole.insert(id).inserted
         }
         var best: [String: Int] = [:]
         for s in own { if let k = key(s) { best[k] = max(best[k] ?? 0, s.episodes ?? 0) } }
@@ -91,8 +115,7 @@ struct ExternalShelf: Codable, Equatable, Sendable {
 
     // MARK: 资料
 
-    static func meta(_ m: ExternalMovie, book: ExternalBook, english: Bool) -> Meta {
-        let id = known(m.tmdb) ?? book.id(.movie, m.title, m.year)
+    static func meta(_ m: ExternalMovie, id: Int?, book: ExternalBook, english: Bool) -> Meta {
         var own = Meta(id: id, title: m.title, en: m.original, year: m.year.map(String.init), poster: m.images?.poster,
                        backdrop: m.images?.backdrop, logo: m.images?.logo, overview: m.overview, rating: m.rating, type: "movie",
                        runtime: m.runtime, genres: ExternalGenre.chinese(m.genres))
@@ -102,8 +125,7 @@ struct ExternalShelf: Codable, Equatable, Sendable {
         return merge(own, id.flatMap { book.meta(.movie, $0, english: english) })
     }
 
-    static func meta(_ s: ExternalShow, book: ExternalBook, english: Bool) -> Meta {
-        let id = known(s.tmdb) ?? book.id(.tv, s.title, s.year)
+    static func meta(_ s: ExternalShow, id: Int?, book: ExternalBook, english: Bool) -> Meta {
         var own = Meta(id: id, title: s.title, en: s.original, year: s.year.map(String.init), poster: s.images?.poster,
                        backdrop: s.images?.backdrop, logo: s.images?.logo, overview: s.overview, rating: s.rating, type: "tv",
                        genres: ExternalGenre.chinese(s.genres))
@@ -140,6 +162,47 @@ struct ExternalShelf: Codable, Equatable, Sendable {
         if (m.genreNames ?? []).isEmpty { m.genreNames = own.genreNames }
         if (m.cast ?? []).isEmpty { m.cast = own.cast }
         return m
+    }
+}
+
+/// 没有编号的那几部是不是别处已经认得出的：同一种、同名（中文名、原名都算）、同一年（差一年也算）。
+/// 名字和年份都一样、编号却有两个的，分不清，不认
+struct ExternalSame {
+    private var ids: [String: Int] = [:]
+    private let isNeeded: Bool
+
+    init(_ list: [ExternalCatalog], _ book: ExternalBook, _ films: [String: Meta], _ shows: [String: Meta]) {
+        // 都有编号的（多半是这样）：不用算
+        isNeeded = list.contains { c in
+            c.movies.contains { ExternalShelf.known($0.tmdb) == nil && book.id(.movie, $0.title, $0.year) == nil }
+                || c.shows.contains { ExternalShelf.known($0.tmdb) == nil && book.id(.tv, $0.title, $0.year) == nil }
+        }
+        guard isNeeded else { return }
+        for c in list {
+            for m in c.movies { add(.movie, [m.title, m.original], m.year, ExternalShelf.known(m.tmdb)) }
+            for t in c.shows { add(.tv, [t.title, t.original], t.year, ExternalShelf.known(t.tmdb)) }
+        }
+        for m in films.values where m.type != "tv" { add(.movie, [m.title, m.en, m.originalTitle], m.year.flatMap { Int($0.prefix(4)) }, ExternalShelf.known(m.id)) }
+        for m in shows.values { add(.tv, [m.title, m.en, m.originalTitle], m.year.flatMap { Int($0.prefix(4)) }, ExternalShelf.known(m.id)) }
+    }
+
+    private static func key(_ k: ExternalBook.Kind, _ name: String, _ year: Int) -> String { "\(k.rawValue)|\(name)|\(year)" }
+
+    private mutating func add(_ k: ExternalBook.Kind, _ names: [String?], _ year: Int?, _ id: Int?) {
+        guard let id, let year else { return }
+        for n in Set(names.compactMap { $0.map(TitleText.bare) }) where !n.isEmpty {
+            let key = Self.key(k, n, year)
+            ids[key] = ids[key].map { $0 == id ? id : 0 } ?? id
+        }
+    }
+
+    func id(_ k: ExternalBook.Kind, _ title: String, _ original: String?, _ year: Int?) -> Int? {
+        guard isNeeded, let year else { return nil }
+        let names = [title, original].compactMap { $0.map(TitleText.bare) }.filter { !$0.isEmpty }
+        for y in [year, year - 1, year + 1] {
+            for n in names { if let id = ids[Self.key(k, n, y)], id > 0 { return id } }
+        }
+        return nil
     }
 }
 

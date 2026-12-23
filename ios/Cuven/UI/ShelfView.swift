@@ -89,13 +89,13 @@ struct ShelfView: View {
         case .watchlist:
             return model.watchlist.items.compactMap { w -> HomeEntry? in
                 if w.kind == .movie, let v = model.video(path: w.key) { return .movie(v) }
-                if w.kind == .series, let s = model.series.first(where: { $0.path == w.key }) { return .series(s) }
+                if w.kind == .series, let s = model.season(path: w.key) { return .series(s) }
                 return nil
             }
         case .continueWatching:
             var seen = Set<String>()
             return model.continueWatching.compactMap { e -> HomeEntry? in
-                if let sp = e.seriesPath, let s = model.series.first(where: { $0.path == sp }) {
+                if let sp = e.seriesPath, let s = model.season(path: sp) {
                     return seen.insert("s:" + s.path).inserted ? .series(s) : nil
                 }
                 if let v = model.video(path: e.path) { return seen.insert("m:" + v.path).inserted ? .movie(v) : nil }

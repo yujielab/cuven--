@@ -20,16 +20,39 @@ struct EntryGrid: View {
     var slot = "grid"
     var movieID = "grid-movie"
     var seriesID = "grid-series"
+    /// 翻到哪儿取到哪儿的（服务器的页面）：最后几张出现就接着取，后面垫一行占位卡
+    var feed: ServerFeed? = nil
 
     var body: some View {
         let n = metrics.gridColumns()
         let w = max(40, metrics.gridCardWidth())
+        let tail = feed == nil ? [] : Set(entries.suffix(6).map(\.id))
         // 行距比列距宽一些（gridRowGap：竖着的间距大于横着的），一面海报墙看着不挤（以前 gutter + 6）
         LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: metrics.gutter, alignment: .top), count: n),
                   alignment: .leading, spacing: metrics.gridRowGap) {
-            ForEach(entries) { e in cell(e, width: w) }
+            ForEach(entries) { e in
+                cell(e, width: w).onAppear { if tail.contains(e.id) { next() } }
+            }
+            if let feed, !feed.done, feed.failed == nil {
+                // 占位：补满这一行，再垫一行（一张都还没有时两行）。编号跟着第几页走：取回来的全是有过的、占位还在屏上时，
+                // 换了编号再「出现」一次，接着取
+                let gap = (n - entries.count % n) % n + (entries.isEmpty ? n * 2 : n)
+                ForEach((0..<gap).map { feed.turn * 100 + $0 }, id: \.self) { k in
+                    let shape = RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous)
+                    shape.fill(DSFill.placeholder)
+                        .frame(width: w, height: (w * 1.5).rounded())
+                        .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
+                        .accessibilityHidden(k % 100 != 0)
+                        .accessibilityLabel(L("正在载入"))
+                        .onAppear { if k % 100 == 0 { next() } }
+                }
+            }
         }
         .padding(.horizontal, metrics.margin)
+    }
+
+    private func next() {
+        if let feed { Task { await feed.more() } }
     }
 
     @ViewBuilder private func cell(_ e: HomeEntry, width w: CGFloat) -> some View {
@@ -216,6 +239,9 @@ private struct SearchContent: View {
     @Binding var scope: SearchScope
     let scopeNS: Namespace.ID
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var search = LibrarySearch()
+    /// 按「重试」加一，和搜索词一起当 task 的 id
+    @State private var attempt = 0
 
     var body: some View { content(metrics) }
 
@@ -226,7 +252,7 @@ private struct SearchContent: View {
                 if q.isEmpty {
                     landing(metrics)
                 } else {
-                    results(q, metrics)
+                    results(metrics)
                 }
             }
             // 字、网格、列表留在安全区里；横着的一排自己铺到侧边那一列底下（dsBleedRow）
@@ -238,17 +264,21 @@ private struct SearchContent: View {
         // 整页铺满（连同侧边那一列）
         .ignoresSafeArea(edges: .horizontal)
         .background(Theme.bg)
+        .task(id: "\(attempt)|\(q)") { await search.run(q, model) }
+        // 搜着的时候片库才读好、又更新了：补进结果
+        .onChange(of: model.titleKey) { _, _ in Task { await search.refresh(model) } }
     }
 
-    /// 没输入：文件夹（片库根下一级，有才有）和最近入库的 12 部（每行 3 / 4 / 6 张都正好排满）
+    /// 没输入：文件夹（片库根下一级，有才有）、自己的媒体服务器，和最近入库的 12 部（每行 3 / 4 / 6 张都正好排满）
     @ViewBuilder private func landing(_ metrics: DSMetrics) -> some View {
         let recent = Array(model.movies.sorted { $0.addedKey > $1.addedKey }.prefix(12))
-        if recent.isEmpty && model.folders.isEmpty && model.series.isEmpty
+        let servers = ExternalStore.shared.servers.filter(\.kind.isMediaServer)
+        if recent.isEmpty && model.folders.isEmpty && model.series.isEmpty && servers.isEmpty
             && (model.phase == .loading || model.phase == .idle) {
             // 片库还在载入（冷启动直接到搜索）：先出「最新加入」那一面网格的占位，到了淡成真海报（HIG Loading）
             SearchSkeletonGrid(metrics: metrics)
                 .padding(.top, metrics.pageTop)
-        } else if recent.isEmpty && model.folders.isEmpty {
+        } else if recent.isEmpty && model.folders.isEmpty && servers.isEmpty {
             // F88：空的时候告诉人下一步
             ContentUnavailableView(L("搜索电影、剧集"), systemImage: "magnifyingglass",
                                    description: Text(L("输入片名或年份。")))
@@ -263,6 +293,18 @@ private struct SearchContent: View {
                                     FolderCard(folder: f, width: metrics.posterWidth)
                                 }
                                 .accessibilityIdentifier("folder-card")
+                            }
+                        }
+                    }
+                }
+                if !servers.isEmpty {
+                    DSSection(title: L("我的服务器"), metrics: metrics) {
+                        DSShelf(metrics: metrics) {
+                            ForEach(servers) { s in
+                                ZoomLink(route: .server(s.id), slot: "search-server") {
+                                    SourceCard(symbol: s.kind.symbol, name: s.name, width: metrics.posterWidth)
+                                }
+                                .accessibilityIdentifier("server-card")
                             }
                         }
                     }
@@ -282,43 +324,110 @@ private struct SearchContent: View {
         }
     }
 
-    @ViewBuilder private func results(_ q: String, _ metrics: DSMetrics) -> some View {
-        let hits = model.search(q)
-        if hits.isEmpty {
-            // 片库里没有：看影片库索引里有没有（「可请求添加」）；也没有才说「没有找到」——
-            // F87、F88：不怪人，说怎么办，再给一颗钮直接去做（设计轮 2（并行·library）：以前只有一句话；年份举今年的）
-            RequestableSearchSection(query: q, metrics: metrics, showEmpty: true)
-                .padding(.top, metrics.pageTop)
-                .padding(.bottom, metrics.pageBottom)
-        } else {
-            let movies = hits.compactMap { h -> Video? in if case .movie(let v) = h.kind { return v } else { return nil } }
-            let shows = hits.compactMap { h -> Series? in if case .series(let s) = h.kind { return s } else { return nil } }
-            let scopes = SearchScope.allCases.filter { $0 == .all || ($0 == .movies ? !movies.isEmpty : !shows.isEmpty) }
-            // 这次的结果里没有当前那一类：回到「全部」
-            let shown = scopes.contains(scope) ? scope : .all
-            VStack(alignment: .leading, spacing: 18) {
-                if scopes.count > 1 { scopeBar(scopes, shown: shown, metrics) }
-                Group {
-                    switch shown {
-                    case .all:
-                        VStack(alignment: .leading, spacing: metrics.shelfGap) {
-                            allResults(q, movies: movies, shows: shows, seriesFirst: Self.isSeries(hits[0]), metrics)
-                            // 片库之外、影片库索引里对得上的（用户要求：缺的片也搜得到，详情页里请求添加）
-                            RequestableSearchSection(query: q, metrics: metrics)
+    /// 片库、每台媒体服务器、影片库索引一起搜的结果（LibrarySearch）：同一部只有一张卡，谁先回话先出谁的
+    @ViewBuilder private func results(_ metrics: DSMetrics) -> some View {
+        let hits = search.hits, more = requestable
+        Group {
+            if hits.isEmpty && more.isEmpty {
+                nothing(metrics)
+            } else {
+                let movies = hits.compactMap { h -> Video? in if case .movie(let v) = h { return v } else { return nil } }
+                let shows = hits.compactMap { h -> Series? in if case .series(let s) = h { return s } else { return nil } }
+                let scopes = SearchScope.allCases.filter { $0 == .all || ($0 == .movies ? !movies.isEmpty : !shows.isEmpty) }
+                // 这次的结果里没有当前那一类：回到「全部」
+                let shown = scopes.contains(scope) ? scope : .all
+                VStack(alignment: .leading, spacing: 18) {
+                    if scopes.count > 1 { scopeBar(scopes, shown: shown, metrics) }
+                    Group {
+                        switch shown {
+                        case .all:
+                            VStack(alignment: .leading, spacing: metrics.shelfGap) {
+                                if !hits.isEmpty { allResults(movies: movies, shows: shows, seriesFirst: Self.isSeries(hits[0]), metrics) }
+                                // 哪儿都没有、影片库索引里对得上的（用户要求：缺的片也搜得到，详情页里请求添加）
+                                if !more.isEmpty { requestSection(more, metrics) }
+                            }
+                        case .movies:
+                            resultList(movies.map { .movie($0) }, metrics)
+                        case .shows:
+                            resultList(shows.map { .series($0) }, metrics)
                         }
-                    case .movies:
-                        resultList(movies.map { .movie($0) }, metrics)
-                    case .shows:
-                        resultList(shows.map { .series($0) }, metrics)
                     }
+                    .transition(.opacity)
+                    .id(shown)
+                    silentNote(metrics)
                 }
-                .transition(.opacity)
-                .id(shown)
+                .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: shown)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: shown)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, metrics.pageTop)
-            .padding(.bottom, metrics.pageBottom)
+        }
+        .padding(.top, metrics.pageTop)
+        .padding(.bottom, metrics.pageBottom)
+        // 回来了：那几排（或「没有结果」）淡进来，不是啪地冒出来
+        .animation(DSMotion.adapt(DSMotion.fade, reduce: reduceMotion), value: search.busy)
+    }
+
+    /// 片库和服务器上都没有、能请求的
+    private var requestable: [CatalogItem] {
+        guard !search.catalog.isEmpty else { return [] }
+        let movies = model.ownedMovieIDs, shows = model.ownedSeasons
+        return Array(search.catalog.filter { !model.owns($0, movies: movies, shows: shows) && !search.has($0) }.prefix(24))
+    }
+
+    private func requestSection(_ list: [CatalogItem], _ metrics: DSMetrics) -> some View {
+        DSSection(title: L("可请求添加"), metrics: metrics) {
+            DSShelf(metrics: metrics) {
+                ForEach(list, id: \.uid) { it in CatalogPosterLink(item: it, metrics: metrics, slot: "search-request") }
+            }
+        }
+    }
+
+    /// 一部都没有：还在等的转圈；没问到服务器（没网等）不说「没有结果」，说没能搜索、给一颗「重试」；都问过了才说没有，
+    /// 再给一颗钮直接去做（F87、F88：不怪人，说怎么办）
+    @ViewBuilder private func nothing(_ metrics: DSMetrics) -> some View {
+        if search.busy || search.shown.isEmpty {
+            ProgressView().frame(maxWidth: .infinity, minHeight: 240)
+        } else if search.failed {
+            ContentUnavailableView {
+                Label(L("无法搜索"), systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(L("请检查网络连接后重试。"))
+            } actions: {
+                Button(L("重试")) { attempt += 1 }
+                    .buttonStyle(.bordered)
+            }
+            .padding(.top, 60)
+        } else {
+            VStack(spacing: 0) {
+                ContentUnavailableView {
+                    Label(L("没有“\(search.shown)”的结果"), systemImage: "magnifyingglass")
+                } description: {
+                    Text(L("请检查拼写，或换个片名、年份再试。"))
+                } actions: {
+                    NavigationLink(value: Route.shelf(.all)) {
+                        Text(L("浏览所有影片"))
+                    }
+                    .accessibilityIdentifier("search-browse-all")
+                }
+                .padding(.top, 60)
+                silentNote(metrics)
+            }
+        }
+    }
+
+    /// 没连上的服务器：说是哪几台，一颗「重试」
+    @ViewBuilder private func silentNote(_ metrics: DSMetrics) -> some View {
+        if !search.silent.isEmpty {
+            HStack(spacing: 12) {
+                Label(L("无法连接“\(search.silent.formatted(.list(type: .and, width: .narrow).locale(L10n.locale)))”"), systemImage: "wifi.exclamationmark")
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Button(L("重试")) { attempt += 1 }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, metrics.margin)
         }
     }
 
@@ -380,12 +489,15 @@ private struct SearchContent: View {
     /// 「全部」：和网页版一样，剧集一排 16:9 横卡、电影一排竖海报（卡型不同，一眼分得出）；最相关的那一类在上
     /// 「「q」的搜索结果」是下面这些结果的说明，贴着它们（设计轮 2（并行·library）：到第一组的距离 排间距 44 → 标题间距 + 12 = 24，
     /// 以前它和第一组隔得比两组之间还远，像飘在分类胶囊和结果中间：F3、F12）
-    @ViewBuilder private func allResults(_ q: String, movies: [Video], shows: [Series], seriesFirst: Bool, _ metrics: DSMetrics) -> some View {
+    @ViewBuilder private func allResults(movies: [Video], shows: [Series], seriesFirst: Bool, _ metrics: DSMetrics) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 不写「N 个结果」（用户要求全局去掉影片计数）
-            Text(L("「\(q)」的搜索结果"))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            // 不写「N 个结果」（用户要求全局去掉影片计数）。还有没回话的：后面转着
+            HStack(spacing: 8) {
+                Text(L("「\(search.shown)」的搜索结果"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if search.busy { ProgressView().controlSize(.small) }
+            }
                 .padding(.horizontal, metrics.margin)
                 .padding(.bottom, metrics.titleGap + 12)
             VStack(alignment: .leading, spacing: metrics.shelfGap) {
@@ -400,8 +512,8 @@ private struct SearchContent: View {
         }
     }
 
-    private static func isSeries(_ h: AppModel.SearchHit) -> Bool {
-        if case .series = h.kind { return true }
+    private static func isSeries(_ h: HomeEntry) -> Bool {
+        if case .series = h { return true }
         return false
     }
 

@@ -129,6 +129,7 @@ struct HomeView: View {
                 ForEach(years.dropFirst(), id: \.self) { y in yearShelf(y, m) }
                 editorsPickBlock(m, fullHeight: fullHeight)
                 featuredSeriesShelf(m)
+                serverShelves(m)
                 // 主页不放「可申请」那一排（用户要求移除）：可申请的在「全部影片 › 可申请」和搜索里
                 ForEach(HomeCategory.allCases) { c in categoryShelf(c, m) }
                 finale(m)
@@ -138,6 +139,22 @@ struct HomeView: View {
             .task(id: account.session?.key) {
                 await LiveStore.shared.refreshIfNeeded()
                 await ShortsStore.shared.refreshIfNeeded()
+            }
+        }
+    }
+
+    /// 自己的媒体服务器最新加入的，一台一排（用户要求 2026-12-23）：标题是它的名字，点进去是它的页面
+    @ViewBuilder
+    private func serverShelves(_ m: DSMetrics) -> some View {
+        let store = ExternalStore.shared
+        ForEach(store.servers) { s in
+            let list = store.newcomers[s.id] ?? []
+            if !list.isEmpty {
+                DSSection(title: s.name, metrics: m, route: .server(s.id)) {
+                    DSShelf(metrics: m) {
+                        ForEach(list) { posterCard($0, m, width: m.posterWidth, slot: "server-\(s.id)") }
+                    }
+                }
             }
         }
     }
@@ -471,7 +488,7 @@ private struct HomeContinueMenu: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let sp = entry.seriesPath, let s = model.series.first(where: { $0.path == sp }) {
+        if let sp = entry.seriesPath, let s = model.season(path: sp) {
             content.contextMenu { SeriesMenuItems(series: s, detail: .series(s)) }
         } else if entry.seriesPath == nil, let v = model.video(path: entry.path) {
             content.contextMenu { MovieMenuItems(video: v, detail: .movie(v)) }
@@ -547,6 +564,9 @@ struct RouteView: View {
         case .shortsSaved(let k): ShortsSavedView(kind: k)
         case .shortWatch(let t): ShortWatchView(target: t)
         case .shortPlatform(let id): ShortPlatformView(platformID: id)
+        // 自己的媒体服务器（用户要求 2026-12-23；ServerViews.swift）
+        case .server(let id): ServerView(id: id)
+        case .serverLibrary(let id, let root): ServerLibraryView(server: id, root: root)
         }
     }
 }

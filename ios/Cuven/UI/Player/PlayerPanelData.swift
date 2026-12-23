@@ -13,7 +13,7 @@ enum PlayerPanelData {
         var info = PlayerInfo()
         info.badges = FileName.specs(req.name)
         if let sp = req.seriesPath {
-            let s = model.series.first { $0.path == sp }
+            let s = model.season(path: sp)
             let meta = model.seriesMetas[sp]
             info.heading = req.subtitle.flatMap { $0.isEmpty ? nil : L10n.t($0) } ?? req.episode.map { L("第 \($0) 集") } ?? req.title
             info.overview = meta?.overview
@@ -73,7 +73,7 @@ enum PlayerPanelData {
     /// 继续观看的画面：电影按片库里的那一部取（Apple TV 无字背景 + 字标优先：AppModel.wideLockupArt）；
     /// 剧集用这部剧的剧照 + 字标（集的剧照上认不出是哪一部）；都找不到就用存进度时记下的那张
     static func continueArt(_ e: WatchEntry, model: AppModel) -> (url: URL?, logo: URL?) {
-        if let sp = e.seriesPath, let s = model.series.first(where: { $0.path == sp }) { return model.seriesWideArt(s) }
+        if let sp = e.seriesPath, let s = model.season(path: sp) { return model.seriesWideArt(s) }
         if e.seriesPath == nil, let v = model.video(path: e.path) { return model.wideLockupArt(v) }
         return (TMDBImage.url(e.artwork, "w780"), nil)
     }
@@ -112,7 +112,7 @@ enum PlayerPanelData {
 
     static func route(for req: PlayRequest, model: AppModel) -> Route? {
         if let sp = req.seriesPath {
-            return model.series.first { $0.path == sp }.map { .series($0) }
+            return model.season(path: sp).map { .series($0) }
         }
         return model.video(path: req.path).map { .movie($0) }
     }

@@ -72,7 +72,8 @@ struct ExternalSecret: Codable, Equatable, Sendable {
 }
 
 /// 外接影片的路径：「ext:<服务器编号>/<影片在服务器里的编号>」。不以 / 开头，片库自己的路径都以 / 开头，一眼分得开；
-/// 不带 #（LibMoves 拿它分目录和剧集）。剧集的一季：「ext:<服务器编号>/tv/<剧的编号>/<第几季>」
+/// 不带 #（LibMoves 拿它分目录和剧集）。剧集的一季：「ext:<服务器编号>/tv/<剧的编号>/<第几季>」；
+/// 还没点开、不知道有哪几季的（媒体服务器上的）是整部剧：「ext:<服务器编号>/tv/<剧的编号>」
 enum ExternalPath {
     static let prefix = "ext:"
 
@@ -81,6 +82,16 @@ enum ExternalPath {
 
     static func file(_ server: String, _ key: String) -> String { "\(prefix)\(server)/\(key)" }
     static func season(_ server: String, _ show: String, _ season: Int) -> String { "\(prefix)\(server)/tv/\(show)/\(season)" }
+    static func show(_ server: String, _ show: String) -> String { "\(prefix)\(server)/tv/\(show)" }
+
+    /// 剧集的路径：哪台服务器、哪部剧、第几季（整部剧的是 nil）。不是剧集的是 nil
+    static func tv(_ path: String) -> (server: String, show: String, season: Int?)? {
+        guard let (server, rest) = split(path) else { return nil }
+        let p = rest.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard p.count == 2 || p.count == 3, p[0] == "tv", !p[1].isEmpty else { return nil }
+        if p.count == 2 { return (server, p[1], nil) }
+        return Int(p[2]).map { (server, p[1], $0) }
+    }
 
     /// 哪台服务器、剩下的那一截
     static func split(_ path: String) -> (server: String, rest: String)? {
@@ -178,6 +189,10 @@ struct ExternalMovie: Codable, Hashable, Sendable {
     /// 收进服务器的时间（ISO 8601）
     var added: String?
     var files: [ExternalFile]
+    /// 列表里来的：没有简介、演员，文件只知道一份（媒体服务器不整库读，点开才取全的）
+    var brief: Bool?
+    /// 媒体服务器上的：上次点开是什么时候（ExternalKept）
+    var opened: Double?
 }
 
 struct ExternalEpisode: Codable, Hashable, Sendable {
@@ -216,7 +231,53 @@ struct ExternalShow: Codable, Hashable, Sendable {
     var people: [ExternalPerson]?
     var images: ExternalImages?
     var added: String?
+    /// 媒体服务器上的是空的：点开才问有哪几季
     var seasons: [ExternalSeason]
+    var brief: Bool?
+    var opened: Double?
+}
+
+/// 电影或者剧（翻一个库、搜索时两样混着来）
+enum ExternalTitle: Hashable, Sendable {
+    case movie(ExternalMovie), show(ExternalShow)
+
+    var movie: ExternalMovie? { if case .movie(let m) = self { return m } else { return nil } }
+    var show: ExternalShow? { if case .show(let s) = self { return s } else { return nil } }
+    var isMovie: Bool { movie != nil }
+    var key: String { switch self { case .movie(let m): return m.key; case .show(let s): return s.key } }
+    var title: String { switch self { case .movie(let m): return m.title; case .show(let s): return s.title } }
+    var original: String? { switch self { case .movie(let m): return m.original; case .show(let s): return s.original } }
+    var year: Int? { switch self { case .movie(let m): return m.year; case .show(let s): return s.year } }
+    var tmdb: Int? { switch self { case .movie(let m): return m.tmdb; case .show(let s): return s.tmdb } }
+    var added: String? { switch self { case .movie(let m): return m.added; case .show(let s): return s.added } }
+    var isBrief: Bool { switch self { case .movie(let m): return m.brief == true; case .show(let s): return s.brief == true } }
+}
+
+/// 媒体服务器上的一页。next：下一页从第几部起；没有了是 nil
+struct ExternalPage: Sendable {
+    var titles: [ExternalTitle] = []
+    var next: Int?
+}
+
+/// 翻一个库时怎么排
+enum ExternalSort: String, CaseIterable, Sendable { case added, released, rating, name }
+
+/// 去问一台媒体服务器「这一部你有没有」
+struct ExternalWanted: Hashable, Sendable {
+    var isMovie: Bool
+    var tmdb: Int?
+    /// 叫过的几个名字（中文、原名）：不能按编号问的拿它去搜
+    var names: [String]
+    var year: Int?
+
+    /// 是不是同一部：两边都有编号的看编号；有一边没有的，名字一样、年份一样（差一年也算：首映和上映常常跨年）
+    func isSame(_ t: ExternalTitle) -> Bool {
+        guard t.isMovie == isMovie else { return false }
+        if let a = tmdb, let b = t.tmdb, b > 0 { return a == b }
+        guard let a = year, let b = t.year, abs(a - b) <= 1 else { return false }
+        let mine = Set(names.map(TitleText.bare).filter { !$0.isEmpty })
+        return mine.contains(TitleText.bare(t.title)) || t.original.map { mine.contains(TitleText.bare($0)) } ?? false
+    }
 }
 
 /// 一台服务器的清单：存在本机（不含口令），下次打开先用它
@@ -225,10 +286,14 @@ struct ExternalCatalog: Codable, Equatable, Sendable {
     var version = ExternalCatalog.current
     var movies: [ExternalMovie] = []
     var shows: [ExternalShow] = []
-    /// 太多、没收全（见 ExternalLimits）
+    /// 不是全部：WebDAV 太多、没收全（见 ExternalLimits）；媒体服务器一向只有最新的一小批和用过的
     var truncated = false
-    /// 服务器那边有没有变过的凭据：下次先比它，一样就不用整份重取。没有 = 每次都整份取
+    /// WebDAV：有没有变过的凭据，下次先比它，一样就不用整份重取。没有 = 每次都整份取
     var stamp: String?
+    /// 媒体服务器：用过的（在看、想看、下载了）里服务器上已经没有了的（电影的编号，剧的是「tv/编号」）
+    var gone: [String]?
+    /// 媒体服务器：用过的那几部上次核对是什么时候
+    var checked: Double?
 
     var isEmpty: Bool { movies.isEmpty && shows.isEmpty }
 }

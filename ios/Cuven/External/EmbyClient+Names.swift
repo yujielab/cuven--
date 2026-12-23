@@ -16,7 +16,7 @@ enum EmbyNaming {
         let c = (s.container ?? "").split(separator: ",").map(String.init)
         if c.contains("mp4") { return "mp4" }
         let names = ["matroska": "mkv", "quicktime": "mov", "mpegts": "ts", "mpeg-ts": "ts", "bdav": "m2ts"]
-        return c.first.map { names[$0] ?? $0 }.flatMap { ok($0) ? $0 : nil } ?? (s.isRemote ? "strm" : "mkv")
+        return c.first.map { names[$0] ?? $0 }.flatMap { ok($0) ? $0 : nil } ?? (s.isRemote || e == "strm" ? "strm" : "mkv")
     }
 
     /// 要拼进地址里的：只收字母数字
@@ -45,16 +45,27 @@ enum EmbyNaming {
 
     /// label：「片名」「剧名 S01E02」，服务器没给出能用的名字时拿它拼
     static func file(_ s: EmbySource, label: String, year: Int?) -> String {
-        let container = container(s)
         // .strm 指的网址最后一截常常没有意义（/d/12345），用 .strm 自己的名字
-        var stem = s.isRemote ? "" : last(s.path)
+        file(s.isRemote ? "" : last(s.path), s, container(s), s.name ?? "", label, year, missing: s.streams, nil, nil)
+    }
+
+    /// 列表里的一条，没问音视频轨：只有条目自己的路径（.strm 的是它自己的名字）和分辨率
+    static func file(_ i: EmbyItem, label: String, year: Int?) -> String {
+        guard let s = i.own else { return compose("", label, year) + ".mkv" }
+        let name = last(s.path)
+        return file(ext(name) == "strm" ? String(name.dropLast(5)) : name, s, container(s), "", label, year, missing: [], i.width, i.height)
+    }
+
+    private static func file(_ name: String, _ s: EmbySource, _ container: String, _ own: String, _ label: String, _ year: Int?,
+                             missing tracks: [EmbyTrack], _ width: Int?, _ height: Int?) -> String {
+        var stem = name
         let e = ext(stem)
         if videos.contains(e) || ["bdmv", "ifo"].contains(e) || !e.isEmpty && e == s.container { stem = String(stem.dropLast(e.count + 1)) }
         if ["", "bdmv", "video_ts", "index", "stream"].contains(stem.lowercased()) || !stem.isEmpty && stem.allSatisfy(\.isNumber) {
-            stem = compose(s.name ?? "", label, year)
+            stem = compose(own, label, year)
         }
         stem = String(stem.prefix(240))
-        let words = missing(stem, s.streams)
+        let words = missing(stem, tracks, width, height)
         return stem + (words.isEmpty ? "" : " " + words.joined(separator: " ")) + "." + container
     }
 
@@ -84,14 +95,14 @@ enum EmbyNaming {
     private static let audio = rule("truehd|atmos|dts|ddp|dd\\+|ac-?3|[. _-]dd[. _-]?[257][. ][01]|flac|aac|opus|pcm|mp3")
     private static let atmos = rule("atmos")
 
-    /// 名字里没写、探出来却有的那几个词
-    static func missing(_ stem: String, _ tracks: [EmbyTrack]) -> [String] {
+    /// 名字里没写、探出来却有的那几个词。没有音视频轨的只补分辨率
+    static func missing(_ stem: String, _ tracks: [EmbyTrack], _ width: Int? = nil, _ height: Int? = nil) -> [String] {
         // 前后都当有分隔符：名字的末尾后面跟着「.mkv」
         let n = " " + stem + ".", all = NSRange(n.startIndex..., in: n)
         func has(_ r: NSRegularExpression) -> Bool { r.firstMatch(in: n, range: all) != nil }
         var out: [String] = []
         if let v = tracks.first(where: { $0.type == "Video" && !["mjpeg", "png", "bmp"].contains($0.codec) }) {
-            if !has(resolution), let r = height(v) { out.append(r) }
+            if !has(resolution), let r = lines(v.width, v.height) { out.append(r) }
             if isDolbyVision(v) {
                 if !has(dolby) { out.append("DV") }
                 if isPlus(v), !has(plus) { out.append("HDR10+") }
@@ -102,6 +113,8 @@ enum EmbyNaming {
             } else if v.range.contains("hdr"), !has(hdr), !has(plus), !has(dolby) { out.append("HDR") }
             let names = ["hevc": "HEVC", "h265": "HEVC", "h264": "H.264", "avc": "H.264", "av1": "AV1", "vc1": "VC-1", "mpeg2video": "MPEG-2", "vp9": "VP9"]
             if !has(codec), let c = names[v.codec] { out.append(c) }
+        } else if !has(resolution), let r = lines(width, height) {
+            out.append(r)
         }
         let sounds = tracks.filter { $0.type == "Audio" }
         if let a = sounds.max(by: { rank($0) < rank($1) }) {
@@ -110,8 +123,8 @@ enum EmbyNaming {
         return out
     }
 
-    private static func height(_ v: EmbyTrack) -> String? {
-        guard let a = v.width, let b = v.height, a > 0, b > 0 else { return nil }
+    private static func lines(_ width: Int?, _ height: Int?) -> String? {
+        guard let a = width, let b = height, a > 0, b > 0 else { return nil }
         // 宽银幕的片子高度不足数（3840×1600 也是 4K），竖着拍的反过来
         let w = max(a, b), h = min(a, b)
         if w >= 7000 || h >= 4000 { return "4320p" }

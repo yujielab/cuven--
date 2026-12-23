@@ -119,21 +119,26 @@ struct EmbyPage: Decodable {
     }
 }
 
-struct EmbyCounts: Decodable {
-    var movies: Int, shows: Int, episodes: Int
+struct EmbyUser: Decodable {
+    /// 在服务器上把几个库从自己的主页里藏起来了
+    var hides: Bool
 
-    init(from d: Decoder) throws {
-        let f = try EmbyFields(d)
-        movies = f.int("MovieCount") ?? 0
-        shows = f.int("SeriesCount") ?? 0
-        episodes = f.int("EpisodeCount") ?? 0
+    private struct Settings: Decodable {
+        var hidden: [String]
+        init(from d: Decoder) throws { hidden = try EmbyFields(d).list("MyMediaExcludes") }
     }
+
+    init(from d: Decoder) throws { hides = (try EmbyFields(d).one("Configuration") as Settings?)?.hidden.isEmpty == false }
 }
 
 /// 库、电影、剧、季、集都是它
 struct EmbyItem: Decodable {
     var id: String, type: String?, name: String?, original: String?, collection: String?
     var path: String?, overview: String?, created: String?, premiere: String?
+    /// 剧最近一次添了集是什么时候（只有 Jellyfin 给）
+    var updated: String?
+    /// 电影条目自己写着的那份文件：没问音视频轨时只有它
+    var own: EmbySource?, width: Int?, height: Int?
     var year: Int?, rating: Double?, ticks: Int64?, number: Int?, parentNumber: Int?, children: Int?
     var series: String?, seriesName: String?, season: String?
     /// 没有文件的：还没播的、缺的集，光盘的空壳
@@ -153,6 +158,8 @@ struct EmbyItem: Decodable {
         id = i
         type = f.text("Type"); name = f.text("Name"); original = f.text("OriginalTitle"); collection = f.text("CollectionType")
         path = f.text("Path"); overview = f.text("Overview"); created = f.text("DateCreated"); premiere = f.text("PremiereDate")
+        updated = f.text("DateLastMediaAdded"); width = f.int("Width"); height = f.int("Height")
+        own = type == "Movie" || type == "Video" ? try? EmbySource(from: d) : nil
         year = f.int("ProductionYear"); rating = f.number("CommunityRating"); ticks = f.long("RunTimeTicks")
         number = f.int("IndexNumber"); parentNumber = f.int("ParentIndexNumber"); children = f.int("ChildCount")
         series = f.text("SeriesId"); seriesName = f.text("SeriesName"); season = f.text("SeasonId")

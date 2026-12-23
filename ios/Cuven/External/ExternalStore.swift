@@ -21,8 +21,8 @@ enum ExternalVault {
 /// 这里管服务器的名单、登录、后台读清单、问资料，然后并进片库（AppModel.setShelf）；放片在 ExternalPlayback。
 ///
 /// · 服务器的名单按 Cuven 账户存在这台设备上，不同步；退出登录后片库里就没有它们了，同一个人再登录又回来。
-/// · 清单存在缓存目录：一打开先用上次的，隔一阵在后台重取。媒体服务器先问「有没有变过」，没变不整份取；
-///   WebDAV 要一个个文件夹翻，隔得久一点。
+/// · 清单存在缓存目录：一打开先用上次的，隔一阵在后台重取。WebDAV 要一个个文件夹翻，隔得久一点；
+///   媒体服务器只取最新的一小批，别的翻到、搜到、点开时现问（ExternalBrowse）。
 /// · 片子是哪一部、简介和海报是什么，照片库的一样问 TMDB（经片库服务）：只发 TMDB 编号；WebDAV 上没写编号的，只发整理过的片名和年份。
 ///   服务器地址、文件夹、文件名都不发
 @MainActor
@@ -35,22 +35,30 @@ final class ExternalStore {
     private(set) var servers: [ExternalServer] = []
     private(set) var status: [String: Status] = [:]
 
-    @ObservationIgnored private weak var model: AppModel?
-    @ObservationIgnored private var user: String?
-    @ObservationIgnored private var catalogs: [String: ExternalCatalog] = [:]
+    @ObservationIgnored private(set) weak var model: AppModel?
+    @ObservationIgnored private(set) var user: String?
+    @ObservationIgnored var catalogs: [String: ExternalCatalog] = [:]
+    /// 媒体服务器：要去哪几个库里找（空的 = 整台）；翻库、搜索时看到过的；刚去各台问过的
+    @ObservationIgnored var rooms: [String: [ExternalRoot]] = [:]
+    @ObservationIgnored var guests: [String: ExternalTitle] = [:]
+    @ObservationIgnored var looked: [ExternalWanted: Date] = [:]
+    /// 每台媒体服务器最新加入的（主页那一排、服务器的页面）
+    private(set) var newcomers: [String: [HomeEntry]] = [:]
     @ObservationIgnored private var links: [String: ExternalHTTP] = [:]
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
     /// 正在重新登录的
     @ObservationIgnored private var logins: [String: Task<EmbyClient, Error>] = [:]
     /// 上一次整份读成是什么时候
     @ObservationIgnored private var synced: [String: Double] = [:]
-    @ObservationIgnored private var book = ExternalBook()
+    @ObservationIgnored var book = ExternalBook()
     /// 从本机把上次的清单读进来
     @ObservationIgnored private var loading: Task<Void, Never>?
-    @ObservationIgnored private var ready = false
+    @ObservationIgnored private(set) var ready = false
     @ObservationIgnored private var asking: Task<Void, Never>?
     @ObservationIgnored private var askAgain = false
     @ObservationIgnored private var building = false
+    /// 正在并的时候又来的：等手上这一轮（连同再来的那一轮）并完
+    @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var buildAgain = false
     /// Emby / Jellyfin 一季里的每一集：点开才取，记十分钟
     @ObservationIgnored private var seasons: [String: (at: Date, list: [ExternalEpisode])] = [:]
@@ -115,6 +123,7 @@ final class ExternalStore {
         asking?.cancel()
         jobs = [:]; logins = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
         servers = []; status = [:]; catalogs = [:]; synced = [:]; seasons = [:]; files = [:]
+        rooms = [:]; guests = [:]; looked = [:]; newcomers = [:]
         book = ExternalBook()
         ready = false
         ExternalImageTrust.set([])
@@ -142,10 +151,16 @@ final class ExternalStore {
                 return (c, DiskCache.load(ExternalBook.self, ExternalBook.file), DiskCache.load([String: Double].self, Self.syncFile))
             }.value
             guard let self, !Task.isCancelled, self.user == uid else { return }
+            // 老版本把媒体服务器整库读了下来（几千部）：只留用着的，新的马上重取一批
+            var old = r.0, at = r.2 ?? [:]
+            for s in self.servers where s.kind.isMediaServer && old[s.id] != nil && old[s.id]?.checked == nil {
+                old[s.id]?.shrink(to: self.pins(s.id))
+                at[s.id] = nil
+            }
             // 这一会儿里刚读到的新清单比存着的新
-            self.catalogs = r.0.merging(self.catalogs) { _, new in new }
+            self.catalogs = old.merging(self.catalogs) { _, new in new }
             if let b = r.1 { self.book = b }
-            self.synced = (r.2 ?? [:]).filter { self.catalogs[$0.key] != nil }.merging(self.synced) { _, new in new }
+            self.synced = at.filter { self.catalogs[$0.key] != nil }.merging(self.synced) { _, new in new }
             self.ready = true
             await self.shelve()
             self.refresh()
@@ -160,7 +175,7 @@ final class ExternalStore {
     }
 
     /// 存着的清单读好了没有（刚打开就点继续观看时等一下）
-    private func waitReady() async { await loading?.value }
+    func waitReady() async { await loading?.value }
 
     // MARK: 加、改、删
 
@@ -220,6 +235,8 @@ final class ExternalStore {
         links[id] = nil
         synced[id] = nil
         files[id] = nil
+        rooms[id] = nil
+        looked = [:]
         seasons = seasons.filter { ExternalPath.server(of: $0.key) != id }
     }
 
@@ -239,7 +256,7 @@ final class ExternalStore {
     }
 
     /// 媒体服务器：令牌被作废了（服务器那边登出、改过设置）拿存着的密码重新登录一次再来
-    private func media<T: Sendable>(_ s: ExternalServer, _ body: @Sendable (EmbyClient) async throws -> T) async throws -> T {
+    func media<T: Sendable>(_ s: ExternalServer, _ body: @Sendable (EmbyClient) async throws -> T) async throws -> T {
         let c = client(s)
         do {
             guard c.token != nil else { throw ExternalError.signIn }
@@ -305,6 +322,7 @@ final class ExternalStore {
     func cachesCleared() {
         guard ready, !servers.isEmpty else { return }
         synced = [:]
+        looked = [:]
         refresh(force: true)
     }
 
@@ -318,6 +336,7 @@ final class ExternalStore {
     private func sync(_ s: ExternalServer) {
         guard jobs[s.id] == nil else { return }
         status[s.id] = .syncing
+        looked = [:]
         let previous = synced[s.id] == nil ? nil : catalogs[s.id]
         let t0 = Date()
         jobs[s.id] = Task { [weak self] in
@@ -325,7 +344,7 @@ final class ExternalStore {
             let r: Result<ExternalCatalog, ExternalError>
             do {
                 if s.kind.isMediaServer {
-                    r = .success(try await self.media(s) { try await $0.catalog(roots: s.roots, previous: previous, progress: nil) })
+                    r = .success(try await self.latest(s))
                 } else {
                     r = .success(try await WebDAVClient(base: s.base, transport: self.http(s)).catalog(roots: s.roots, previous: previous, progress: nil))
                 }
@@ -338,14 +357,13 @@ final class ExternalStore {
             // 诊断里只有服务器的种类和用时：地址、名字、片名都不写
             switch r {
             case .success(let c):
-                Perf.log("external \(s.kind.rawValue) read in \(Perf.ms(since: t0)) ms\(c.truncated ? ", truncated" : "")")
+                Perf.log("external \(s.kind.rawValue) read in \(Perf.ms(since: t0)) ms\(c.truncated && !s.kind.isMediaServer ? ", truncated" : "")")
                 self.status[s.id] = .idle
                 self.synced[s.id] = Date().timeIntervalSince1970
                 DiskCache.save(self.synced, Self.syncFile)
                 if self.catalogs[s.id] != c {
                     self.catalogs[s.id] = c
-                    self.files[s.id] = nil
-                    DiskCache.save(c, Self.catalogFile(s.id))
+                    self.changed(s.id)
                     await self.shelve()
                 } else if previous == nil {
                     DiskCache.save(c, Self.catalogFile(s.id))
@@ -364,30 +382,55 @@ final class ExternalStore {
         return e is URLError ? .unreachable : .badResponse
     }
 
+    /// 清单变了：存一次，按编号找文件的那张表重建
+    func changed(_ id: String) {
+        files[id] = nil
+        if let c = catalogs[id] { DiskCache.save(c, Self.catalogFile(id)) }
+    }
+
     // MARK: 并进片库
 
-    private func shelve() async {
+    func shelve() async {
         // 存着的还没读进来：这时候算出来的是空的，片库里会先少一截
         guard ready, model != nil else { return }
-        if building { buildAgain = true; return }
+        if building {
+            buildAgain = true
+            await withCheckedContinuation { waiting.append($0) }
+            return
+        }
         building = true
-        defer { building = false }
+        defer { building = false; for w in waiting { w.resume() }; waiting = [] }
         repeat {
             buildAgain = false
             let list = servers.compactMap { s in catalogs[s.id].map { (server: s, catalog: $0) } }
-            let b = book, english = ContentLanguage.current != nil, uid = user
-            var shelf = await Task.detached(priority: .userInitiated) { ExternalShelf.build(list, book: b, english: english) }.value
+            let b = book, english = ContentLanguage.current != nil, uid = user, films = model?.metas ?? [:], shows = model?.seriesMetas ?? [:]
+            var shelf = await Task.detached(priority: .userInitiated) { ExternalShelf.build(list, book: b, english: english, films: films, shows: shows) }.value
             guard uid == user, ready else { return }
             shelf.owner = uid ?? ""
-            if !buildAgain { model?.setShelf(shelf) }
+            if !buildAgain { model?.setShelf(shelf); welcome() }
         } while buildAgain
         review()
+    }
+
+    /// 每台最新加入的那一排：电影和剧合在一起，新的在前。片库里本来就有的，放片库的那张卡
+    private func welcome() {
+        guard let model else { return }
+        var out: [String: [HomeEntry]] = [:]
+        for s in servers where s.kind.isMediaServer {
+            guard let c = catalogs[s.id] else { continue }
+            var all: [(at: String, entry: HomeEntry)] = []
+            for m in c.movies { if let v = model.video(path: ExternalPath.file(s.id, m.key)) { all.append((m.added ?? "", .movie(model.lead(of: v)))) } }
+            for t in c.shows { if let x = model.season(ofShow: ExternalPath.show(s.id, t.key)) { all.append((t.added ?? "", .series(x))) } }
+            var seen = Set<String>()
+            out[s.id] = all.sorted { $0.at > $1.at }.map(\.entry).filter { seen.insert($0.id).inserted }.prefix(20).map { $0 }
+        }
+        if out != newcomers { newcomers = out }
     }
 
     // MARK: 问资料
 
     /// 哪些片子还没问过资料：在后台一批批问，问到一些就并一次
-    private func ask() {
+    func ask() {
         guard ready, !servers.isEmpty else { return }
         if asking != nil { askAgain = true; return }
         asking = Task { [weak self] in
@@ -471,20 +514,20 @@ final class ExternalStore {
         if servers.isEmpty { DiskCache.remove(ExternalBook.file); DiskCache.remove(Self.syncFile) } else { DiskCache.save(book, ExternalBook.file) }
     }
 
-    private static func chunks<T>(_ l: [T], _ n: Int) -> [[T]] { stride(from: 0, to: l.count, by: n).map { Array(l[$0..<min($0 + n, l.count)]) } }
+    static func chunks<T>(_ l: [T], _ n: Int) -> [[T]] { stride(from: 0, to: l.count, by: n).map { Array(l[$0..<min($0 + n, l.count)]) } }
 
     // MARK: 一季里的每一集
 
     private func find(_ seriesPath: String) -> (server: ExternalServer, show: ExternalShow, season: ExternalSeason)? {
-        guard let (id, rest) = ExternalPath.split(seriesPath), let s = servers.first(where: { $0.id == id }) else { return nil }
-        let p = rest.split(separator: "/").map(String.init)
-        guard p.count == 3, p[0] == "tv", let n = Int(p[2]), let show = catalogs[id]?.shows.first(where: { $0.key == p[1] }),
+        guard let t = ExternalPath.tv(seriesPath), let n = t.season, let s = server(t.server), let show = catalogs[t.server]?.show(t.show),
               let season = show.seasons.first(where: { $0.number == n }) else { return nil }
         return (s, show, season)
     }
 
     private func episodes(_ seriesPath: String) async throws -> [ExternalEpisode] {
         await waitReady()
+        // 清单里没有的（清过缓存、从别处点进来的）：先问有哪几季
+        if find(seriesPath) == nil { try await open(show: seriesPath) }
         guard let f = find(seriesPath) else { throw ExternalError.notFound }
         guard f.server.kind.isMediaServer else { return f.season.episodes }
         if let hit = seasons[seriesPath], Date().timeIntervalSince(hit.at) < 600 { return hit.list }
@@ -551,6 +594,8 @@ final class ExternalStore {
         let f = known ?? ExternalFile(key: key, name: name, size: nil, container: (name as NSString).pathExtension.lowercased(), modified: nil,
                                       item: ids.first, source: ids.count > 1 ? ids[1] : nil)
         let stream = try await media(s) { try await $0.stream(f) }
+        // 从翻库、搜索那里直接放的：收进清单，「继续观看」才有它
+        if known == nil, model?.playback.entries[path]?.seriesPath == nil { adopt(path) }
         return Opened(http: http(s), file: f, stream: stream, client: client(s))
     }
 
@@ -602,19 +647,19 @@ final class ExternalStore {
     /// nil = 说不准（清单还没读到、没收全，这一季还没点开过），照原来的
     private func isGone(_ path: String, of series: String?) -> Bool? {
         guard let (id, key) = ExternalPath.split(path), let s = servers.first(where: { $0.id == id }), let c = catalogs[id] else { return nil }
-        let there: Bool?
-        if !s.kind.isMediaServer {
-            there = webdavFile(id, key) != nil
-        } else if let series {
-            there = find(series) == nil ? false : seasons[series].map { $0.list.contains { $0.file.key == key } }
-        } else {
-            there = c.movies.contains { $0.files.contains { $0.key == key } }
+        guard s.kind.isMediaServer else {
+            let there = webdavFile(id, key) != nil
+            return !there && c.truncated ? nil : !there
         }
-        return there == false && c.truncated ? nil : there.map { !$0 }
+        // 媒体服务器的清单不是全部：核对过说没有了的才算没有了（ExternalKept）
+        let slot = series.flatMap { ExternalPath.tv($0) }.map { "tv/" + $0.show } ?? String(key.prefix { $0 != "~" })
+        if c.gone?.contains(slot) == true { return true }
+        if let series { return seasons[series].map { l in !l.list.contains { $0.file.key == key } } }
+        return c.movie(slot).flatMap { m in m.brief == true ? nil : !m.files.contains { $0.key == key || $0.item == slot || $0.source == slot } }
     }
 
     /// 等它，最多这么多秒；到点还没好是 nil，那件事接着做
-    private static func first<T: Sendable>(_ job: Task<T, Error>, within seconds: Double) async throws -> T? {
+    static func first<T: Sendable>(_ job: Task<T, Error>, within seconds: Double) async throws -> T? {
         let (results, out) = AsyncStream.makeStream(of: Result<T, Error>?.self)
         Task { out.yield(await job.result) }
         Task {
@@ -652,7 +697,7 @@ extension AppModel {
     /// 一季里每一集的标题、简介、剧照、时长：按编号问 TMDB；外接的那几季，TMDB 没有的拿那台服务器自己给的补。
     /// 问不到就是空的
     func episodeInfo(_ seriesPath: String, tmdb: Int? = nil) async -> [Int: SeasonEpisode] {
-        let s = series.first { $0.path == seriesPath }, mine = ExternalPath.isExternal(seriesPath)
+        let s = season(path: seriesPath), mine = ExternalPath.isExternal(seriesPath)
         var out = mine ? await ExternalStore.shared.episodeInfo(seriesPath) : [:]
         // 片库的目录没写第几季时记的是 0：当第 1 季问（TMDB 的第 0 季是特别篇，集名、剧照会配成特别篇的）。外接的 0 就是特别篇
         let n = mine ? s?.season ?? 1 : max(1, s?.season ?? 1)
