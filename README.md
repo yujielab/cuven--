@@ -30,7 +30,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | `transfer/` | 传输 Worker（transfer.cuven.us）：VPS 上 rclone 的面板，加上 `/api/link/*`（PikPak → Dropbox 批量传输、逐个文件核对） | [transfer/README.md](transfer/README.md) |
 | `pairing/` | 光学配对（Cuven 粒子码 CPC）：规范、Python 参考实现、训练与模型；后端在 security.cuven.us | [pairing/README.md](pairing/README.md) |
 | `vps/pass-pro/` | Cuven Pass Pro 加速节点：在 VPS 上一条命令装好 nginx 反向代理和分段缓存 | [vps/pass-pro/README.md](vps/pass-pro/README.md) |
-| `watch/` | 「一起看」房间服务（watch.cuven.us，Worker `cuven-watch`）：每个房间一个 Durable Object，同步播放、等缓冲、聊天、邀请落地页；「Cuven Max Cloud」：保管、监控用户授权的外接服务器，一起看时转给没有那台服务器的人 | [watch/README.md](watch/README.md) |
+| `watch/` | 「一起看」房间服务（watch.cuven.us，Worker `cuven-watch`）：每个房间一个 Durable Object，同步播放、等缓冲、聊天、邀请落地页；「Cuven Max Cloud」：保管、监控用户授权的外接服务器，影片可以分享（一起看或单独发链接），由它转给没有那台服务器的人 | [watch/README.md](watch/README.md) |
 | `tools/tv-deploy/` | 把 `web/` 的三个文件打进一个小 Worker，发布到 tv.cuven.us | 本文「部署」 |
 | `tools/typecheck/` | 在 Linux 上把 App 的片库、外接服务器、下载、云端同步那部分真的编一遍（苹果的框架用替身），半分钟；推送之前先过这个 | 本文「测试」 |
 | `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`、`web-play.mjs`、`web-pages.mjs`）、App 逻辑测试（`ios.mjs`、`watch-sim.mjs`）、App 外接影片库的测试（`external.mjs`、`emby.mjs`、`login.mjs`、`webdav.mjs`、`remux*.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
@@ -172,11 +172,11 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **看过的**（`EmbyClient+State.swift`、`ExternalStore+State.swift`）：和用户自己的 Emby / Jellyfin 互通。在电视上看到哪儿，「继续观看」里从那儿接着放；看完了、标为已看 / 未看、收藏、从「继续观看」移除，两边一致。
   没有网时看的先记着，连上了补回去，服务器上更新的不盖掉。打开 App、下拉、回到前台时问一次，不定时去问。用掉的流量只记在这台设备上，不报；也不进服务运行情况的统计。
 - **一起看**（`ExternalShare.swift`、`ExternalLoan.swift`；用户要求 2026-12-23「允许 emby 库也有一起看」）：片库里有同一部的放片库的；没有的，发起人同意「Cuven Max Cloud」以后，App 在那台服务器上另外登录一次（设备名「Cuven 一起看」），
-  把这个令牌和这一季的清单交给房间服务，由它转给没有这台服务器的朋友。别人看不到地址、账户和令牌；借来看的不进自己的「继续观看」，也不往哪台服务器报进度。一起看结束，令牌当场登出。
-  WebDAV、只在家里连得上的、家庭视频和音乐视频、光盘镜像不能借。
+  把这个令牌和这一季的清单交给房间服务，由它转给没有这台服务器的朋友。别人看不到地址、账户和令牌。分享不随一起看结束：到期（默认 5 天，可改 7 / 30 天或永久）或分享人停止才失效；
+  有效期内借来的片子和片库的一样用（继续观看、小组件），只是不能下载。WebDAV、只在家里连得上的、家庭视频和音乐视频、光盘镜像不能借。
 - **Cuven Max Cloud**（以前叫「Cuven 云端」；`ExternalCloud.swift`、`ExternalCloudDoc.swift`、`UI/ExternalCloudViews.swift`、`UI/CloudDataSheet.swift`；用户要求 2026-12-23「一键同意不要分很多」）：交出去的有哪些列在一张白色的单子上（照 App Store「App 隐私」）；只问一次，「Cuven Smart Library」里只有一个开关，关掉就把云端存的全部删掉。同意以后：
   服务器（地址、登录凭证、挑过的库）加密存到房间服务，换设备登录时自动恢复；外接影片看到哪儿、想看存进账户数据的 `external`；云端每 6 小时看一次在不在线、有没有新加入的，新加入的发本机通知；
-  遥测只有服务器的种类和版本、快慢、放没放成和错误码，没有片名、文件名、地址。云端存什么、多久、怎么删见 [watch/README.md](watch/README.md)「Cuven 云端」。
+  遥测只有服务器的种类和版本、快慢、放没放成和错误码，没有片名、文件名、地址。云端存什么、多久、怎么删见 [watch/README.md](watch/README.md)「Cuven Max Cloud」。
 - **转码库**（`ios/Vendor/CuvenTx/build.sh`）：把 FFmpeg 6.1.1 精简到只剩这几种解码器和 AC-3 编码器，编成 xcframework。CI 里编一次、按脚本和 `audio-tx/tx.c` 的内容缓存；
   没编出来时 App 照样能编（`CUVENTX=YES` 才链接进去，见 `link.yml`），只是这几种音轨改请服务器转码。
 - **解码库**（`ios/Vendor/CuvenVx/build.sh`）：另一份精简的 FFmpeg（7.1.6，拆容器、解画面、去隔行），做法一样（`CUVENVX=YES`）。它读的是用户服务器上随便什么文件，要跟着 FFmpeg 的安全更新走，
