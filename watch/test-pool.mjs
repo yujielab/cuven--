@@ -237,6 +237,13 @@ const parts = {
     ok(same(await list('5'), of([show(200), ...old.filter(i => i[0] !== 200)])), '剧从第 200 位跳到最前面：中间的都还在，不重复');
     await M.give(who, { 5: [show(300), ...old.slice(0, 9), ...old.slice(10, 20)] });
     ok(same(await list('5'), of([show(300), ...old.slice(0, 9), ...old.slice(10, 20), ...old.slice(20, 299).filter(i => i[0] !== 200)])), '……同时又拿掉了一部：只丢那一部');
+    // 跳过来的正好排在这一段的末尾，或者只交了一两条：接不上，一部都不丢
+    await M.give(who, { 5: old }, true);
+    const jumped = [...Array.from({ length: 19 }, (_, i) => show(1001 + i)), show(150)];
+    await M.give(who, { 5: jumped });
+    ok(same(await list('5'), of([...jumped, ...old.filter(i => i[0] !== 150)]).slice(0, 300)), '跳到前面的排在最后一条：中间还在的不丢');
+    await M.give(who, { 5: old }, true); await M.give(who, { 5: [show(250)] });
+    ok(same(await list('5'), of([show(250), ...old.filter(i => i[0] !== 250)])), '只交了一条：不拿它当界线');
     // 没说完的空清单
     const was = (await M.look(who)).raw;
     await M.give(who, { 3: [] });

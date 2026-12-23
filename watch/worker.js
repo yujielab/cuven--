@@ -3182,11 +3182,13 @@ function listBytes(text) {
   throw poolNo('bad_pool');
 }
 
-/** 合并：新交的（从头数的一段）放最前面，原来那份从「新交的里最后一条原来也有的」往后接着留；在它前面、这次却没有的，已经从服务器上拿掉了。
- *  从新的那头往回找：剧添了一集会从很后面跳到最前面，拿它当界线，中间还在的就都丢了。一条都对不上的，原来的整个接在后面 */
+/** 合并：新交的（从头数的一段）放最前面，后面接原来那份。接得上的（新交的最后三条原来也有，先后没变、挨在一起），原来那份从那儿往后留：
+ *  在它前面、这次却没有的，已经从服务器上拿掉了。接不上的，原来的整个接在后面：剧添了一集会从很后面跳到最前面，
+ *  只看一条，碰上跳过来的就把中间还在的都丢了 */
 function merge(fresh, old) {
-  const sent = new Set(fresh.map(i => i.k)), place = new Map(old.map((i, n) => [i.k, n])), last = fresh.findLast(i => place.has(i.k));
-  return [...fresh, ...old.slice(last ? place.get(last.k) + 1 : 0).filter(i => !sent.has(i.k))].slice(0, POOL_ITEMS);
+  const sent = new Set(fresh.map(i => i.k)), place = new Map(old.map((i, n) => [i.k, n])), tail = fresh.slice(-3).map(i => place.get(i.k));
+  const joins = tail.length === 3 && tail.every((p, n) => p != null && (!n || p > tail[n - 1])) && tail[2] - tail[0] < 10;
+  return [...fresh, ...old.slice(joins ? tail[2] + 1 : 0).filter(i => !sent.has(i.k))].slice(0, POOL_ITEMS);
 }
 
 /** 交上来的几个库 { id, end, list }，有一个写得不对就整次不收。没有名字、种类：给谁看就照谁自己看得见的写（见 member） */
