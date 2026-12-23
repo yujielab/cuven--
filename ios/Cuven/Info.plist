@@ -4,15 +4,33 @@
 <dict>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsLocalNetworking</key>
+		<!-- 用户自己加的服务器（WebDAV / Emby / Jellyfin）常常只有 http，或者是自签证书；直播的地址也有 http 的。
+		     旁边不能再写 NSAllowsLocalNetworking / NSAllowsArbitraryLoadsForMedia：有它们在，这一条就不作数了。
+		     片库、账户和图片自己的域名照旧只走 https -->
+		<key>NSAllowsArbitraryLoads</key>
 		<true/>
-		<key>NSAllowsArbitraryLoadsForMedia</key>
-		<true/>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>cuven.us</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+			</dict>
+			<key>stream.cuven.online</key>
+			<dict/>
+			<key>tmdb.org</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+			</dict>
+		</dict>
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描另一台设备上的登录图案，让它登录你的账户；也用于在「视差观影」中追踪头部位置。画面不会保存或上传。</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>使用面容 ID 快速、安全地登录你的账户。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于连接你在家里或本地网络中的 WebDAV、Emby 和 Jellyfin 服务器。</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

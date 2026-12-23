@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<D:multistatus xmlns:D="DAV:">
+<D:response>
+<D:href>/dav/%E5%BD%B1%E8%A7%86/</D:href>
+<D:propstat>
+<D:prop>
+<D:getlastmodified>Tue, 22 Dec 2026 21:07:57 GMT</D:getlastmodified>
+<D:resourcetype><D:collection/></D:resourcetype>
+</D:prop>
+<D:status>HTTP/1.1 200 OK</D:status>
+</D:propstat>
+</D:response>
+<D:response>
+<D:href>/dav/%E5%BD%B1%E8%A7%86/100%25%20Wolf%20&amp;%20a+b%20%231.mkv</D:href>
+<D:propstat>
+<D:prop>
+<D:getcontentlength>123</D:getcontentlength>
+<D:getlastmodified>Mon, 06 May 2024 07:08:09 GMT</D:getlastmodified>
+<D:resourcetype></D:resourcetype>
+</D:prop>
+<D:status>HTTP/1.1 200 OK</D:status>
+</D:propstat>
+</D:response>
+<D:response>
+<D:href>/dav/%E5%BD%B1%E8%A7%86/%E7%94%B5%E5%BD%B1/</D:href>
+<D:propstat>
+<D:prop>
+<D:getlastmodified>Tue, 22 Dec 2026 21:07:57 GMT</D:getlastmodified>
+<D:resourcetype><D:collection/></D:resourcetype>
+</D:prop>
+<D:status>HTTP/1.1 200 OK</D:status>
+</D:propstat>
+</D:response>
+<D:response>
+<D:href>/dav/%E5%BD%B1%E8%A7%86/%E6%B2%99%E4%B8%982%20(2024).mkv</D:href>
+<D:propstat>
+<D:prop>
+<D:getcontentlength>4096000</D:getcontentlength>
+<D:getlastmodified>Mon, 06 May 2024 07:08:09 GMT</D:getlastmodified>
+<D:resourcetype></D:resourcetype>
+</D:prop>
+<D:status>HTTP/1.1 200 OK</D:status>
+</D:propstat>
+</D:response>
+</D:multistatus>

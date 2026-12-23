@@ -126,7 +126,7 @@ struct MovieDetailView: View {
             playID: "detail-play",
             onPlay: { play(meta) },
             onRestart: restartAction(meta, resume: resume),
-            watchInvite: { to in await watchInvite(meta, to: to) },
+            watchInvite: inviteAction(meta),
             watchKey: video.path,
             genres: meta?.genres ?? [],
             overview: meta?.overview,
@@ -165,7 +165,7 @@ struct MovieDetailView: View {
         }
         // 在线字幕：打开详情页时先让后台去找（不等），点播放时主列表里就有这一条备选
         .task(id: video.path) {
-            guard !DemoData.enabled else { return }
+            guard !DemoData.enabled, !video.isExternal else { return }
             await APIClient.shared.warmSubs(path: video.path)
             // 片子自带的图形字幕（蓝光 PGS）：后台认成文字传上去，所有设备的字幕菜单里都有（PGSText）
             PGSText.kick(path: video.path)
@@ -199,6 +199,7 @@ struct MovieDetailView: View {
     /// 弱网预先缓存（用户要求）：已经在缓存 / 缓存过的 → 「立即播放」+ 圆形进度钮；网络不好或网络速度低于 50% → 「预先画面质量处理」；
     /// 都不是 → nil（平常的「播放」）
     private func precacheState(_ meta: Meta?) -> DetailPrecache? {
+        guard !video.isExternal else { return nil }
         let pre = Precache.shared
         let item = pre.item(path: video.path)
         guard item != nil || pre.suggested(name: video.name, size: video.size, runtime: meta?.runtime) else { return nil }
@@ -320,6 +321,12 @@ struct MovieDetailView: View {
                     artwork: atv?.background ?? model.backgroundArtString(video) ?? meta?.poster)
     }
 
+    /// 一起看：外接影片只有这台设备连得上那台服务器，别人放不了，不出这一项
+    private func inviteAction(_ meta: Meta?) -> ((String) async -> String?)? {
+        guard !video.isExternal else { return nil }
+        return { to in await watchInvite(meta, to: to) }
+    }
+
     /// 长按「播放」变成的 @ 输入框发出邀请：没有房间先建一个（邀请页、邮件里用竖的海报）
     private func watchInvite(_ meta: Meta?, to: String) async -> String? {
         await WatchParty.shared.hostAndInvite(request(meta), poster: TMDBImage.url(meta?.poster ?? meta?.posterClean, "w342"), model: model, to: to)
@@ -375,12 +382,12 @@ struct SeriesDetailView: View {
         let list = same.contains(where: { $0.path == current.path }) ? same : same + [current]
         var bySeason: [Int: Series] = [:]
         for s in list {
-            let n = s.season ?? 0
+            let n = s.seasonSlot
             guard let have = bySeason[n] else { bySeason[n] = s; continue }
             if have.path == current.path { continue }
             if s.path == current.path || AppModel.preferredSeason(s, over: have) { bySeason[n] = s }
         }
-        return bySeason.values.sorted { ($0.season ?? 0) < ($1.season ?? 0) }
+        return bySeason.values.sorted { $0.seasonSlot < $1.seasonSlot }
     }
 
     var body: some View {
@@ -397,7 +404,7 @@ struct SeriesDetailView: View {
             playDisabled: next == nil,
             onPlay: { if let next, let i = files.firstIndex(of: next.file) { play(index: i) } },
             onRestart: restartAction(next),
-            watchInvite: next == nil ? nil : { (to: String) async -> String? in
+            watchInvite: next == nil || current.isExternal ? nil : { (to: String) async -> String? in
                 guard let next, let i = files.firstIndex(of: next.file) else { return L("无法播放这一集。") }
                 return await watchInvite(index: i, to: to)
             },
@@ -670,7 +677,7 @@ struct SeriesDetailView: View {
 
     /// 影片库里有、片库里没有的季。问不到就当没有：只是多一条路，不出错误
     private func findWanted() async {
-        guard !DemoData.enabled, wanted.isEmpty else { return }
+        guard !DemoData.enabled, wanted.isEmpty, !series.isExternal else { return }
         await model.ensureSeriesMeta(series)
         guard let id = model.tmdbID(series),
               let d = try? await RequestAPI.detail(CatalogTitle(kind: .tv, id: id, title: series.name, year: "", poster: nil), season: nil) else { return }
@@ -681,8 +688,11 @@ struct SeriesDetailView: View {
     /// 去请求页，停在正看着的这一季后面的那一季（没有更后面的就是缺的第一季）
     private func askSeason() {
         guard let id = model.tmdbID(series) else { return }
-        let m = model.seriesMetas[current.path], now = max(1, current.season ?? 1)
-        ask = CatalogTitle(kind: .tv, id: id, title: current.displayTitle(m), year: year(m) ?? "", poster: m?.poster ?? m?.posterClean,
+        // 正看着外接的那一季：片名、海报用片库自己的那份（请求要发给账户服务，不带用户服务器上的东西）
+        let from = current.isExternal ? series : current
+        let m = model.seriesMetas[from.path], now = max(1, current.season ?? 1)
+        let y = from.year.flatMap { $0.isEmpty ? nil : $0 } ?? m?.year.map { String($0.prefix(4)) }
+        ask = CatalogTitle(kind: .tv, id: id, title: from.displayTitle(m), year: y ?? "", poster: m?.poster ?? m?.posterClean,
                            season: wanted.first { $0 > now } ?? wanted.first ?? 0)
     }
 
@@ -707,14 +717,8 @@ struct SeriesDetailView: View {
             failed = L("无法载入剧集。\(FriendlyError.message(error))")
         }
         loading = false
-        if let id = current.tmdbId ?? model.seriesMetas[current.path]?.id {
-            // 文件夹没写第几季的，服务器给的是 0：当第 1 季问（TMDB 的第 0 季是特别篇，集名、剧照会配成特别篇的）
-            if let eps = try? await APIClient.shared.season(tmdbId: id, season: max(1, current.season ?? 1), lang: ContentLanguage.current) {
-                var d: [Int: SeasonEpisode] = [:]
-                for e in eps { if let n = e.ep { d[n] = e } }
-                info = d
-            }
-        }
+        let path = current.path, found = await model.episodeInfo(path, tmdb: current.tmdbId)
+        if !Task.isCancelled, current.path == path { info = found }
     }
 
     private func request(_ f: EpisodeFile) -> PlayRequest {

@@ -66,11 +66,12 @@ enum NewTitles {
     static func check(_ model: AppModel) {
         guard !DemoData.enabled, model.libraryComplete else { return }
         var items: [Item] = []
-        for v in model.movies {
+        // 只说片库自己的：用户自己往服务器里放了什么，不用通知他
+        for v in model.movies where !v.isExternal {
             guard let id = model.meta(v)?.id else { continue }
             items.append(Item(src: "movie", id: id, season: 0, title: model.title(v), added: v.addedKey))
         }
-        for s in model.series {
+        for s in model.ownSeries {
             guard let id = s.tmdbId ?? model.seriesMetas[s.path]?.id else { continue }
             items.append(Item(src: "tv", id: id, season: s.season ?? 1, title: s.displayTitle(model.seriesMetas[s.path]), added: s.added ?? ""))
         }

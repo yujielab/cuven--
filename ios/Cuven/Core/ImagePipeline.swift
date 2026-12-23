@@ -107,8 +107,7 @@ actor ImagePipeline {
         let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
             // 账户页「流量概览」：磁盘缓存里已经有的不算，只记真的走了网络的那次
             let cached = cache.cachedResponse(for: URLRequest(url: url)) != nil
-            guard let (data, resp) = try? await session.data(from: url),
-                  let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+            guard let data = await Self.fetch(url, session, cache) else { return nil }
             if !cached { UsageMeter.shared.add(data.count, to: .data) }
             return Self.decode(data, maxPixel: maxPixel)
         }
@@ -201,9 +200,22 @@ actor ImagePipeline {
     func data(_ url: URL) async -> Data? {
         if url.scheme == "demo" { return DemoData.render(url, maxPixel: 400)?.pngData() }
         let cached = diskCache.cachedResponse(for: URLRequest(url: url)) != nil
+        guard let data = await Self.fetch(url, session, diskCache) else { return nil }
+        if !cached { UsageMeter.shared.add(data.count, to: .data) }
+        return data
+    }
+
+    /// 取原始字节。用户信任过自签证书的那台服务器（外接影片库）上的海报走认得那张证书的出口，磁盘缓存照样用
+    private nonisolated static func fetch(_ url: URL, _ session: URLSession, _ cache: URLCache) async -> Data? {
+        if let own = ExternalImageTrust.http(for: url) {
+            let r = URLRequest(url: url)
+            if let hit = cache.cachedResponse(for: r) { return hit.data }
+            guard let (data, resp) = try? await own.send(r, limit: 32 << 20), (200..<300).contains(resp.statusCode) else { return nil }
+            cache.storeCachedResponse(CachedURLResponse(response: resp, data: data), for: r)
+            return data
+        }
         guard let (data, resp) = try? await session.data(from: url),
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
-        if !cached { UsageMeter.shared.add(data.count, to: .data) }
         return data
     }
 

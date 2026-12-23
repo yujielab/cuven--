@@ -1,0 +1,742 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking        // 只有 Linux 上测的时候要
+#endif
+
+/// 播放器那头的一个请求，回应往这儿写。真机上是本机代理的一个连接（ExternalRoute.swift），测试里换成别的
+protocol ReelReply: AnyObject, Sendable {
+    var headOnly: Bool { get }
+    /// 「bytes=a-b」原样
+    var range: String? { get }
+    /// length 不给 = 分块发
+    func begin(_ code: Int, type: String, length: Int64?, extra: String) async throws
+    /// 等那头收下才回来：播放器收得慢，这边读得也慢
+    func write(_ data: Data) async throws
+    func finish() async
+    /// 中途断开：播放器知道这一段没发完，会自己再要（不让半截分段被当成完整的）
+    func abort()
+}
+
+/// 播放器那头断了
+struct ReelGone: Error {}
+
+/// 等「有变化了」：改完的那边叫一声 open，等着的醒来自己再看一眼。任务取消了也醒
+final class ReelGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var last = 0
+    private var version = 0
+
+    var mark: Int { lock.lock(); defer { lock.unlock() }; return version }
+
+    func open() {
+        lock.lock()
+        version &+= 1
+        let w = waiters
+        waiters = [:]
+        lock.unlock()
+        for c in w.values { c.resume() }
+    }
+
+    /// mark 以后已经变过就马上回
+    func wait(since mark: Int) async {
+        let id = ticket()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                let now = version != mark || Task.isCancelled
+                if !now { waiters[id] = c }
+                lock.unlock()
+                if now { c.resume() }
+            }
+        } onCancel: {
+            lock.lock()
+            let c = waiters.removeValue(forKey: id)
+            lock.unlock()
+            c?.resume()
+        }
+    }
+
+    private func ticket() -> Int { lock.lock(); defer { lock.unlock() }; last &+= 1; return last }
+}
+
+/// 把一段（对应的那几个簇）读一遍：视频、音轨、字幕同时拆出来。视频分段、换了的音轨、字幕要的是同一段时共用这一遍，不各读一次
+final class SegmentPass: @unchecked Sendable {
+    let segment: Int
+    let wants: RemuxSegment.Wants
+
+    /// 拆完以后留下的
+    struct Output: Sendable {
+        var audio: [Int: Data] = [:]
+        var raw: [Int: [RemuxFrame]] = [:]
+        var subs: [Int: [RemuxSubtitleBlock]] = [:]
+    }
+
+    /// 视频没人拿时最多先堆这么多；总共不超过 keep 的整段留着（播放器断开重要一次时从头给，不用重读）
+    private static let limit = 24 << 20, keep = 16 << 20
+
+    private let lock = NSLock()
+    private let gate = ReelGate()
+    private var video: [Data] = []
+    private var cursor = 0
+    /// 视频正有人在拿：一份只给一个人
+    private var taken = false
+    private var total = 0
+    private var queued = 0
+    private var dropped = false
+    private var output: Output?
+    private var failure: Error?
+    /// 有几个在等音轨 / 字幕：这时视频先堆着，不等播放器来拿（不然互相等）
+    private var pressing = 0
+    private var users = 0
+    private(set) var task: Task<Void, Never>?
+
+    init(_ segment: Int, _ wants: RemuxSegment.Wants) {
+        self.segment = segment
+        self.wants = wants
+    }
+
+    private func sync<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
+
+    var finished: Bool { sync { output != nil } }
+    var failed: Bool { sync { failure != nil } }
+    var heldBytes: Int { sync { dropped ? queued : total } }
+    var idle: Bool { sync { users == 0 } }
+
+    func start(_ body: @escaping @Sendable () async -> Void) { task = Task.detached(priority: .userInitiated) { await body() } }
+    func retain() { sync { users += 1 } }
+    /// 放手。没人要了又还没读完：回 true
+    func release() -> Bool { sync { users -= 1; return users <= 0 && output == nil && failure == nil } }
+    func cancel() { task?.cancel(); fail(ExternalError.cancelled) }
+
+    // MARK: 拆的那边
+
+    func push(_ parts: [Data]) async throws {
+        if !parts.isEmpty {
+            sync {
+                video.append(contentsOf: parts)
+                for p in parts { total += p.count; queued += p.count }
+                trim()
+            }
+            gate.open()
+        }
+        while true {
+            try Task.checkCancellation()
+            let m = gate.mark
+            if sync({ queued <= Self.limit || pressing > 0 }) { return }
+            await gate.wait(since: m)
+        }
+    }
+
+    func finish(_ o: Output) { sync { output = o }; gate.open() }
+    func fail(_ e: Error) { sync { if output == nil, failure == nil { failure = e } }; gate.open() }
+
+    /// 太大的不整段留着：给过播放器的丢掉
+    private func trim() {
+        guard total > Self.keep, cursor > 0 else { return }
+        for i in 0..<cursor where !video[i].isEmpty { video[i] = Data(); dropped = true }
+    }
+
+    // MARK: 要的那边
+
+    /// 从头拿视频。前面的已经丢掉了、正有别人在拿、读坏了的：false（得另读一遍）。fresh：刚开始读的，读坏了由 next 说为什么
+    func claim(fresh: Bool = false) -> Bool {
+        sync {
+            guard wants.video, !dropped, !taken, fresh || failure == nil else { return false }
+            taken = true
+            cursor = 0
+            queued = total
+            return true
+        }
+    }
+
+    /// 拿完了，或者那头断了
+    func leave() { sync { taken = false } }
+
+    /// 下一块视频；nil = 这一段完了
+    func next() async throws -> Data? {
+        while true {
+            try Task.checkCancellation()
+            let m = gate.mark
+            let r: Result<Data?, Error>? = sync {
+                if cursor < video.count {
+                    let d = video[cursor]
+                    cursor += 1
+                    queued -= d.count
+                    trim()
+                    return .success(d)
+                }
+                if let e = failure { return .failure(e) }
+                return output == nil ? nil : .success(nil)
+            }
+            if let r {
+                gate.open()
+                return try r.get()
+            }
+            await gate.wait(since: m)
+        }
+    }
+
+    /// 等整段拆完（音轨、字幕要的）
+    func result() async throws -> Output {
+        sync { pressing += 1 }
+        gate.open()
+        defer { sync { pressing -= 1 } }
+        while true {
+            try Task.checkCancellation()
+            let m = gate.mark
+            let r: Result<Output, Error>? = sync { output.map { .success($0) } ?? failure.map { .failure($0) } }
+            if let r { return try r.get() }
+            await gate.wait(since: m)
+        }
+    }
+}
+
+/// 一部外接影片在本机的「放映」：播放器要主列表、分段、字幕，都从这里出。
+/// MKV 边读边改装成 fMP4（Remux/，和 Worker 对片库里的 MKV 做的是同一件事）；MP4 原样转给播放器，只改几个标记
+actor ExternalReel: ReelService {
+    enum Film: Sendable { case remux(RemuxIndex), file(RemuxMP4) }
+
+    /// 文件旁边的（或者服务器另给的）字幕
+    struct Sidecar: Sendable {
+        var url: URL
+        var headers: [String: String] = [:]
+        var ext: String
+        var lang: String
+        var name: String
+        var forced = false
+        var isDefault = false
+        /// 已经取回来的（认语言时读过一遍）
+        var cues: [RemuxCue]?
+    }
+
+    /// 默认开哪条和片库的影片一样：中文的，片子自带的在前。一条中文都没有时，放在文件旁边、看不出语言的那条多半就是给它配的
+    static func shown(_ subs: [RemuxPlaylist.Subtitle], own: Int) -> Int? {
+        RemuxPlaylist.preferredSubtitle(subs) ?? subs.indices.first { $0 >= own && !subs[$0].forced && subs[$0].lang == "und" }
+    }
+
+    static func listed(_ sidecars: [Sidecar]) -> [RemuxPlaylist.Subtitle] {
+        sidecars.enumerated().map { j, s in
+            RemuxPlaylist.Subtitle(uri: "x\(j).m3u8", lang: s.lang, name: s.name, forced: s.forced, hearingImpaired: false, isDefault: false)
+        }
+    }
+
+    nonisolated let path: String
+    nonisolated let film: Film
+    private nonisolated let file: ExternalFileReader
+    private nonisolated let sidecars: [Sidecar]
+    private nonisolated let master: String
+    /// 能不能在本机把 DTS / TrueHD 转成 AC-3
+    private nonisolated let transcoding: Bool
+
+    private var closed = false
+    private var passes: [SegmentPass] = []
+    /// 播放器最近要过的视频分段：音轨要的比它靠后，说明那一段的视频马上也要来
+    private var lastVideo = -1
+    /// 哪几条转码音轨最近有人要
+    private var activeRaw: [Int: Date] = [:]
+    /// 拆好、转好的音轨分段（「a1/12」）
+    private var shelf: [String: Data] = [:]
+    private var shelfOrder: [String] = []
+    private var shelfBytes = 0
+    /// 没有索引位置的字幕：每段拆出来的记着（都是文字，很小）
+    private var blocks: [Int: [Int: [RemuxSubtitleBlock]]] = [:]
+    private var cues: [Int: Task<[RemuxCue], Never>] = [:]
+    private var encoding: Task<Data, Error>?
+    private var feeds: [Feed] = []
+
+    private final class Feed {
+        let feed: ExternalFeed
+        var busy = true
+        /// 这条连接手上有的：从哪儿到哪儿
+        var window: Range<Int64> = 0..<0
+        var used = Date()
+        init(_ f: ExternalFeed) { feed = f }
+    }
+
+    init(path: String, file: ExternalFileReader, film: Film, sidecars: [Sidecar], transcoding: Bool,
+         audioName: (RemuxIndex.Audio) -> String, subtitleName: (RemuxIndex.Subtitle) -> String) {
+        self.path = path
+        self.file = file
+        self.film = film
+        self.sidecars = sidecars
+        self.transcoding = transcoding
+        if case .remux(let index) = film {
+            var subs = index.subs.enumerated().map { i, s in
+                RemuxPlaylist.Subtitle(uri: "s\(i).m3u8", lang: s.lang, name: subtitleName(s), forced: s.forced,
+                                       hearingImpaired: s.hearingImpaired, isDefault: false)
+            }
+            subs += Self.listed(sidecars)
+            if let i = Self.shown(subs, own: index.subs.count) { subs[i].isDefault = true }
+            master = RemuxPlaylist.master(index, transcoding: transcoding, audioName: audioName, subtitles: subs)
+        } else {
+            master = ""
+        }
+    }
+
+    func close() {
+        closed = true
+        for p in passes { p.cancel() }
+        passes = []
+        shelf = [:]
+        shelfOrder = []
+        blocks = [:]
+        for c in cues.values { c.cancel() }
+        cues = [:]
+        encoding?.cancel()
+        let open = feeds
+        feeds = []
+        for f in open { Task { await f.feed.close() } }
+    }
+
+    // MARK: 播放器要什么
+
+    /// rel：/e/<编号>/ 后面的那一截
+    func respond(_ rel: String, query: String?, _ reply: ReelReply) async {
+        do {
+            guard !closed else { throw ExternalError.notFound }
+            try await serve(rel, reply)
+        } catch {
+            await Self.fail(error, reply)
+        }
+    }
+
+    /// 头还没发的给个状态码；已经在发的只能断开
+    private static func fail(_ error: Error, _ reply: ReelReply) async {
+        if error is ReelGone { return reply.abort() }
+        let code: Int
+        switch error as? ExternalError {
+        case .cancelled: return reply.abort()
+        case .signIn, .forbidden: code = 403
+        case .notFound: code = 404
+        // 文件本身的毛病，再要一遍也一样；别的（网断了…）过会儿再来
+        default: code = error is RemuxError || error is RemuxAudio.Failure ? 500 : 503
+        }
+        do {
+            try await reply.begin(code, type: "text/plain", length: 0, extra: "")
+            await reply.finish()
+        } catch {
+            reply.abort()
+        }
+    }
+
+    private static let m3u8 = "application/vnd.apple.mpegurl"
+
+    private func serve(_ rel: String, _ reply: ReelReply) async throws {
+        guard case .remux(let index) = film else {
+            guard case .file(let mp4) = film, rel.hasPrefix("file.") else { throw ExternalError.notFound }
+            return try await direct(mp4, reply)
+        }
+        let parts = rel.split(separator: "/").map(String.init)
+        // 列表：master、v、a1、t2、s0、x0
+        if parts.count == 1, let name = parts.first, name.hasSuffix(".m3u8") {
+            return try await Self.send(Data(try playlist(String(name.dropLast(5)), index).utf8), Self.m3u8, reply)
+        }
+        guard parts.count == 2, let dot = parts[1].firstIndex(of: ".") else { throw ExternalError.notFound }
+        let dir = parts[0], stem = String(parts[1][..<dot])
+        let kind = dir.first ?? " ", track = Int(dir.dropFirst())
+        if stem == "init" {
+            switch kind {
+            case "v" where dir == "v": return try await Self.send(RemuxInit.video(index), "video/mp4", reply)
+            case "a", "t":
+                guard let i = track, index.audio.indices.contains(i) else { throw ExternalError.notFound }
+                if kind == "t" { activeRaw[i] = Date() }
+                return try await Self.send(RemuxInit.audio(index, i), "audio/mp4", reply)
+            default: throw ExternalError.notFound
+            }
+        }
+        guard let k = Int(stem), k >= 0, k < index.segmentCount else { throw ExternalError.notFound }
+        switch kind {
+        case "v" where dir == "v":
+            try await video(index, k, reply)
+        case "a", "t":
+            guard let i = track, index.audio.indices.contains(i) else { throw ExternalError.notFound }
+            try await Self.send(kind == "a" ? try await audio(index, i, k) : try await converted(index, i, k), "audio/mp4", reply)
+        case "s":
+            guard let i = track, index.subs.indices.contains(i) else { throw ExternalError.notFound }
+            try await Self.send(try await subtitle(index, i, k), "text/vtt", reply)
+        case "x":
+            guard let j = track, sidecars.indices.contains(j) else { throw ExternalError.notFound }
+            try await Self.send(RemuxSubtitles.segment(index, k, cues: await sidecar(j)), "text/vtt", reply)
+        default:
+            throw ExternalError.notFound
+        }
+    }
+
+    private func playlist(_ name: String, _ index: RemuxIndex) throws -> String {
+        if name == "master" { return master }
+        if name == "v" { return RemuxPlaylist.video(index, transcoding: transcoding) }
+        guard let i = Int(name.dropFirst()), i >= 0 else { throw ExternalError.notFound }
+        switch name.first {
+        case "a", "t":
+            guard index.audio.indices.contains(i) else { throw ExternalError.notFound }
+            if name.first == "t" { activeRaw[i] = Date() }
+            return RemuxPlaylist.audio(index, i, transcoding: transcoding)
+        case "s" where index.subs.indices.contains(i), "x" where sidecars.indices.contains(i):
+            let dir = name
+            return RemuxPlaylist.subtitles(index, transcoding: transcoding) { "\(dir)/\($0).vtt" }
+        default:
+            throw ExternalError.notFound
+        }
+    }
+
+    // MARK: 视频
+
+    private func video(_ index: RemuxIndex, _ k: Int, _ reply: ReelReply) async throws {
+        lastVideo = k
+        if reply.headOnly {
+            try await reply.begin(200, type: "video/mp4", length: nil, extra: "")
+            return await reply.finish()
+        }
+        let pass: SegmentPass
+        if let p = passes.last(where: { $0.segment == k && $0.claim() }) { pass = p } else {
+            pass = begin(index, k, wants(index, k, video: true))
+            guard pass.claim(fresh: true) else { throw ExternalError.cancelled }
+        }
+        pass.retain()
+        defer {
+            pass.leave()
+            letGo(pass)
+        }
+        // 第一块出来了才回头：读不到的还能给播放器一个状态码
+        guard let first = try await pass.next() else { throw ExternalError.badResponse }
+        try await reply.begin(200, type: "video/mp4", length: nil, extra: "")
+        try await reply.write(first)
+        while let d = try await pass.next() { try await reply.write(d) }
+        await reply.finish()
+    }
+
+    /// 这一遍顺手拆哪些：别的直通音轨都拆出来（人换音轨时前面缓冲过的那几段不用重读），转码的只拆最近有人要的（很大）
+    private func wants(_ index: RemuxIndex, _ k: Int, video: Bool, audio i: Int? = nil) -> RemuxSegment.Wants {
+        var w = RemuxSegment.Wants()
+        w.video = video
+        let copies = index.audio.indices.filter { index.audio[$0].mode == .copy && $0 != index.muxed }
+        w.audio = Set(video ? Array(copies.prefix(6)) : [])
+        if transcoding {
+            w.raw = Set(activeRaw.filter { Date().timeIntervalSince($0.value) < 90 }.keys)
+        }
+        if let i {
+            if index.audio[i].mode == .copy { w.audio.insert(i) } else { w.raw.insert(i) }
+        }
+        if !video, let i, index.audio[i].mode == .copy { w.raw = [] }
+        w.subs = Set(index.subs.indices.filter { !index.subs[$0].hasCues && blocks[$0]?[k] == nil })
+        return w
+    }
+
+    /// 开始读一段
+    private func begin(_ index: RemuxIndex, _ k: Int, _ wants: RemuxSegment.Wants) -> SegmentPass {
+        let pass = SegmentPass(k, wants)
+        passes.append(pass)
+        prune()
+        pass.start { [weak self] in await self?.run(pass, index) }
+        return pass
+    }
+
+    /// 留最近几遍：正有人用的不动，别的按先后丢（视频没人来拿的一段可能几十 MB）
+    private func prune() {
+        var bytes = passes.reduce(0) { $0 + $1.heldBytes }
+        while passes.count > 2, passes.count > 6 || bytes > 96 << 20,
+              let i = passes.dropLast().firstIndex(where: { $0.idle }) {
+            bytes -= passes[i].heldBytes
+            passes[i].cancel()
+            passes.remove(at: i)
+        }
+    }
+
+    private func letGo(_ pass: SegmentPass) {
+        guard pass.release() else { return }
+        // 播放器跳走了：等一小会儿没人接着要就不读了（重连一下又来要的不用从头来）
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            await self?.drop(pass)
+        }
+    }
+
+    private func drop(_ pass: SegmentPass) {
+        guard pass.idle, !pass.finished else { return }
+        pass.cancel()
+        passes.removeAll { $0 === pass }
+    }
+
+    private nonisolated func run(_ pass: SegmentPass, _ index: RemuxIndex) async {
+        let k = pass.segment, range = index.range(of: k)
+        let feed = await borrow(at: range.lowerBound)
+        var at = range.lowerBound
+        do {
+            let parser = RemuxSegment(index, k, wants: pass.wants)
+            while at < range.upperBound, !parser.isDone {
+                try Task.checkCancellation()
+                let d = try await feed.next(at: at, limit: range.upperBound)
+                if d.isEmpty { break }
+                at += Int64(d.count)
+                try await pass.push(try parser.feed(d))
+            }
+            try await pass.push(try parser.finish())
+            var out = SegmentPass.Output()
+            for i in pass.wants.audio { out.audio[i] = parser.audioSegment(i) }
+            for i in pass.wants.subs { out.subs[i] = parser.subtitleBlocks(i) }
+            for i in pass.wants.raw {
+                var frames = parser.rawFrames(i)
+                // 转码音轨的分界比视频的晚一点点：差的那几帧在下一段开头的簇里
+                let until = RemuxTranscode.until(index, i, k)
+                var n = k + 1
+                while n < index.segmentCount, (frames.last?.ns ?? .min) < until {
+                    var w = RemuxSegment.Wants()
+                    (w.video, w.raw) = (false, [i])
+                    let more = RemuxSegment(index, n, wants: w), r = index.range(of: n)
+                    var p = r.lowerBound
+                    while p < r.upperBound, !more.isDone, (more.rawFrames(i).last?.ns ?? .min) < until {
+                        try Task.checkCancellation()
+                        let d = try await feed.next(at: p, limit: r.upperBound)
+                        if d.isEmpty { break }
+                        p += Int64(d.count)
+                        _ = try more.feed(d)
+                    }
+                    // 两段的帧不重叠，直接接上。时间一样的也要：TrueHD 一帧不到 1 毫秒，文件里的时间只精确到毫秒
+                    frames += more.rawFrames(i)
+                    n += 1
+                }
+                out.raw[i] = frames
+            }
+            await done(pass, out)
+            await giveBack(feed)
+        } catch {
+            pass.fail(error)
+            await giveBack(feed)
+        }
+    }
+
+    private func done(_ pass: SegmentPass, _ out: SegmentPass.Output) {
+        for (i, d) in out.audio { put("a\(i)/\(pass.segment)", d) }
+        for (i, b) in out.subs { blocks[i, default: [:]][pass.segment] = b }
+        pass.finish(out)
+        prune()
+    }
+
+    // MARK: 音轨
+
+    private func audio(_ index: RemuxIndex, _ i: Int, _ k: Int) async throws -> Data {
+        guard index.audio[i].mode == .copy else { throw ExternalError.notFound }
+        if let d = shelf["a\(i)/\(k)"] { return d }
+        let out = try await output(index, i, k) { $0.wants.audio.contains(i) }
+        guard let d = out.audio[i] else { throw ExternalError.badResponse }
+        return d
+    }
+
+    /// 转成 AC-3 的那几条
+    private func converted(_ index: RemuxIndex, _ i: Int, _ k: Int) async throws -> Data {
+        guard transcoding, index.audio[i].mode == .transcode else { throw ExternalError.notFound }
+        activeRaw[i] = Date()
+        let key = "t\(i)/\(k)"
+        if let d = shelf[key] { return d }
+        let frames = try await output(index, i, k) { $0.wants.raw.contains(i) }.raw[i] ?? []
+        // 一个一个转：几段同时转会把手机的几个核占满
+        let before = encoding
+        let t = Task.detached(priority: .userInitiated) { () throws -> Data in
+            _ = await before?.result
+            try Task.checkCancellation()
+            let job = RemuxTranscode.job(index, i, k, frames: frames)
+            return RemuxTranscode.fragments(index, i, k, ac3: try RemuxAudio.encode(job))
+        }
+        encoding = t
+        let d = try await t.value
+        put(key, d)
+        return d
+    }
+
+    /// 拆这一段的结果：正在拆的、拆好的里头有要的那条就用它，没有才另读一遍
+    private func output(_ index: RemuxIndex, _ i: Int, _ k: Int, has: (SegmentPass) -> Bool) async throws -> SegmentPass.Output {
+        let pass: SegmentPass
+        if let p = passes.last(where: { $0.segment == k && !$0.failed && has($0) }) {
+            pass = p
+        } else {
+            // 视频还没要到这一段：多半马上就来要，一遍里把视频也拆出来；已经要过了的只拆音轨
+            pass = begin(index, k, wants(index, k, video: k > lastVideo && k <= lastVideo + 2, audio: i))
+        }
+        pass.retain()
+        defer { letGo(pass) }
+        return try await pass.result()
+    }
+
+    private func put(_ key: String, _ d: Data) {
+        guard shelf[key] == nil else { return }
+        shelf[key] = d
+        shelfOrder.append(key)
+        shelfBytes += d.count
+        while shelfBytes > 48 << 20, shelfOrder.count > 1 {
+            let old = shelfOrder.removeFirst()
+            shelfBytes -= shelf.removeValue(forKey: old)?.count ?? 0
+        }
+    }
+
+    // MARK: 字幕
+
+    private func subtitle(_ index: RemuxIndex, _ i: Int, _ k: Int) async throws -> Data {
+        if index.subs[i].hasCues { return try await RemuxSubtitles.segment(index, sub: i, k, from: file) }
+        // 文件里没记这条字幕在哪儿：跟着视频那一遍拆出来的。那一段还没人读过就等一会儿，等不到先给空的
+        let until = Date().addingTimeInterval(8)
+        while blocks[i]?[k] == nil, Date() < until, !closed {
+            if let p = passes.last(where: { $0.segment == k && $0.wants.subs.contains(i) && !$0.failed }) {
+                p.retain()
+                defer { letGo(p) }
+                _ = try? await p.result()
+                try Task.checkCancellation()
+                if p.failed { break }
+            } else {
+                try await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+        return RemuxSubtitles.segment(index, sub: i, k, blocks: blocks[i]?[k] ?? [])
+    }
+
+    private func sidecar(_ j: Int) async -> [RemuxCue] {
+        if let ready = sidecars[j].cues { return ready }
+        if let t = cues[j] { return await t.value }
+        let s = sidecars[j], http = file.http, duration: Double
+        if case .remux(let index) = film { duration = index.duration } else { duration = 0 }
+        let t = Task { await Self.cues(s, http: http, duration: duration) }
+        cues[j] = t
+        let list = await t.value
+        // 没取到的下次再试
+        if list.isEmpty { cues[j] = nil }
+        return list
+    }
+
+    /// 取一份外挂字幕回来拆开；取不到是空的。duration：片长，认片尾的署名用（0 = 不知道）
+    static func cues(_ s: Sidecar, http: ExternalHTTP, duration: Double) async -> [RemuxCue] {
+        var r = URLRequest(url: s.url)
+        for (k, v) in s.headers { r.setValue(v, forHTTPHeaderField: k) }
+        // 片子里带的那些，服务器第一次要把整部读一遍才抽得出来
+        r.timeoutInterval = 75
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 700_000_000) }
+            guard !Task.isCancelled else { return [] }
+            if let (d, res) = try? await http.send(r, limit: 12 << 20), res.statusCode == 200 { return RemuxSubtitles.parse(d, ext: s.ext, duration: duration) }
+        }
+        return []
+    }
+
+    // MARK: MP4：原样转
+
+    private nonisolated func direct(_ mp4: RemuxMP4, _ reply: ReelReply) async throws {
+        let size = mp4.virtualSize, type = mp4.quicktime ? "video/quicktime" : "video/mp4"
+        guard let r = Self.resolve(reply.range, size) else {
+            try await reply.begin(416, type: type, length: 0, extra: "Content-Range: bytes */\(size)\r\n")
+            return await reply.finish()
+        }
+        let extra = "Accept-Ranges: bytes\r\n" + (r.partial ? "Content-Range: bytes \(r.range.lowerBound)-\(r.range.upperBound - 1)/\(size)\r\n" : "")
+        try await reply.begin(r.partial ? 206 : 200, type: type, length: Int64(r.range.count), extra: extra)
+        if !reply.headOnly {
+            for piece in mp4.pieces(r.range) {
+                switch piece {
+                case .memory(let d): try await reply.write(d)
+                case .file(let part): try await copy(part, reply)
+                }
+            }
+        }
+        await reply.finish()
+    }
+
+    /// 一截文件直接转给播放器；服务器那头断了从断的地方接着要
+    private nonisolated func copy(_ range: Range<Int64>, _ reply: ReelReply) async throws {
+        var at = range.lowerBound, failures = 0
+        while at < range.upperBound {
+            try Task.checkCancellation()
+            var body: ExternalBody?
+            defer { body?.cancel() }
+            do {
+                if range.count <= 512 << 10 {
+                    let d = try await file.read(at..<range.upperBound)
+                    try await reply.write(d)
+                    return
+                }
+                let b = try await file.open(from: at, to: range.upperBound)
+                body = b
+                while at < range.upperBound, let d = try await b.next() {
+                    let part = Int64(d.count) > range.upperBound - at ? Data(d.prefix(Int(range.upperBound - at))) : d
+                    try await reply.write(part)
+                    at += Int64(part.count)
+                    failures = 0
+                }
+                if at < range.upperBound { throw ExternalError.unreachable }
+            } catch {
+                guard failures < 4, ExternalFileReader.worthRetry(error) else { throw error }
+                failures += 1
+                try await Task.sleep(nanoseconds: [200, 800, 1_600, 3_000][failures - 1] * 1_000_000)
+            }
+        }
+    }
+
+    // MARK: 内存里的一块
+
+    static func send(_ d: Data, _ type: String, _ reply: ReelReply) async throws {
+        let size = Int64(d.count)
+        guard reply.range != nil else {
+            try await reply.begin(200, type: type, length: size, extra: "")
+            if !reply.headOnly, size > 0 { try await reply.write(d) }
+            return await reply.finish()
+        }
+        guard let r = resolve(reply.range, size) else {
+            try await reply.begin(416, type: type, length: 0, extra: "Content-Range: bytes */\(size)\r\n")
+            return await reply.finish()
+        }
+        let at = d.startIndex
+        let part = r.partial ? d.subdata(in: (at + Int(r.range.lowerBound))..<(at + Int(r.range.upperBound))) : d
+        let extra = r.partial ? "Accept-Ranges: bytes\r\nContent-Range: bytes \(r.range.lowerBound)-\(r.range.upperBound - 1)/\(size)\r\n" : ""
+        try await reply.begin(r.partial ? 206 : 200, type: type, length: Int64(part.count), extra: extra)
+        if !reply.headOnly { try await reply.write(part) }
+        await reply.finish()
+    }
+
+    /// 「bytes=0-1023」「bytes=100-」「bytes=-500」；看不懂的当成没给。nil = 要的范围不在文件里
+    static func resolve(_ header: String?, _ size: Int64) -> (range: Range<Int64>, partial: Bool)? {
+        guard let h = header?.trimmingCharacters(in: .whitespaces).lowercased(), h.hasPrefix("bytes="), !h.contains(",") else { return (0..<size, false) }
+        let p = h.dropFirst(6).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).map { Int64($0.trimmingCharacters(in: .whitespaces)) }
+        guard p.count == 2, p[0] != nil || p[1] != nil else { return (0..<size, false) }
+        guard size > 0 else { return nil }
+        if let from = p[0] {
+            let to = min(p[1] ?? size - 1, size - 1)
+            return from >= 0 && from <= to ? (from..<(to + 1), true) : nil
+        }
+        guard let n = p[1], n > 0 else { return nil }
+        return (max(0, size - n)..<size, true)
+    }
+
+    // MARK: 读文件的连接
+
+    /// 挑一条手上正好有（或者马上读到）这个位置的；没有就开新的，最多留三条
+    private func borrow(at offset: Int64) -> ExternalFeed {
+        let near = feeds.first { !$0.busy && $0.window.lowerBound <= offset && offset <= $0.window.upperBound + 3 << 20 && !$0.window.isEmpty }
+        if let f = near ?? (feeds.count >= 3 ? feeds.filter { !$0.busy }.min { $0.used < $1.used } : nil) {
+            f.busy = true
+            return f.feed
+        }
+        let f = Feed(ExternalFeed(file))
+        feeds.append(f)
+        return f.feed
+    }
+
+    private func giveBack(_ feed: ExternalFeed) async {
+        let window = await feed.window
+        guard let f = feeds.first(where: { $0.feed === feed }) else { return await feed.close() }
+        f.busy = false
+        f.window = window
+        f.used = Date()
+        while feeds.count > 3, let i = feeds.firstIndex(where: { !$0.busy && $0 !== f }) {
+            let old = feeds.remove(at: i)
+            await old.feed.close()
+        }
+        // 二十秒没人接着读就断开：不占着人家服务器的连接（网盘常常限制同时开几个）
+        let stamp = f.used
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            await self?.rest(feed, since: stamp)
+        }
+    }
+
+    private func rest(_ feed: ExternalFeed, since stamp: Date) async {
+        guard let i = feeds.firstIndex(where: { $0.feed === feed }), !feeds[i].busy, feeds[i].used == stamp else { return }
+        feeds.remove(at: i)
+        await feed.close()
+    }
+}
