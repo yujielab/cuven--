@@ -123,6 +123,8 @@ struct ServerNoticeSheet: View {
 
     /// 白的那一屏进场了；点了「继续」
     @State private var shown = false
+    /// 画面底下说到第几句了
+    @State private var beat = 0
     @State private var turned = false
     @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 72
     @ScaledMetric(relativeTo: .caption) private var dot: CGFloat = 16
@@ -164,11 +166,19 @@ struct ServerNoticeSheet: View {
         // 白的进场：镜头拉开，红底露到右上角了告诉外面一声；句点落定的那一下轻轻一震
         .task {
             shown = true
-            try? await Task.sleep(for: .seconds(reduceMotion ? 0 : 1.3))
-            guard !Task.isCancelled else { return }
-            opened()
-            try? await Task.sleep(for: .seconds(0.75))
-            if !Task.isCancelled, !turned, !reduceMotion { Haptics.light() }
+            guard !reduceMotion else {
+                beat = 3
+                return opened()
+            }
+            for (wait, step) in [(0.3, 1), (1.1, 2), (0.3, 0), (0.8, 3), (0.1, 4)] {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
+                switch step {
+                case 0: opened()
+                case 4: if !turned { Haptics.light() }
+                default: beat = step
+                }
+            }
         }
         // 勾画出来的那一下震一下；半路关掉的不震
         .task(id: turned) {
@@ -209,6 +219,7 @@ struct ServerNoticeSheet: View {
     private func reveal<V: View>(_ v: V, _ delay: Double) -> some View {
         v.opacity(turned ? 1 : 0)
             .offset(y: turned || reduceMotion ? 0 : 8)
+            .blur(radius: turned || reduceMotion ? 0 : 6)
             .animation(reduceMotion ? .easeInOut(duration: 0.25) : .easeOut(duration: 0.38).delay(delay), value: turned)
     }
 
@@ -218,25 +229,22 @@ struct ServerNoticeSheet: View {
     /// 一整块画面铺到卡片最顶上、一段左对齐的话、一颗黑按钮、一行小字按钮
     private var first: some View {
         let picture = ServerNoticeZoom(out: shown || reduceMotion ? 1 : 0, title: L("检测到 Cuvee 协议"))
-            .animation(.timingCurve(0.62, 0, 0.2, 1, duration: 1.35).delay(0.9), value: shown)
+            .animation(.timingCurve(0.62, 0, 0.2, 1, duration: 1.45).delay(1.3), value: shown)
             .accessibilityElement()
             .accessibilityLabel(L("检测到 Cuvee 协议"))
             .accessibilityAddTraits(.isHeader)
-        let words = VStack(alignment: .leading, spacing: 7) {
-            Text(L("一字之差，天壤之别。"))
-                .font(.title2.bold())
-                .foregroundStyle(Self.ink)
-            Text(L("Cuvee 和 Cuven 不是同一家。Cuven 历经上千次迭代，拥有自己的传输与播放体系。"))
-                .font(.subheadline)
-                .lineSpacing(3)
-                .foregroundStyle(Self.gray)
+        // 跟着镜头换的三句话：前一句糊着退场，后一句从模糊里浮出来（用户要求 2026-12-24）
+        let words = ZStack(alignment: .topLeading) {
+            line(1, L("乍看之下，它很大。")).accessibilityHidden(true)
+            line(2, L("不妨退后一步。")).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 7) {
+                line(3, L("一字之差，天壤之别。"))
+                line(3, L("Cuvee 和 Cuven 不是同一家。Cuven 历经上千次迭代，拥有自己的传输与播放体系。"), small: true)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: 460, alignment: .leading)
         .padding(EdgeInsets(top: 20, leading: 24, bottom: 0, trailing: 24))
-        .opacity(shown ? 1 : 0)
-        .offset(y: shown || reduceMotion ? 0 : 8)
-        .animation(.easeOut(duration: 0.45).delay(reduceMotion ? 0 : 2.05), value: shown)
         let foot = VStack(spacing: 0) {
             button(L("继续"), .white, Self.ink) {
                 guard !turned else { return }
@@ -275,6 +283,18 @@ struct ServerNoticeSheet: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 第几句：没轮到的糊在下面一点，说过的糊着往上退
+    private func line(_ n: Int, _ t: String, small: Bool = false) -> some View {
+        Text(t)
+            .font(small ? .subheadline : .title2.bold())
+            .lineSpacing(small ? 3 : 0)
+            .foregroundStyle(small ? Self.gray : Self.ink)
+            .blur(radius: beat == n || reduceMotion ? 0 : 10)
+            .opacity(beat == n ? 1 : 0)
+            .offset(y: beat == n || reduceMotion ? 0 : beat < n ? 8 : -8)
+            .animation(.easeInOut(duration: 0.42).delay(beat == n && small ? 0.14 : 0), value: beat)
     }
 
     /// 左右一对；字调得特别大时上下摞着
