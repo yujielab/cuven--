@@ -239,7 +239,8 @@ struct ServerNoticeSheet: View {
             line(2, L("不妨退后一步。")).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 7) {
                 line(3, L("一字之差，天壤之别。"))
-                line(3, L("Cuvee 和 Cuven 不是同一家。Cuven 历经上千次迭代，拥有自己的传输与播放体系。"), small: true)
+                // 只比两边都公开写着的：Cuvee 官网的开源许可页写明各平台的界面都用 Flutter
+                line(3, L("Cuvee 和 Cuven 不是同一家。Cuvee 用跨平台框架，Cuven Max 为 Apple 设备原生打造，视频走 Apple 的 HLS 标准，直通系统播放器。"), small: true)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
