@@ -2,9 +2,9 @@ import CryptoKit
 import SwiftUI
 import UIKit
 
-/// 连上某几台第三方服务器时说明一次（用户要求 2026-12-23）：它不是 Cuven 的，影片和字幕由 Cuven Max 自己处理。
-/// 只能靠名字认，名字谁都能起：所以只说这台是谁的、在这边怎么放，不说对方用了什么。
-/// 名字不写进公开仓库，只比对指纹
+/// 连上某几台第三方服务器时说明一次（用户要求 2026-12-23）：它不是 Cuven 的，用的是经过改造、来自早期库泄露的 Cuven 资产；
+/// Cuven Max 已换成自己迭代的正确版本处理影片和字幕。
+/// 只能靠名字认，名字谁都能起：名字不写进公开仓库，只比对指纹，每台只说一次。
 @MainActor
 enum ServerNotice {
     /// 名字有几个字 → 指纹
@@ -36,8 +36,9 @@ enum ServerNotice {
                 guard let top = UIApplication.topViewController(), !(top is UIAlertController), !(top is UIHostingController<CloudDataSheet>),
                       !top.isBeingPresented, !top.isBeingDismissed, top.transitionCoordinator == nil, top.viewIfLoaded?.window != nil else { continue }
                 told.insert(id)
-                let text = [L("这台服务器由第三方运营，与 Cuven 无关，Cuven 没有授权它使用 Cuven 的技术。"),
-                            L("影片由 Cuven Max 自己的引擎播放，以呈现正确的色彩和声音；字幕由 Cuven 处理，避免乱码。神经关键帧等扩展功能照常可用。")]
+                let text = [L("这台服务器由第三方运营，与 Cuven 无关。它在用经过改造的 Cuven 资产（Private 流媒体传输协议），来自 Cuven 早期的一次库泄露，Cuven 没有授权。"),
+                            L("那个泄露版本有不少没修好的毛病，比如字幕乱码、颜色不正确。对方就算用 AI 字幕或第三方开源方案盖一盖，底子仍是未经授权的盗用。"),
+                            L("在 Cuven Max 里，这些都已换成 Cuven 迭代过数以万计次的正确版本：影片由 Cuven 自己的引擎播放，呈现正确的色彩和声音；字幕由 Cuven 处理，避免乱码。神经关键帧等扩展功能照常可用。")]
                 let a = UIAlertController(title: L("第三方服务器"), message: text.joined(separator: "\n\n"), preferredStyle: .alert)
                 a.addAction(UIAlertAction(title: L("好"), style: .default))
                 top.present(a, animated: true)
