@@ -1,7 +1,18 @@
 // 一起看房间服务的本机测试：Miniflare 跑真的 Worker + Durable Object（WebSocket 休眠），账户服务用一个替身。
-// 用法：npm i miniflare@4 && node watch/test.mjs watch/worker.js
-import { Miniflare } from 'miniflare';
+// 用法：在装了 miniflare 的文件夹里（npm i miniflare@4），node <仓库>/watch/test.mjs <仓库>/watch/worker.js
+import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
+const { Miniflare } = createRequire(path.join(process.cwd(), '/'))('miniflare');    // miniflare 装在哪个文件夹，就在哪个文件夹里跑
+
+// 「Cuven 云端」那一半在 test-cloud.mjs：同时跑，最后一起报
+const cloud = new Promise(done => {
+  const p = spawn(process.execPath, [new URL('./test-cloud.mjs', import.meta.url).pathname, path.resolve(process.argv[2])], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  p.stdout.on('data', d => { out += d; });
+  p.on('close', code => done({ code, out }));
+});
 
 const script = fs.readFileSync(process.argv[2], 'utf8');
 const seenUA = [];
@@ -785,4 +796,6 @@ console.log('■ 没人在看时（各个时限缩短到四十分之一）');
 
 console.log(`\n${pass} 通过，${fail} 失败`);
 await mf.dispose();
-process.exit(fail ? 1 : 0);
+const c = await cloud;
+console.log('\n■■ Cuven 云端\n' + c.out);
+process.exit(fail || c.code ? 1 : 0);
