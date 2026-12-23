@@ -110,7 +110,8 @@ ffmpeg() {
   step "$(basename "$dir")：FFmpeg" make -j"$JOBS" $LIBS
 }
 
-VX_FLAGS="-O2 -std=c11 -fPIC -fvisibility=hidden ${CUVENVX_CFLAGS:-}"
+# 不能加 -fvisibility=hidden：苹果的 ld -r 会把藏着的 vx_* 也变成内部的。露哪些名字由下面的名单管
+VX_FLAGS="-O2 -std=c11 -fPIC ${CUVENVX_CFLAGS:-}"
 NAMES="$(grep -oE 'vx_[a-z_]+\(' "$INC/CuvenVx/CuvenVx.h" | tr -d '(')"
 
 # 从 nm 的输出里挑出露在外面、又不是 vx_* 的名字（两条下划线开头的是编译器塞的，像 ASan）。
