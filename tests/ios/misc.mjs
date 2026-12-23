@@ -171,7 +171,7 @@ ${open(cut(req, 'private func notifyIfChanged('))}
   {
     const root = cut(app, 'struct RootView: View');
     ok(/WatchParty\.shared\.openInvite\(.*model: model\)\s*return\s*\}\s*if let key = WatchLink\.share\(from: url\) \{\s*SharedFilm\.shared\.open\(key, model: model\)\s*return\s*\}\s*openLink\(url\)\s*\}/.test(root), '一起看的邀请、朋友分享的影片各走各的，小组件、别的链接都走 openLink');
-    ok(/openFromOutside \{\s*switchQuietly\(\.home\)\s*model\.openRequest = r\s*\}/.test(root.slice(root.indexOf('SharedFilm.shared.route'))), '打开了朋友分享的影片：先收起盖着的，再推进它的详情页');
+    ok(/SharedFilmOpener\(go: openShared\)/.test(root) && /openFromOutside \{\s*switchQuietly\(\.home\)\s*model\.openRequest = r\s*\}/.test(cut(root, 'private func openShared(')), '打开了朋友分享的影片：先收起盖着的，再推进它的详情页');
     // 全屏放着的是哪一部：用源码里那一行真的算
     swift.push([null, `
     let p = Player()

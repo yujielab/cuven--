@@ -48,8 +48,8 @@ export default ({ code, cut, ok, swift }) => {
     same(Prompt.asked, 1, "「暂不」以后不再自己弹出来")
     same(await ExternalCloud.shared.consent(), false, "一起看用到时可以再问"); same(Prompt.asked, 2, "问了")
     ok(!Net.log.contains { $0.path.hasPrefix("/v1/servers") }, "说了「暂不」：还是什么都没传")
-    Prompt.answer = true
-    same(await ExternalCloud.shared.consent(), true, "同意"); await settle()
+    Prompt.answer = true; same(store.asks, 0, "没同意：不拿片名去补封面")
+    same(await ExternalCloud.shared.consent(), true, "同意"); await settle(); same(store.asks, 1, "同意了：服务器没写编号的那些，封面和字标这就去补")
     same(await ExternalCloud.shared.consent(), true, "同意过了"); same(Prompt.asked, 3, "不再问")
     same(Net.vault["u1"]?.servers.keys.sorted(), [emby.id, dav.id], "现有的服务器都交了")
     let kept = Net.vault["u1"]!.servers[emby.id]!
@@ -341,8 +341,10 @@ struct EmbyClient {
     var reachable: [ExternalServer] { servers.filter { $0.kind.isMediaServer } }
     func switchTo(_ u: String) { if let user, user != u { lists[user] = servers; servers = lists[u] ?? [] }; user = u }
     func save() { ExternalCloud.shared.serversChanged() }
+    var asks = 0
     func waitReady() async {}
     func refresh(_ id: String) {}
+    func ask() { asks += 1 }
     func add(_ s: ExternalServer, secret: ExternalSecret) { ExternalVault.save(secret, user!, s.id); if let i = servers.firstIndex(where: { $0.id == s.id }) { servers[i] = s } else { servers.append(s) }; save() }
     func update(_ s: ExternalServer) { if let i = servers.firstIndex(where: { $0.id == s.id }), servers[i] != s { servers[i] = s; save() } }
     func remove(_ id: String) { servers.removeAll { $0.id == id }; save() }
