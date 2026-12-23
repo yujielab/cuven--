@@ -536,7 +536,7 @@ struct SeriesDetailView: View {
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                if seasons.count > 1 || !wanted.isEmpty || sources.count > 1 { seasonMenu }
+                if seasons.count > 1 || !wanted.isEmpty || sources.count > 1 || !files.isEmpty && ExternalStore.shared.canMark(current.path) { seasonMenu }
             }
             .padding(.horizontal, m.margin)
 
@@ -575,7 +575,7 @@ struct SeriesDetailView: View {
                 DSShelf(metrics: m) {
                     ForEach(Array(files.enumerated()), id: \.element.id) { i, f in
                         SeriesEpisodeCard(series: current, file: f, ep: f.ep.flatMap { info[$0] }, fallbackArt: fallbackArt, long: long,
-                                          metrics: m, play: { play(index: i) })
+                                          metrics: m, play: { play(index: i) }, restart: { play(index: i, fresh: true) }, mark: { mark(f, $0) })
                     }
                 }
             }
@@ -607,6 +607,12 @@ struct SeriesDetailView: View {
                             withAnimation(.snappy) { picked = s }
                         }))
                     }
+                }
+            }
+            if !files.isEmpty, ExternalStore.shared.canMark(current.path) {
+                Section {
+                    Button(L("将这一季标为已看"), systemImage: "checkmark.circle") { mark(nil, true) }
+                    Button(L("将这一季标为未看"), systemImage: "circle") { mark(nil, false) }
                 }
             }
             if !wanted.isEmpty {
@@ -670,18 +676,20 @@ struct SeriesDetailView: View {
     fileprivate static func nextUp(files: [EpisodeFile], playback: PlaybackStore, seriesPath: String) -> SeriesNextUp? {
         guard let first = files.first else { return nil }
         let pick: (EpisodeFile, String)
-        if let last = playback.lastEpisode(of: seriesPath), let i = files.firstIndex(where: { $0.path == last.path }) {
+        // 能接着放：本机记的，或者在别处看到一半的（外接的）
+        func partial(_ f: EpisodeFile) -> Bool { playback.mark(f, of: seriesPath).map { $0.position > 30 && $0.fraction < 0.95 } ?? false }
+        if let (i, last) = playback.latest(files, of: seriesPath) {
             let f = files[i]
             // 排上了还没放过的、只看了几秒的：写「播放」
             if last.fraction < 0.9 {
-                pick = (f, playback.resumePosition(f.path) != nil ? resumeLabel(f, i + 1) : playLabel(f, i + 1))
+                pick = (f, partial(f) ? resumeLabel(f, i + 1) : playLabel(f, i + 1))
             }
             else if i + 1 < files.count { let n = files[i + 1]; pick = (n, playLabel(n, i + 2)) }
             else { pick = (f, replayLabel(f, i + 1)) }
         } else {
             pick = (first, playLabel(first, 1))
         }
-        return SeriesNextUp(path: pick.0.path, label: pick.1, resumable: playback.resumePosition(pick.0.path) != nil)
+        return SeriesNextUp(path: pick.0.path, label: pick.1, resumable: partial(pick.0))
     }
 
     // 「播放第 5 集」「播放第 2–3 集」；没写集号的（按日期播的）只写「播放」。n：目录里没写第几集的，排在第几就是第几
@@ -726,11 +734,7 @@ struct SeriesDetailView: View {
     private func restartAction(_ next: (file: EpisodeFile, label: String, resumable: Bool)?) -> (() -> Void)? {
         guard let next, next.resumable,
               let i = files.firstIndex(of: next.file) else { return nil }
-        let path = next.file.path
-        return {
-            model.playback.finish(path)
-            play(index: i)
-        }
+        return { play(index: i, fresh: true) }
     }
 
     /// 「影片详细信息」那几块（用户要求只留四样）：首播时间（和这一季）、每集时长、流量能效（按这一季的分集平均）、推荐等级；
@@ -883,6 +887,11 @@ struct SeriesDetailView: View {
         guard current.isWhole else { return nil }
         let all = ExternalStore.shared.seasons(known: current.path, sought ?? ExternalWanted(series, model))
         let last = all.compactMap { s in model.playback.lastEpisode(of: s.path).map { (s, $0.updated) } }.max { $0.1 < $1.1 }?.0
+        let store = ExternalStore.shared
+        if let last, store.state(last.path)?.played != true { return last }
+        // 在别处看过一部分的：第一个没看完的季（特别篇不算）
+        let known = all.filter { $0.seasonSlot > 0 }.sorted { $0.seasonSlot < $1.seasonSlot }.compactMap { s in store.state(s.path).map { (season: s, state: $0) } }
+        if known.contains(where: { $0.state.played == true || ($0.state.unplayed ?? .max) < ($0.season.episodes ?? 0) }), let s = known.first(where: { $0.state.played != true }) { return s.season }
         return last ?? all.dropFirst().reduce(all.first) { a, b in a.map { AppModel.preferredSeason(b, over: $0) ? b : $0 } ?? b }
     }
 
@@ -903,11 +912,32 @@ struct SeriesDetailView: View {
                            seriesPath: current.path, episode: f.ep)
     }
 
-    private func play(index: Int) {
+    /// fresh：从头播放
+    private func play(index: Int, fresh: Bool = false) {
         guard files.indices.contains(index) else { return }
+        let f = files[index]
+        if fresh {
+            model.playback.finish(f.path)
+        } else if f.isExternal, let e = model.playback.mark(f, of: current.path), e != model.playback.entry(f.path), e.position > 30, e.fraction < 0.95 {
+            // 在别处看到一半的、本机记在这一集另一个版本上的：接到这一份上，播放器从那儿接着放
+            var mine = e
+            mine.path = f.path
+            mine.title = current.displayTitle(model.seriesMetas[current.path])
+            mine.queued = nil
+            model.playback.absorb([mine], dropping: e.path == f.path ? [] : [e.path])
+        }
         var req = request(files[index])
         req.queue = files[(index + 1)...].map { request($0) }
         PlayerCoordinator.shared.play(req, model: model)
+    }
+
+    /// 标为已看 / 未看：一集，或者这一整季（f 是 nil）。页上的这几张卡马上跟着变
+    private func mark(_ f: EpisodeFile?, _ on: Bool) {
+        let now = on ? ISO8601DateFormatter().string(from: Date()) : nil
+        if let f, let twin = model.playback.mark(f, of: current.path)?.path, twin != f.path { model.playback.absorb([], dropping: [twin]) }
+        ExternalStore.shared.mark(f?.path ?? current.path, series: current.path, watched: on)
+        for i in files.indices where f == nil || files[i].path == f?.path { files[i].state = ExternalState(played: on, at: now) }
+        Haptics.success()
     }
 
     /// 长按「播放」变成的 @ 输入框发出邀请：一起看这一集（后面几集带着，「下一集」大家一起换）
@@ -957,15 +987,19 @@ private struct SeriesEpisodeCard: View {
     let long: Bool
     let metrics: DSMetrics
     let play: () -> Void
+    let restart: () -> Void
+    /// 标为已看 / 未看（用户自己的 Emby、Jellyfin 上的）
+    let mark: (Bool) -> Void
     @State private var downloadAlert: PrecacheAlert?
     @State private var confirmDelete = false
 
     var body: some View {
         let f = file
-        let entry = model.playback.entry(f.path)
+        // 本机记的、服务器上记的，用新的
+        let entry = model.playback.mark(f, of: series.path)
         let fraction = entry?.fraction ?? 0
         let done = fraction >= 0.9
-        let partial = !done && model.playback.resumePosition(f.path) != nil
+        let partial = !done && (entry?.position ?? 0) > 30
         let art = TMDBImage.url(ep?.still ?? fallbackArt, "w780")
         let runtime = Format.runtime(ep?.runtime)
         let detail: String
@@ -1003,10 +1037,11 @@ private struct SeriesEpisodeCard: View {
     @ViewBuilder private func menu(done: Bool, partial: Bool) -> some View {
         Button(done ? L("重看这一集") : (partial ? L("继续播放") : L("播放这一集")), systemImage: "play.fill", action: play)
         if partial {
-            Button(L("从头播放"), systemImage: "arrow.counterclockwise") {
-                model.playback.finish(file.path)
-                play()
-            }
+            Button(L("从头播放"), systemImage: "arrow.counterclockwise", action: restart)
+        }
+        if ExternalStore.shared.canMark(file.path) {
+            if !done { Button(L("标为已看"), systemImage: "checkmark.circle") { mark(true) } }
+            if done || partial { Button(L("标为未看"), systemImage: "circle") { mark(false) } }
         }
         if file.isExternal {
             Section {

@@ -208,6 +208,52 @@ struct MovieMenuItems: View {
         if let detail { DetailMenuButton(route: detail) }
         // 自己拍的、音乐视频（ExternalMovie.clip）不是片单里的东西
         if !model.isClip(video) { WatchlistMenuButton(key: video.path, kind: .movie) }
+        ServerMenuItems(path: video.path)
+        ContinueMenuButton(path: video.path)
+    }
+}
+
+/// 用户自己的 Emby、Jellyfin 上的：收藏、标为已看，记在那台服务器上
+struct ServerMenuItems: View {
+    let path: String
+
+    var body: some View {
+        let store = ExternalStore.shared
+        if store.canMark(path) {
+            let liked = store.isFavorite(path) == true, seen = store.state(path)?.played == true
+            Section {
+                Button(liked ? L("取消收藏") : L("收藏"), systemImage: liked ? "heart.slash" : "heart") {
+                    store.favorite(path, !liked)
+                    Haptics.light()
+                }
+                Button(seen ? L("标为未看") : L("标为已看"), systemImage: seen ? "circle" : "checkmark.circle") {
+                    store.mark(path, watched: !seen)
+                    Haptics.light()
+                }
+            }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// 这张卡在「继续观看」里：菜单多一项「从继续观看移除」
+    @Entry var listsContinue = false
+}
+
+/// 菜单里的「从继续观看移除」：看到哪儿留着，详情页还能接着放
+struct ContinueMenuButton: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.listsContinue) private var listed
+    /// 卡片的路径：电影文件、一季
+    let path: String
+
+    var body: some View {
+        if listed, let e = model.continueWatching.first(where: { e in e.path == path || e.seriesPath.map { model.season(path: $0)?.path == path } == true }) {
+            Button(L("从继续观看移除"), systemImage: "eye.slash") {
+                withAnimation(DSMotion.adapted(.snappy)) { model.removeFromContinue(e) }
+                Haptics.light()
+            }
+        }
     }
 }
 
@@ -220,6 +266,8 @@ struct SeriesMenuItems: View {
     var body: some View {
         if let detail { DetailMenuButton(route: detail) }
         WatchlistMenuButton(key: series.path, kind: .series)
+        ServerMenuItems(path: series.path)
+        ContinueMenuButton(path: series.path)
     }
 }
 

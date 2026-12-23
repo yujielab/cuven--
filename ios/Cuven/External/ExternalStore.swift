@@ -224,7 +224,9 @@ final class ExternalStore {
         refusals[s.id] = nil
         rerouted[s.id] = nil
         save()
+        switched(s)
         sync(s)
+        pullStates(least: 0, only: s.id)
     }
 
     /// 改名字、改要收哪几个库
@@ -440,6 +442,7 @@ final class ExternalStore {
             if !force, let r = refusals[s.id], now - r.at < (pulled ? 60 : min(900 * pow(2, Double(r.count - 1)), 7200)) { continue }
             if force || age > least { sync(s) }
         }
+        pullStates(least: pulled ? 10 : 60)
         ask()
     }
 
@@ -699,6 +702,12 @@ final class ExternalStore {
         return nil
     }
 
+    /// 这部剧在别处看过了：记着的分集不算数，下次点开重取
+    func forgetEpisodes(of show: String, on id: String) {
+        seasons = seasons.filter { k, _ in ExternalPath.tv(k).map { $0.server != id || $0.show != show } ?? true }
+        if let i = catalogs[id]?.shows.firstIndex(where: { $0.key == show }), catalogs[id]?.shows[i].opened != nil { catalogs[id]?.shows[i].opened = 1 }
+    }
+
     /// 换成分集列表认得的样子（APIClient.episodes 遇到外接的路径走这里）。
     /// 有下载好的：服务器连不上、半天没有回应，就先列它们（接着等，读到了下次用得上）
     func episodeFiles(_ seriesPath: String) async throws -> [EpisodeFile] {
@@ -714,7 +723,7 @@ final class ExternalStore {
         guard let server = ExternalPath.server(of: seriesPath) else { return [] }
         // 一个文件里有两集的只列一次：列表按路径认
         var seen = Set<String>()
-        return list.map { EpisodeFile(ep: $0.number, path: ExternalPath.file(server, $0.file.key), name: $0.file.name, size: book.size($0.file, server), last: $0.last, label: $0.label) }
+        return list.map { EpisodeFile(ep: $0.number, path: ExternalPath.file(server, $0.file.key), name: $0.file.name, size: book.size($0.file, server), last: $0.last, label: $0.label, state: $0.state, runtime: $0.runtime) }
             .filter { seen.insert($0.path).inserted }
     }
 

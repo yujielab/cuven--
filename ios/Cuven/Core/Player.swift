@@ -616,7 +616,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             Task { [weak self] in
                 let files = (try? await APIClient.shared.episodes(seriesPath: sp)) ?? []
                 let sorted = files.sorted { ($0.ep ?? 0) < ($1.ep ?? 0) }
-                guard let idx = sorted.firstIndex(where: { $0.path == e.path }) else { return }
+                // 外接的：同一集有几个版本时，服务器两处给的编号不一样，按路径找不到就按集号找
+                guard let idx = sorted.firstIndex(where: { $0.path == e.path }) ?? sorted.firstIndex(where: { $0.isExternal && $0.label == nil && $0.ep != nil && $0.ep == e.episode }) else { return }
                 let queue = sorted[(idx + 1)...].map { f in
                     PlayRequest(path: f.path, name: f.name, title: title,
                                 subtitle: f.text, artwork: e.artwork,

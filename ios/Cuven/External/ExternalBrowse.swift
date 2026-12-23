@@ -55,6 +55,7 @@ extension ExternalStore {
     func libraries(_ id: String) async throws -> [ExternalRoot] {
         await waitReady()
         guard let s = server(id) else { throw ExternalError.notFound }
+        pullStates(least: 10, only: id)
         do {
             return try await media(s) { s.roots.isEmpty ? try await $0.libraries() : try await $0.resolve(s.roots) }
         } catch { throw Self.plain(error) }

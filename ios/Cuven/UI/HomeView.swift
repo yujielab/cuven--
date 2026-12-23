@@ -459,6 +459,7 @@ private struct HomeContinueRow: View {
                         .buttonStyle(PressableStyle())
                         // 长按和主页别的卡一样是「播放 / 想看」菜单（以前这一排长按没有反应）
                         .modifier(HomeContinueMenu(entry: e))
+                        .environment(\.listsContinue, true)
                         .accessibilityIdentifier("continue-card")
                     }
                 }
@@ -493,7 +494,7 @@ private struct HomeContinueMenu: ViewModifier {
         } else if entry.seriesPath == nil, let v = model.video(path: entry.path) {
             content.contextMenu { MovieMenuItems(video: v, detail: .movie(v)) }
         } else {
-            content
+            content.contextMenu { ContinueMenuButton(path: entry.path) }
         }
     }
 }
