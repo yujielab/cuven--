@@ -62,8 +62,19 @@ private struct ServerProblem: View {
 }
 
 private struct ServerEmpty: View {
+    /// 筛得一部都不剩的：清掉筛选
+    var clear: (() -> Void)?
+
     var body: some View {
-        ContentUnavailableView(L("没有影片"), systemImage: "play.rectangle.on.rectangle")
+        ContentUnavailableView {
+            Label(L("没有影片"), systemImage: "play.rectangle.on.rectangle")
+        } actions: {
+            if let clear {
+                Button(L("清除筛选"), action: clear)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("server-filter-clear")
+            }
+        }
             .frame(maxWidth: .infinity)
             .padding(.top, 40)
     }
@@ -75,6 +86,9 @@ struct ServerView: View {
     @State private var libraries: [ExternalRoot]?
     @State private var failed: ExternalError?
     @State private var attempt = 0
+    /// 收藏了的那一排：取到了、有东西才出现
+    @State private var liked: ServerFeed?
+    @State private var likedAt = Date.distantPast
 
     var body: some View {
         let name = ExternalStore.shared.server(id)?.name ?? ""
@@ -87,6 +101,7 @@ struct ServerView: View {
                         ServerEmpty()
                     } else {
                         LazyVStack(alignment: .leading, spacing: m.shelfGap) {
+                            if let liked, !liked.isEmpty { ServerShelf(server: id, root: .favorites, metrics: m, feed: liked).id(ObjectIdentifier(liked)) }
                             ForEach(l) { ServerShelf(server: id, root: $0, metrics: m) }
                         }
                     }
@@ -96,7 +111,10 @@ struct ServerView: View {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 240)
                 }
             }
-            .task(id: attempt) { await load() }
+            .task(id: attempt) {
+                await load()
+                if (libraries?.count ?? 0) > 1 { await like() }
+            }
         }
     }
 
@@ -107,6 +125,22 @@ struct ServerView: View {
             if e != .cancelled { failed = e }
         }
     }
+
+    /// 刚取过的不再取；从别的页退回来、隔了一会儿的重取一次（收藏可能改过）。没取到就照旧，不说
+    private func like() async {
+        guard Date().timeIntervalSince(likedAt) > 60 else { return }
+        let feed = ServerFeed(.library(server: id, root: .favorites, sort: .added), size: 20)
+        // 太慢的就算了：页面都看了一半了，顶上不再冒出一排
+        _ = try? await ExternalStore.first(Task<Void, Error> { await feed.more() }, within: 8)
+        guard !feed.loading, feed.failed == nil, !Task.isCancelled, feed.done || !feed.isEmpty else { return }
+        likedAt = Date()
+        if liked?.entries != feed.entries { liked = feed }
+    }
+}
+
+extension ExternalRoot {
+    /// 给人看的名字
+    var title: String { isFavorites ? L("收藏") : name }
 }
 
 /// 服务器页上的一排：这个媒体库最新加入的。滚到了才取；里面没有影片的整排不出现
@@ -117,44 +151,46 @@ private struct ServerShelf: View {
     let metrics: DSMetrics
     @State private var feed: ServerFeed
 
-    init(server: String, root: ExternalRoot, metrics: DSMetrics) {
+    /// feed：已经取好的
+    init(server: String, root: ExternalRoot, metrics: DSMetrics, feed: ServerFeed? = nil) {
         self.server = server; self.root = root; self.metrics = metrics
-        _feed = State(initialValue: ServerFeed(.library(server: server, root: root, sort: .added), size: 20))
+        _feed = State(initialValue: feed ?? ServerFeed(.library(server: server, root: root, sort: .added), size: 20))
     }
 
     var body: some View {
-        if feed.entries.isEmpty && feed.done && feed.failed == nil {
+        if feed.isEmpty && feed.done && feed.failed == nil {
             Color.clear.frame(height: 0)
         } else {
-            DSSection(title: root.name, metrics: metrics, route: .serverLibrary(server, root)) {
-                if feed.entries.isEmpty, feed.failed != nil {
+            DSSection(title: root.title, metrics: metrics, route: .serverLibrary(server, root)) {
+                if feed.isEmpty, feed.failed != nil {
                     ServerRetry { Task { await feed.retry() } }
-                        .frame(height: (metrics.posterWidth * 1.5).rounded())
+                        .frame(height: size.height)
                 } else {
                     DSShelf(metrics: metrics) {
-                        if feed.entries.isEmpty {
-                            ForEach(0..<8, id: \.self) { _ in blank }
+                        if feed.isEmpty {
+                            ForEach(0..<8, id: \.self) { _ in ServerBlank(size: size) }
+                        } else if root.isSets {
+                            ForEach(feed.sets) { ServerSetCard(server: server, set: $0, width: size.width, slot: "server-shelf-\(root.id)") }
                         } else {
                             ForEach(feed.entries) { card($0) }
                         }
                     }
                 }
             }
-            .task { if feed.entries.isEmpty { await feed.more() } }
+            .task { if feed.isEmpty { await feed.more() } }
         }
     }
 
-    private var blank: some View {
-        let w = metrics.posterWidth, shape = RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous)
-        return shape.fill(DSFill.placeholder)
-            .frame(width: w, height: (w * 1.5).rounded())
-            .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
-            .accessibilityHidden(true)
+    private var size: CGSize {
+        root.isClips ? CGSize(width: metrics.wideCardWidth, height: (metrics.wideCardWidth * 9 / 16).rounded())
+            : CGSize(width: metrics.posterWidth, height: (metrics.posterWidth * 1.5).rounded())
     }
 
     @ViewBuilder private func card(_ e: HomeEntry) -> some View {
         let w = metrics.posterWidth, slot = "server-shelf-\(root.id)"
         switch e {
+        case .movie(let v) where model.isClip(v):
+            ClipCard(video: v, metrics: metrics, width: metrics.wideCardWidth)
         case .movie(let v):
             let art = model.posterArt(v, width: w)
             ZoomLink(route: .movie(v), slot: slot) {
@@ -173,13 +209,42 @@ private struct ServerShelf: View {
     }
 }
 
-/// 一个媒体库的整页：海报网格，翻到底接着取；右上角换怎么排
+private struct ServerBlank: View {
+    let size: CGSize
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DSRadius.card(size.width), style: .continuous)
+        shape.fill(DSFill.placeholder)
+            .frame(width: size.width, height: size.height)
+            .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
+            .accessibilityHidden(true)
+    }
+}
+
+/// 一个合集：海报，没有海报的写名字。点进去和一个库一样翻
+private struct ServerSetCard: View {
+    let server: String
+    let set: ExternalSet
+    let width: CGFloat
+    let slot: String
+
+    var body: some View {
+        ZoomLink(route: .serverLibrary(server, set.root), slot: slot) {
+            LibraryGridCard(art: set.poster.flatMap { TMDBImage.url($0, "w500") }, title: set.root.name, width: width)
+        }
+        .accessibilityIdentifier("server-set")
+    }
+}
+
+/// 一个媒体库的整页：海报网格，翻到底接着取；右上角换怎么排、只看哪些
 struct ServerLibraryView: View {
     let server: String
     let root: ExternalRoot
     /// 整台只有这一个库：标题用服务器的名字
     var title: String?
-    @State private var sort = ExternalSort.added
+    /// 怎么排、只看哪些
+    private struct Choice: Hashable { var sort = ExternalSort.added, filter = ExternalFilter() }
+    @State private var choice = Choice()
     @State private var feed: ServerFeed
 
     init(server: String, root: ExternalRoot, title: String? = nil) {
@@ -188,36 +253,271 @@ struct ServerLibraryView: View {
     }
 
     var body: some View {
-        ServerFrame(title: title ?? root.name) { m in
-            if feed.entries.isEmpty, let e = feed.failed {
+        ServerFrame(title: title ?? root.title) { m in
+            if feed.isEmpty, let e = feed.failed {
                 ServerProblem(error: e) { Task { await feed.retry() } }
-            } else if feed.entries.isEmpty, feed.done {
-                ServerEmpty()
+            } else if feed.isEmpty, feed.done {
+                ServerEmpty(clear: choice.filter.isEmpty ? nil : { choice.filter = ExternalFilter() })
             } else {
                 VStack(spacing: m.gridRowGap) {
-                    EntryGrid(entries: feed.entries, metrics: m, slot: "server-grid", movieID: "server-movie", seriesID: "server-series", feed: feed)
+                    if root.isClips || root.isSets {
+                        ServerGrid(server: server, root: root, feed: feed, metrics: m)
+                    } else {
+                        EntryGrid(entries: feed.entries, metrics: m, slot: "server-grid", movieID: "server-movie", seriesID: "server-series", feed: feed)
+                    }
                     // 往后取的那一页没问成：已经有的留着，底下一颗「重试」
                     if feed.failed != nil { ServerRetry { Task { await feed.retry() } } }
                 }
             }
         }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker(L("排序"), selection: $sort) {
-                        ForEach(ExternalSort.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                }
-                .accessibilityLabel(L("排序"))
-                .accessibilityValue(sort.title)
-                .accessibilityIdentifier("server-sort")
+            // 合集照服务器排好的先后，不换、不筛
+            if !root.sorts.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) { menu }
             }
         }
-        .onChange(of: sort) { _, now in feed = ServerFeed(.library(server: server, root: root, sort: now)) }
+        .onChange(of: choice) { _, now in feed = ServerFeed(.library(server: server, root: root, sort: now.sort, filter: now.filter)) }
         // 第一页（退回来时已经有的不再取）；后面几页由网格翻到底时取
-        .task(id: sort) { if feed.entries.isEmpty { await feed.more() } }
+        .task(id: choice) { if feed.isEmpty { await feed.more() } }
+    }
+
+    // MARK: 排序、筛选
+
+    private var menu: some View {
+        Menu {
+            Picker(L("排序"), selection: $choice.sort) {
+                ForEach(root.sorts, id: \.self) { Text($0.title).tag($0) }
+            }
+            .onAppear(perform: ask)
+            Section {
+                Toggle(L("没看过"), isOn: $choice.filter.unplayed)
+                if !root.isFavorites { Toggle(L("收藏"), isOn: $choice.filter.favorite) }
+                if root.type == "tvshows" {
+                    Toggle(L("连载中"), isOn: $choice.filter.airing)
+                } else if !root.isClips, !root.isFavorites {
+                    Toggle("4K", isOn: $choice.filter.uhd)
+                }
+            }
+            if !root.isClips, !root.isFavorites {
+                Section {
+                    genres
+                    years
+                }
+            }
+            if !choice.filter.isEmpty {
+                Button(L("清除筛选"), systemImage: "xmark") { choice.filter = ExternalFilter() }
+            }
+        } label: {
+            Image(systemName: choice.filter.isEmpty ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+        }
+        // 菜单里的内容不一定收得到「出现了」：点开的那一下也问
+        .simultaneousGesture(TapGesture().onEnded(ask))
+        .accessibilityLabel(L("排序和筛选"))
+        .accessibilityValue(choice.filter.isEmpty ? choice.sort.title : L("已筛选"))
+        .accessibilityIdentifier("server-sort")
+    }
+
+    private func ask() {
+        if !root.isClips, !root.isFavorites { ServerGenres.shared.load(server, root) }
+    }
+
+    @ViewBuilder private var genres: some View {
+        if let groups = ServerGenres.shared.groups(server, root) {
+            if !groups.isEmpty {
+                Picker(L("类型", "genre"), selection: $choice.filter.genres) {
+                    Text(L("全部")).tag([String]())
+                    ForEach(groups, id: \.name) { Text(L10n.t($0.name)).tag($0.raw) }
+                }
+                .pickerStyle(.menu)
+            }
+        } else {
+            Menu(L("类型", "genre")) {
+                Text(L("正在载入")).onAppear(perform: ask)
+            }
+        }
+    }
+
+    private var years: some View {
+        let now = Calendar(identifier: .gregorian).component(.year, from: Date())
+        return Picker(L("年份"), selection: $choice.filter.years) {
+            Text(L("全部")).tag([Int]())
+            Section {
+                ForEach(ServerYears.recent(now), id: \.self) { Text(String($0)).tag([$0]) }
+            }
+            Section {
+                ForEach(ServerYears.decades(now), id: \.self) { Text(L("\(String($0)) 年代")).tag(Array($0...($0 + 9))) }
+                Text(L("更早")).tag(ServerYears.earlier)
+            }
+        }
+        .pickerStyle(.menu)
+    }
+}
+
+/// 合集（竖海报）、家庭视频和音乐视频（16:9）的网格，翻到底接着取：做法和 EntryGrid 一样
+private struct ServerGrid: View {
+    @Environment(AppModel.self) private var model
+    let server: String
+    let root: ExternalRoot
+    let feed: ServerFeed
+    let metrics: DSMetrics
+
+    var body: some View {
+        // 16:9 的一行少放几张：折起两张，展开、iPad 每张 260 点上下
+        let n = root.isClips ? max(2, Int((metrics.width / 280).rounded())) : metrics.gridColumns()
+        let w = max(40, metrics.cardWidth(columns: n)), size = CGSize(width: w, height: (root.isClips ? w * 9 / 16 : w * 1.5).rounded())
+        let count = root.isSets ? feed.sets.count : feed.entries.count
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: metrics.gutter, alignment: .top), count: n),
+                  alignment: .leading, spacing: metrics.gridRowGap) {
+            if root.isSets {
+                ForEach(feed.sets) { ServerSetCard(server: server, set: $0, width: w, slot: "server-grid") }
+            } else {
+                ForEach(feed.entries) { e in
+                    if case .movie(let v) = e { ClipCard(video: v, metrics: metrics, width: w) }
+                }
+            }
+            if !feed.done, feed.failed == nil {
+                // 占位：补满这一行，再垫一行；头一格出现就接着取，编号跟着第几页走（同 EntryGrid）
+                let gap = (n - count % n) % n + (count == 0 ? n * 2 : n)
+                ForEach((0..<gap).map { feed.turn * 100 + $0 }, id: \.self) { k in
+                    ServerBlank(size: size)
+                        .onAppear { if k % 100 == 0 { Task { await feed.more() } } }
+                }
+            }
+        }
+        .padding(.horizontal, metrics.margin)
+    }
+}
+
+// MARK: - 家庭视频、音乐视频
+//
+// 不是电影：不进影片库，没有简介、演员、评分。点一下就放；长按里有下载。名字哪儿都不发
+
+@MainActor
+private enum ClipPlay {
+    static func start(_ v: Video, _ model: AppModel) {
+        PlayerCoordinator.shared.play(PlayRequest(path: v.path, name: v.name, title: model.title(v), artwork: model.backgroundArtString(v)), model: model)
+    }
+}
+
+/// 一段：16:9 的画面，名字写在左下
+struct ClipCard: View {
+    @Environment(AppModel.self) private var model
+    let video: Video
+    let metrics: DSMetrics
+    let width: CGFloat
+    @State private var alert: PrecacheAlert?
+    @State private var confirmDelete = false
+
+    var body: some View {
+        let art = model.wideLockupArt(video)
+        Button { ClipPlay.start(video, model) } label: {
+            DSWideLockup(art: art.url, title: model.title(video), progress: model.playback.entry(video.path)?.fraction, metrics: metrics, width: width, bare: true)
+        }
+        .buttonStyle(PressableStyle())
+        .contextMenu {
+            Button(model.playback.resumePosition(video.path) != nil ? L("继续播放") : L("播放"), systemImage: "play.fill") { ClipPlay.start(video, model) }
+            ClipDownloadItems(video: video, title: model.title(video), runtime: model.meta(video)?.runtime, alert: $alert, confirmDelete: $confirmDelete)
+        }
+        .confirmationDialog(L("删除下载？"), isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button(L("删除下载"), role: .destructive) { Precache.shared.delete(path: video.path) }
+            Button(L("取消"), role: .cancel) {}
+        }
+        .modifier(ClipAlert(alert: $alert))
+        .accessibilityIdentifier("server-clip")
+    }
+}
+
+/// 下载开不了时说一声
+private struct ClipAlert: ViewModifier {
+    @Binding var alert: PrecacheAlert?
+
+    func body(content: Content) -> some View {
+        content.alert(alert?.title ?? "", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } }), presenting: alert) { _ in
+            Button(L("好"), role: .cancel) {}
+        } message: { a in
+            Text(a.message)
+        }
+    }
+}
+
+/// 单独一个视图：下载有了变化只有它重算，卡不动
+private struct ClipDownloadItems: View {
+    let video: Video
+    let title: String
+    let runtime: Int?
+    @Binding var alert: PrecacheAlert?
+    @Binding var confirmDelete: Bool
+
+    var body: some View {
+        if let it = Precache.shared.item(path: video.path), it.isFull {
+            switch it.phase {
+            case .done:
+                Button(L("删除下载"), systemImage: "trash", role: .destructive) { confirmDelete = true }
+            case .downloading, .queued, .preparing:
+                Button(L("暂停下载"), systemImage: "pause") { Precache.shared.pause(path: video.path) }
+                Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: video.path) }
+            case .paused, .failed, .noSpace:
+                Button(L("继续下载"), systemImage: "arrow.down") { Precache.shared.resume(path: video.path) }
+                Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: video.path) }
+            }
+        } else if Precache.shared.offersDownload(video.path) {
+            Button(L("下载"), systemImage: "arrow.down") { alert = DetailDownloadStarter.start(video: video, title: title, runtime: runtime) }
+        }
+    }
+}
+
+/// 一部片的页面（RouteView）：电影是详情页；自己拍的、音乐视频只有画面、名字、时长和「播放」（「继续观看」里点「查看详情」、播放器里点「前往节目」会来）
+struct FilmPage: View {
+    @Environment(AppModel.self) private var model
+    let video: Video
+
+    var body: some View {
+        if model.isClip(video) { ClipPage(video: video) } else { MovieDetailView(video: video) }
+    }
+}
+
+private struct ClipPage: View {
+    @Environment(AppModel.self) private var model
+    let video: Video
+    @State private var alert: PrecacheAlert?
+
+    var body: some View {
+        let title = model.title(video), minutes = model.meta(video)?.runtime ?? 0
+        ServerFrame(title: title) { m in
+            VStack(alignment: .leading, spacing: 20) {
+                let w = min(m.width - m.margin * 2, 720)
+                let shape = RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous)
+                DSFill.placeholder
+                    .overlay { RemoteImage(url: model.wideLockupArt(video).url, maxPixel: w * 3, placeholder: .clear) }
+                    .frame(width: w, height: (w * 9 / 16).rounded())
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
+                    .accessibilityHidden(true)
+                if minutes > 0 {
+                    Text(Format.runtime(minutes))
+                        .font(.subheadline)
+                        .foregroundStyle(DSInk.secondary)
+                }
+                Button { ClipPlay.start(video, model) } label: {
+                    Label(model.playback.resumePosition(video.path) != nil ? L("继续播放") : L("播放"), systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(DSPlayButtonStyle())
+                .frame(maxWidth: 360)
+                .accessibilityIdentifier("clip-play")
+            }
+            .padding(.horizontal, m.margin)
+        }
+        .toolbar {
+            if Precache.shared.offersDownload(video.path) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    DetailDownloadButton(video: video, title: title, runtime: minutes > 0 ? minutes : nil, alert: $alert)
+                }
+            }
+        }
+        .modifier(ClipAlert(alert: $alert))
+        // 列表里来的没有时长：取全
+        .task { await ExternalStore.shared.open(film: video.path) }
     }
 }
 

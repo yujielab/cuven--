@@ -89,6 +89,7 @@ enum Offline {
         await light()
         await trouble()
         kept()
+        await library()
         await news()
         texts()
         await episodes()
@@ -288,7 +289,9 @@ enum Offline {
 
         /// 问的是什么（不管要哪几样资料、一页几条）
         private static func main(_ key: String) -> [String] {
-            key.split(whereSeparator: { "?& ".contains($0) }).map(String.init).filter { p in !["Fields=", "Enable", "Limit=", "ImageTypeLimit="].contains { p.hasPrefix($0) } }.sorted()
+            // 后来按编号取、搜索时连家庭视频、音乐视频一起要（会话 5）：录的时候还没有这两样
+            key.replacingOccurrences(of: "=Movie,Series,Video,MusicVideo", with: "=Movie,Series").replacingOccurrences(of: "=Movie,Series,Video&", with: "=Movie,Series&")
+                .split(whereSeparator: { "?& ".contains($0) }).map(String.init).filter { p in !["Fields=", "Enable", "Limit=", "ImageTypeLimit="].contains { p.hasPrefix($0) } }.sorted()
         }
 
         init(_ file: String) {
@@ -538,6 +541,79 @@ enum Offline {
         same(await by(tv, [1999], ["剧情"], false, true), "t 1999 剧情 Series DateCreated,SortName Descending  60", "年份和类型一起，只要剧")
     }
 
+    // MARK: 家庭视频、音乐视频、合集、筛选（会话 5）
+
+    private static func library() async {
+        func root(_ type: String) -> ExternalRoot { ExternalRoot(id: "L", name: type, type: type) }
+        let clip = item("Video", "v", "沙丘 (2021)", 1, ["ProductionYear": 2021, "ProviderIds": ["Tmdb": "438631"], "OriginalTitle": "Dune", "ImageTags": ["Primary": "p"], "Path": "/home/沙丘 (2021).mp4"])
+        let song = item("MusicVideo", "s", "夜曲", 2, ["ProductionYear": 2005, "MediaSources": [["Id": "s", "Path": "/mv/夜曲.mkv"]]])
+        for kind in [ExternalKind.jellyfin, .emby] {
+            let views = Fake { a in
+                a.line.hasSuffix("Views") ? page(["movies", "homevideos", "musicvideos", "boxsets", "music", "photos", "livetv", "playlists"].map { ["Id": $0, "Name": $0, "CollectionType": $0, "Type": "CollectionFolder"] }) : nil
+            }
+            same(try? await client(kind, views).libraries().map { $0.type ?? "" }, ["movies", "homevideos", "musicvideos", "boxsets"], "\(kind) 家庭视频、音乐视频、合集也列出来，音乐、照片、直播不要")
+
+            // 每种库怎么问
+            let f = Fake { a in
+                a["IncludeItemTypes"] == "Video" ? page([clip, item("Video", "x", "花絮", 1, ["ExtraType": "BehindTheScenes"])]) : a["IncludeItemTypes"] == "MusicVideo" ? page([song]) : page([])
+            }
+            let c = client(kind, f)
+            let home = try? await c.page(in: root("homevideos"), sort: .added, at: 0), mv = try? await c.page(in: root("musicvideos"), sort: .name, at: 0)
+            same(f.asks.map { "\($0["ParentId"]) \($0["IncludeItemTypes"]) \($0["SortBy"])" }, ["L Video DateCreated,SortName", "L MusicVideo SortName"], "\(kind) 家庭视频、音乐视频各问各的种类")
+            let v = home?.titles.first?.movie
+            ok(home?.titles.count == 1 && v?.clip == true && v?.title == "沙丘 (2021)" && v?.tmdb == nil && v?.imdb == nil && v?.original == nil && v?.year == nil && v?.images?.poster != nil, "\(kind) 自己拍的：名字原样，不带编号、年份；花絮不算", home as Any)
+            ok(mv?.titles.first?.movie?.clip == true && mv?.titles.first?.movie?.year == 2005, "\(kind) 音乐视频留着年份", mv as Any)
+            ok(!ExternalWanted(isMovie: true, tmdb: 438_631, names: ["沙丘 (2021)"], year: 2021).isSame(.movie(ExternalMovie(key: "v", title: "沙丘 (2021)", year: 2021, files: [], clip: true))), "同名的不当成那部电影")
+
+            // 找电影、取最新的：这几种库不问；搜索照问，合集不搜
+            f.forget()
+            let all = [root("homevideos"), root("musicvideos"), root("boxsets"), film]
+            _ = try? await c.newest(in: all, limit: 5)
+            _ = try? await c.matching([ExternalWanted(isMovie: true, tmdb: 1, names: ["甲"], year: 2000), ExternalWanted(isMovie: false, tmdb: 2, names: ["乙"], year: 2000)], in: all)
+            same(Set(f.asks.map { $0["ParentId"] }), ["m"], "\(kind) 最新的、有没有这一部，只问放电影的")
+            f.forget()
+            _ = try? await c.newest(in: [root("homevideos")], limit: 5)
+            ok(f.asks.isEmpty, "\(kind) 只收了家庭视频：最新的不用问")
+            _ = try? await c.search("甲", in: all)
+            same(f.asks.map { $0["IncludeItemTypes"] }.sorted(), ["Movie", "MusicVideo", "Video"], "\(kind) 搜索")
+
+            // 筛选
+            func asked(_ r: ExternalRoot?, _ x: ExternalFilter) async -> String {
+                f.forget()
+                _ = try? await c.page(in: r, sort: .added, filter: x, at: 0)
+                return ["ParentId", "IsPlayed", "IsFavorite", "Is4K", "SeriesStatus", "Genres", "Years"].map { f.asks.first?[$0] ?? "?" }.joined(separator: ";")
+            }
+            same(await asked(film, ExternalFilter()), "m;;;;;;", "\(kind) 不筛的什么都不多带")
+            same(await asked(film, ExternalFilter(unplayed: true, favorite: true, uhd: true, genres: ["科幻", "Sci-Fi & Fantasy"], years: [2021, 1994])), "m;false;true;true;;科幻|Sci-Fi & Fantasy;2021,1994", "\(kind) 筛选叠着用")
+            same(await asked(tv, ExternalFilter(airing: true)), "t;;;;Continuing;;", "\(kind) 连载中")
+            same(await asked(.favorites, ExternalFilter(unplayed: true)), ";false;true;;;;", "\(kind) 收藏：整台一起问")
+
+            // 类型
+            let g = Fake { a in a.line.hasSuffix("/Genres") ? page([["Id": "1", "Name": "科幻"], ["Id": "2", "Name": "Action"], ["Id": "3", "Name": "科幻"], ["Id": "4"]]) : nil }
+            same(try? await client(kind, g).genres(in: tv), ["科幻", "Action"], "\(kind) 有哪几种类型")
+            ok(g.asks.count == 1 && g.asks[0]["ParentId"] == "t" && g.asks[0]["IncludeItemTypes"] == "Series" && g.asks[0]["UserId"] == "USER", "\(kind) 类型怎么问的", g.asks.map(\.url))
+
+            // 合集
+            let b = Fake { a in
+                a["IncludeItemTypes"] == "BoxSet" ? page([item("BoxSet", "b1", "系列", 1, ["ImageTags": ["Primary": "p"]]), item("BoxSet", "b2", "片单"), item("Movie", "9", "不是合集")])
+                    : page([item("Series", "2", "剧"), item("Movie", "1", "甲"), item("BoxSet", "b3", "合集里的合集"), item("Episode", "3", "一集")])
+            }
+            let sets = try? await client(kind, b).page(in: root("boxsets"), sort: .added, at: 0), one = try? await client(kind, b).page(in: ExternalRoot(id: "b1", name: "系列", type: "set"), sort: .name, at: 60)
+            ok(sets?.titles.isEmpty == true && sets?.sets.map(\.root) == [ExternalRoot(id: "b1", name: "系列", type: "set"), ExternalRoot(id: "b2", name: "片单", type: "set")] && sets?.sets.map { $0.poster != nil } == [true, false] && sets?.next == 3, "\(kind) 有哪几个合集", sets as Any)
+            same(one?.titles.map(\.slot), ["tv/2", "1"], "\(kind) 合集里的：照服务器的先后，只要电影和剧")
+            let q = b.asks[1]
+            ok(q["ParentId"] == "b1" && q["StartIndex"] == "60" && ["Recursive", "IncludeItemTypes", "SortBy", "SortOrder"].allSatisfy { q[$0].isEmpty }, "\(kind) 取合集里的不带那三样", q.url)
+
+            // 看了一半的：按编号取得到，不会当成没有了
+            let t = Fake { a in
+                a.line.hasSuffix("/Ancestors") ? Fake.Reply([["Id": "f", "Type": "Folder"], ["Id": "L", "Type": "CollectionFolder", "CollectionType": "homevideos"]])
+                    : page([clip.merging(["MediaSources": [["Id": "v", "Path": "/home/沙丘 (2021).mp4"]]]) { $1 }, song])
+            }
+            let r = (try? await client(kind, t).titles(["v", "s"])) ?? []
+            ok(r.count == 2 && r.allSatisfy { $0.isClip && !$0.isBrief } && r.first?.tmdb == nil && t.asks.count == (kind == .jellyfin ? 2 : 1), "\(kind) 按编号取自己拍的", (r, t.asks.map(\.line)))
+        }
+    }
+
     // MARK: 找
 
     private static func search() async {
@@ -547,7 +623,7 @@ enum Offline {
                 return page([item("Movie", a["ParentId"] + "1", "甲"), item("Series", a["ParentId"] + "2", "乙"), item("Movie", "both", "几个库里都有")].filter { a["IncludeItemTypes"].contains($0["Type"] as? String ?? "") })
             }
             var r = try? await client(kind, f).search("a&b=c 影#1", in: [])
-            ok(f.asks.count == 1 && f.asks[0]["SearchTerm"] == "a&b=c 影#1" && f.asks[0]["IncludeItemTypes"] == "Movie,Series" && f.asks[0]["ParentId"].isEmpty && f.asks[0]["Limit"] == "30" && f.asks[0]["SortBy"].isEmpty, "\(kind) 整台搜一次", f.asks.map(\.url))
+            ok(f.asks.count == 1 && f.asks[0]["SearchTerm"] == "a&b=c 影#1" && f.asks[0]["IncludeItemTypes"] == "Movie,Series,Video,MusicVideo" && f.asks[0]["ParentId"].isEmpty && f.asks[0]["Limit"] == "30" && f.asks[0]["SortBy"].isEmpty, "\(kind) 整台搜一次", f.asks.map(\.url))
             ok(f.asks[0]["EnableTotalRecordCount"] == "false" && fields(f.asks[0]).isDisjoint(with: heavy) && r?.allSatisfy(\.isBrief) == true, "\(kind) 搜来的是简要的", f.asks.map { $0["Fields"] })
             same(r?.map(\.key) ?? [], ["1", "2", "both"], "\(kind) 照服务器给的次序")
             f.forget()
@@ -633,7 +709,7 @@ enum Offline {
                 try await Task.sleep(nanoseconds: 3_000_000)
                 return page(a["Ids"].split(separator: ",").filter { (Int($0) ?? 0) % 3 != 0 }.map { item((Int($0) ?? 0) % 2 == 0 ? "Series" : "Movie", String($0), "第 \($0) 部", 1, ["MediaSources": [["Id": String($0), "Path": "/a.mkv"]]]) }, 0)
             }
-            let ids = (1...230).map(String.init), r = (try? await client(kind, f).titles(ids)) ?? [], asks = f.asks.filter { !$0["Ids"].isEmpty }, types = kind == .jellyfin ? "Movie,Series,Video" : "Movie,Series"
+            let ids = (1...230).map(String.init), r = (try? await client(kind, f).titles(ids)) ?? [], asks = f.asks.filter { !$0["Ids"].isEmpty }, types = "Movie,Series,Video,MusicVideo"
             same(asks.map { "\($0["Ids"].split(separator: ",").count) \($0["Limit"]) \($0["IncludeItemTypes"])" }.sorted(), ["100 100 \(types)", "100 100 \(types)", "30 30 \(types)"] + (kind == .jellyfin ? [] : ["76 76 \(types)"]), "\(kind) 一次一百个，Emby 没给的一起再问一遍")
             ok(r.map(\.key) == ids.filter { Int($0)! % 3 != 0 } && f.peak == 2 && r.allSatisfy { !$0.isBrief && $0.isMovie == (Int($0.key)! % 2 == 1) }, "\(kind) 没有了的不在里面，次序不变", (r.count, f.peak))
             ok(asks.allSatisfy { fields($0).isSuperset(of: ["MediaSources", "AlternateMediaSources", "Overview", "People"]) && $0["EnableTotalRecordCount"] == "false" }, "\(kind) 按编号取的是全的")
@@ -1644,7 +1720,7 @@ enum Offline {
         // 10.8 没有 /UserViews
         let old = Fake { $0.line == "GET /Users/USER/Views" ? page([["Id": "m", "Name": "电影", "CollectionType": "Movies", "Type": "CollectionFolder"], ["Id": "p", "Name": "播放列表", "Type": "ManualPlaylistsFolder"],
                                                                       ["Id": "b", "Name": "合集", "CollectionType": "boxsets"], ["Id": "l", "Name": "直播", "CollectionType": "livetv"], ["Id": "x", "Name": "混合", "CollectionType": NSNull()]]) : nil }
-        same(try? await client(.jellyfin, old).libraries(), [ExternalRoot(id: "m", name: "电影", type: "movies"), ExternalRoot(id: "x", name: "混合", type: "mixed")], "老的 Jellyfin 的媒体库")
+        same(try? await client(.jellyfin, old).libraries(), [ExternalRoot(id: "m", name: "电影", type: "movies"), ExternalRoot(id: "b", name: "合集", type: "boxsets"), ExternalRoot(id: "x", name: "混合", type: "mixed")], "老的 Jellyfin 的媒体库")
         let bad = client(.jellyfin, Fake { _ in nil }, base: "http://nas local:8096")
         ok(["address", "not found"].contains(await trap { try await bad.libraries() }), "地址不成样子")
     }

@@ -1613,7 +1613,7 @@ final class AppModel {
         var out: [Video] = []
         for v in videos {
             // 外接的没有海报也放（用户自己的片子，不能不见了）
-            guard let m = metas[v.metaKey], m.hasArt || v.isExternal, m.type != "tv" else { continue }
+            guard let m = metas[v.metaKey], m.hasArt || v.isExternal, m.type != "tv", !m.isClip else { continue }
             if v.isExternal, m.id.map({ owned.contains($0) }) ?? (shelf.lead[v.path] != nil) { continue }
             if let id = m.id {
                 if let i = slot[id] {

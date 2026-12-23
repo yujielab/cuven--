@@ -241,7 +241,10 @@ final class LibrarySearch {
             case .series(let s): (isMovie, own, name) = (false, model.tmdbID(s), s.name)
             }
             let id = ExternalShelf.known(own), k = isMovie ? "m" : "t"
-            let byID = id.map { "\(k)\($0)" }, byName = "\(k)|\(TitleText.bare(name))|\(x.year)"
+            // 自己拍的、音乐视频：名字一样也不是那部电影
+            var clip: String?
+            if case .movie(let v) = x.entry, model.isClip(v) { clip = "clip|" + v.path }
+            let byID = id.map { "\(k)\($0)" }, byName = clip ?? "\(k)|\(TitleText.bare(name))|\(x.year)"
             // 编号一样就是同一部；有一边没有编号的，看名字和年份
             let at = byID.flatMap { slots[$0] } ?? slots[byName].flatMap { i in id == nil || list[i].id == nil ? i : nil }
             if let at {

@@ -245,6 +245,21 @@ struct EmbyClient: Sendable {
 
     // 没有编号的：和片库里同名同年的是同一部（中文名、原名、差一年都算）；分不清的不认
     let films = ["a.mkv": Meta(id: 11, title: "英雄", en: "Hero", year: "2002", poster: "p", type: "movie"), "b.mkv": Meta(id: 21, title: "同名", year: "2010", type: "movie"), "c.mkv": Meta(id: 22, title: "同名", year: "2010", type: "movie")]
+    // 家庭视频、音乐视频（会话 5）：同名同年也不并进电影、不拿名字去认，影片库里没有；按路径找得到（「继续观看」要用）
+    do {
+        let c = Model()
+        c.ownVideos = m.ownVideos; c.metaPair.zh = ["沙丘.2160p.mkv": Meta(id: 438631, title: "沙丘", year: "2021", poster: "p", type: "movie")]
+        var mine = film("v", "沙丘", 2021, poster: "http://nas/p", file("v", "沙丘.mp4")), book = ExternalBook()
+        mine.clip = true
+        book.name(.movie, "沙丘", 2021, is: 438631, now: 1)
+        c.shelf = shelf([(jelly, ExternalCatalog(movies: [mine]))], book)
+        c.videos = c.mergedVideos(); c.metas = c.mergedMetas(english: false); c.dataVersion += 1
+        let v = c.video(path: "ext:jelly001/v")
+        ok(v.flatMap { c.meta($0) }?.isClip == true && v.flatMap { c.meta($0) }?.id == nil && v.flatMap { c.meta($0) }?.backdrop == "http://nas/p", "自己拍的：不认成同名的电影，画面当横图用")
+        same(c.movies.map(\\.path), ["/ram/沙丘.2160p.mkv"], "影片库里没有自己拍的")
+        same(v.map { c.versions(of: $0).count }, 1, "也不是那部电影的一个版本")
+    }
+
     let named = ExternalShelf.build([(server: nas, catalog: ExternalCatalog(movies: [film("h", "Hero", 2003, file("h1", "h.mkv")), film("i", "同名", 2010, file("i1", "i.mkv")), film("j", "英雄", 1990, file("j1", "j.mkv"))]))], book: ExternalBook(), english: false, films: films)
     same(["h1", "i1", "j1"].map { named.metas["ext:nas00001/" + $0]?.id }, [11, nil, nil], "没编号的：同名、同年（差一年也算）的当成那一部；有两部对得上的、年份差得远的不认")
 

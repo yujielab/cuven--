@@ -206,7 +206,8 @@ struct MovieMenuItems: View {
                                                       artwork: model.backgroundArtString(video)), model: model)
         }
         if let detail { DetailMenuButton(route: detail) }
-        WatchlistMenuButton(key: video.path, kind: .movie)
+        // 自己拍的、音乐视频（ExternalMovie.clip）不是片单里的东西
+        if !model.isClip(video) { WatchlistMenuButton(key: video.path, kind: .movie) }
     }
 }
 

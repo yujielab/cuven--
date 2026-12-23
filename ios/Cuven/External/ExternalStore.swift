@@ -429,7 +429,7 @@ final class ExternalStore {
         for s in servers where s.kind.isMediaServer {
             guard let c = catalogs[s.id] else { continue }
             var all: [(at: String, entry: HomeEntry)] = []
-            for m in c.movies { if let v = model.video(path: ExternalPath.file(s.id, m.key)) { all.append((m.added ?? "", .movie(model.lead(of: v)))) } }
+            for m in c.movies where m.clip != true { if let v = model.video(path: ExternalPath.file(s.id, m.key)) { all.append((m.added ?? "", .movie(model.lead(of: v)))) } }
             for t in c.shows { if let x = model.season(ofShow: ExternalPath.show(s.id, t.key)) { all.append((t.added ?? "", .series(x))) } }
             var seen = Set<String>()
             out[s.id] = all.sorted { $0.at > $1.at }.map(\.entry).filter { seen.insert($0.id).inserted }.prefix(20).map { $0 }
@@ -466,7 +466,7 @@ final class ExternalStore {
                 // 媒体服务器自己有资料：没编号的不拿名字去猜
                 if tmdb == nil, !s.kind.isMediaServer { names[Title(kind: k, title: title, year: year)] = added ?? "" }
             }
-            for m in c.movies { note(.movie, m.tmdb, m.title, m.year, m.added) }
+            for m in c.movies where m.clip != true { note(.movie, m.tmdb, m.title, m.year, m.added) }
             for t in c.shows { note(.tv, t.tmdb, t.title, t.year, t.added) }
         }
         var seen = Set<String>()
