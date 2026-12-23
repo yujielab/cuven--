@@ -145,7 +145,7 @@
   "Apple 原生色准管理": "Apple-native color",
   "Apple 原生音频校准": "Apple-native audio",
   "Cloud 云端扩展": "Cloud extensions",
-  "Cuvee 和 Cuven 不是同一家。Cuvee 用跨平台框架，Cuven Max 为 Apple 设备原生打造，视频走 Apple 的 HLS 标准，直通系统播放器。": "Cuvee and Cuven are different companies. Cuvee uses a cross-platform framework. Cuven Max is built natively for Apple devices, with video in Apple’s HLS format going straight to the system player.",
+  "Cuvee 协议用 WebSocket 传信息。Cuven Max 专为 Apple 设备原生打造，采用先进的 Apple 原生技术栈，以高标准的 HLS 传输视频，直通系统播放器，实现原生解码与色彩呈现。": "The Cuvee protocol uses WebSocket to pass information. Cuven Max is built natively for Apple devices on Apple’s advanced native stack, and delivers video over high-standard HLS straight to the system player, with native decoding and color.",
   "Cuven Max Cloud 无法连接此服务器，无法分享。": "Cuven Max Cloud can’t connect to this server, so this title can’t be shared.",
   "Cuven Max 引擎": "Cuven Max engine",
   "Cuven Max 的全新舒适光学观影已推出！": "Comfort Optics on Cuven Max",

@@ -253,8 +253,8 @@ struct ServerNoticeSheet: View {
             line(2, L("不妨退后一步。")).accessibilityHidden(true)
             VStack(spacing: 8) {
                 line(3, L("一字之差，天壤之别。"))
-                // 只比两边都公开写着的：Cuvee 官网的开源许可页写明各平台的界面都用 Flutter
-                line(3, L("Cuvee 和 Cuven 不是同一家。Cuvee 用跨平台框架，Cuven Max 为 Apple 设备原生打造，视频走 Apple 的 HLS 标准，直通系统播放器。"), small: true)
+                // 说对方的只有这一句，是事实：它那条 WebSocket 传登录、首页、详情这些，不传视频（他们公开的安装包里看得到）
+                line(3, L("Cuvee 协议用 WebSocket 传信息。Cuven Max 专为 Apple 设备原生打造，采用先进的 Apple 原生技术栈，以高标准的 HLS 传输视频，直通系统播放器，实现原生解码与色彩呈现。"), small: true)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
