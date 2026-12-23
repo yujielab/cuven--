@@ -504,12 +504,23 @@ private struct HomeContinueMenu: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if let sp = entry.seriesPath, let s = model.season(path: sp) {
-            content.contextMenu { SeriesMenuItems(series: s, detail: opens ? .series(s) : nil) }
+            content.contextMenu {
+                // 正看着的这一集，能叫电视、iPad 接着放
+                RemoteMenuItem(path: entry.path, title: episode) { PlayerCoordinator.shared.resume(entry, model: model) }
+                SeriesMenuItems(series: s, detail: opens ? .series(s) : nil)
+            }
         } else if entry.seriesPath == nil, let v = model.video(path: entry.path) {
             content.contextMenu { MovieMenuItems(video: v, detail: opens ? .movie(v) : nil) }
         } else {
             content.contextMenu { ContinueMenuButton(path: entry.path) }
         }
+    }
+
+    /// 「剧名 · 第 2 集」
+    private var episode: String {
+        let title = model.displayTitle(entry)
+        guard let e = L10n.t(entry.subtitle), !e.isEmpty else { return title }
+        return title + " · " + e
     }
 }
 
