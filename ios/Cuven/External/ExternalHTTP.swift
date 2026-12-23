@@ -22,6 +22,8 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     /// WebDAV 的用户名密码。Emby / Jellyfin 是 nil：它们的令牌由客户端放在请求头里
     private let login: (user: String, password: String)?
     private let trusted: String?
+    /// 一起看借来的：地址和票由它换（ExternalLoan）。建好就定下，不再改
+    var loan: ExternalLoan?
     private var digest: DigestAuth?
     /// http 上已经问过服务器要哪种验证了
     private var asked = false
@@ -30,8 +32,6 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private var stranger: String?
     /// 停掉了（shutdown）：再开请求系统会直接崩
     private var closed = false
-    /// 一起看借来的：地址和票由它换（ExternalLoan）。建好就定下，不再改
-    var loan: ExternalLoan?
 
     /// 这些头只能给用户自己的服务器
     private static let secrets = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "Cookie", ExternalLoan.header]
