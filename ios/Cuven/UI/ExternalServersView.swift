@@ -4,7 +4,7 @@ import UIKit
 // MARK: - Cuven Smart Library（「我的」›「观看」›「Cuven Smart Library」；2026-12-23 以前叫「我的服务器」，用户改的名字）
 //
 // 用户要求 2026-12-22「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。
-// · 名单页：加过的服务器一张卡，下面「添加服务器」四行（WebDAV / Emby / Jellyfin / Plex），点哪行就填哪种的地址（Plex 是登录账户，见 PlexSignIn）；
+// · 名单页：加过的服务器一张卡，下面「添加服务器或文件夹」五行（WebDAV / Emby / Jellyfin / Plex / 文件夹），点哪行就填哪种的地址（Plex 是登录账户，见 PlexSignIn；文件夹是系统的选取器，见 FolderPicking）；
 // · 单台的页：名称、收哪几个媒体库（WebDAV 是文件夹）、登录信息、更新、移除；
 // · 填地址、登录、挑媒体库在同一张弹层里换步（ExternalServerSheet），和更改电子邮件那张同一个样子；
 // · 「我分享的」「朋友分享的」两张卡在 ExternalShareViews.swift。
@@ -12,7 +12,7 @@ import UIKit
 // 开着的时候「报告问题」不带截图：地址、用户名是用户自己的
 
 extension ExternalKind {
-    var symbol: String { isMediaServer ? "play.rectangle.on.rectangle" : "externaldrive.connected.to.line.below" }
+    var symbol: String { self == .folder ? "folder" : isMediaServer ? "play.rectangle.on.rectangle" : "externaldrive.connected.to.line.below" }
 }
 
 private extension ExternalServer {
@@ -58,6 +58,8 @@ struct ExternalPrivate: ViewModifier {
 struct ExternalServersView: View {
     let tint: Color
     @State private var sheet: ExternalServerSheet.Mode?
+    /// 系统的选取器开着
+    @State private var picking = false
 
     private var store: ExternalStore { .shared }
 
@@ -80,10 +82,10 @@ struct ExternalServersView: View {
                     }
                 }
             }
-            AccountGroup(title: L("添加服务器")) {
+            AccountGroup(title: L("添加服务器或文件夹")) {
                 ForEach(ExternalKind.allCases, id: \.self) { k in
                     if k != ExternalKind.allCases.first { AccountDivider() }
-                    Button { sheet = .add(k) } label: {
+                    Button { if k == .folder { picking = true } else { sheet = .add(k) } } label: {
                         AccountRow(icon: k.symbol, title: k.title) {
                             Image(systemName: "plus")
                                 .font(.callout.weight(.semibold))
@@ -95,6 +97,7 @@ struct ExternalServersView: View {
                     .accessibilityIdentifier("servers-add-\(k.rawValue)")
                 }
             }
+            .modifier(FolderPicking(isPresented: $picking) { sheet = .folder(PickedFolder($0)) })
             // 分享都存在 Cuven Max Cloud：挨着它的开关
             ExternalSharesCards()
             ExternalCloudCard(asks: sheet == nil && store.servers.contains { $0.kind.joinsCloud })
@@ -149,6 +152,7 @@ private struct ExternalServerRow: View {
         if cloud.isEntering(server.id) { return L("正在登录…") }
         switch ExternalStore.shared.status[server.id] ?? .idle {
         case .idle where cloud.refused.contains(server.id), .failed(.blocked), .failed(.challenged), .failed(.forbidden): return L("服务器拒绝了访问")
+        case .idle where server.kind == .folder: return server.kind.title
         case .idle: return server.name == server.host ? server.kind.title : "\(server.kind.title) · \(server.place)"
         case .syncing: return L("正在更新…")
         case .failed(let e): return cloud.offline(server.id, e) ?? e.brief
@@ -166,6 +170,7 @@ struct ExternalServerView: View {
     @State private var renaming = false
     @State private var name = ""
     @State private var confirming = false
+    @State private var picking = false
 
     private var store: ExternalStore { .shared }
 
@@ -196,17 +201,13 @@ struct ExternalServerView: View {
                     }
                     .buttonStyle(AccountRowPress())
                     AccountDivider()
-                    Button { sheet = .signIn(s) } label: {
-                        AccountRow(icon: "key", title: L("登录信息"), subtitle: s.username.isEmpty ? s.place : "\(s.username) · \(s.place)",
-                                   subtitleLines: 1, subtitleTruncation: .middle) { AccountChevron() }
-                    }
-                    .buttonStyle(AccountRowPress())
+                    if s.kind == .folder { pickRow } else { signInRow(s) }
                     AccountDivider()
                     updateRow(s)
                 }
                 AccountCard {
                     Button { confirming = true } label: {
-                        AccountRow(icon: "minus.circle", title: L("移除服务器"), titleColor: ProfileInk.bad) { EmptyView() }
+                        AccountRow(icon: "minus.circle", title: s.kind == .folder ? L("移除文件夹") : L("移除服务器"), titleColor: ProfileInk.bad) { EmptyView() }
                     }
                     .buttonStyle(AccountRowPress())
                     .accessibilityIdentifier("server-remove")
@@ -218,17 +219,39 @@ struct ExternalServerView: View {
                         }
                         Button(L("取消"), role: .cancel) {}
                     } message: {
-                        Text(L("它的影片会从片库中移除，服务器上的文件不受影响。"))
+                        Text(s.kind == .folder ? L("它的影片会从片库中移除，文件夹里的文件不受影响。") : L("它的影片会从片库中移除，服务器上的文件不受影响。"))
                     }
                 }
             }
         }
         .sheet(item: $sheet) { ServerSheet(mode: $0) }
+        .modifier(FolderPicking(isPresented: $picking, id: id) { d in
+            d.close()
+            store.add(d.server, secret: d.secret)
+            Haptics.success()
+        })
         .alert(L("名称"), isPresented: $renaming) {
             TextField(L("名称"), text: $name)
             Button(L("取消"), role: .cancel) {}
             Button(L("保存")) { rename() }
         }
+    }
+
+    private func signInRow(_ s: ExternalServer) -> some View {
+        Button { sheet = .signIn(s) } label: {
+            AccountRow(icon: "key", title: L("登录信息"), subtitle: s.username.isEmpty ? s.place : "\(s.username) · \(s.place)",
+                       subtitleLines: 1, subtitleTruncation: .middle) { AccountChevron() }
+        }
+        .buttonStyle(AccountRowPress())
+    }
+
+    /// 换了硬盘、挪了地方：名字、看到哪儿了都留着
+    private var pickRow: some View {
+        Button { picking = true } label: {
+            AccountRow(icon: "folder.badge.gearshape", title: L("重新选取文件夹")) { AccountChevron() }
+        }
+        .buttonStyle(AccountRowPress())
+        .accessibilityIdentifier("server-folder")
     }
 
     private func updateRow(_ s: ExternalServer) -> some View {
@@ -239,7 +262,7 @@ struct ExternalServerView: View {
         return Button {
             Haptics.selection()
             // 口令的事重试也没用：直接去改
-            if case .failed(let e) = status, e.needsSignIn { sheet = .signIn(s) } else { store.refresh(s.id) }
+            if case .failed(let e) = status, e.needsSignIn { if s.kind == .folder { picking = true } else { sheet = .signIn(s) } } else { store.refresh(s.id) }
         } label: {
             AccountRow(icon: "arrow.clockwise", title: status == .syncing ? L("正在更新…") : L("更新"), subtitle: subtitle, subtitleLines: 3) {
                 if status == .syncing { ProgressView().controlSize(.small) }
@@ -277,6 +300,8 @@ private struct ServerSheet: View {
 struct ExternalServerSheet: View {
     enum Mode: Identifiable, Hashable {
         case add(ExternalKind)
+        /// 刚在系统的选取器里选好的：没有地址、没有登录，直接到挑里面哪几个那一步
+        case folder(PickedFolder)
         /// 换地址、换口令
         case signIn(ExternalServer)
         case roots(ExternalServer)
@@ -284,6 +309,7 @@ struct ExternalServerSheet: View {
         var id: String {
             switch self {
             case .add(let k): return "add-\(k.rawValue)"
+            case .folder: return "folder"
             case .signIn(let s): return "sign-\(s.id)"
             case .roots(let s): return "roots-\(s.id)"
             }
@@ -333,6 +359,9 @@ struct ExternalServerSheet: View {
     init(mode: Mode) {
         self.mode = mode
         switch mode {
+        case .folder(let p):
+            _draft = State(initialValue: p.draft)
+            (_step, _address, _username, _roots) = (State(initialValue: .roots), State(initialValue: ""), State(initialValue: ""), State(initialValue: p.draft.server.roots))
         case .add:
             (_step, _address, _username, _roots) = (State(initialValue: .form), State(initialValue: ""), State(initialValue: ""), State(initialValue: []))
         case .signIn(let s):
@@ -348,6 +377,7 @@ struct ExternalServerSheet: View {
     private var kind: ExternalKind {
         switch mode {
         case .add(let k): return k
+        case .folder: return .folder
         case .signIn(let s), .roots(let s): return s.kind
         }
     }
@@ -355,6 +385,7 @@ struct ExternalServerSheet: View {
     private var title: String {
         switch mode {
         case .add: return L("添加 \(kind.title)")
+        case .folder: return L("添加文件夹")
         case .signIn: return L("登录信息")
         case .roots(let s): return s.kind.isMediaServer ? L("媒体库") : L("文件夹")
         }
@@ -377,7 +408,12 @@ struct ExternalServerSheet: View {
     /// 密码留空就用存着的
     private var keeps: Bool { editing.map { $0.kind.isMediaServer && ExternalStore.shared.keepsPassword($0.id) } ?? false }
 
-    private var isNew: Bool { if case .add = mode { return true } else { return false } }
+    private var isNew: Bool {
+        switch mode {
+        case .add, .folder: return true
+        default: return false
+        }
+    }
 
     private var ready: Bool {
         !address.trimmingCharacters(in: .whitespaces).isEmpty && (!kind.isMediaServer || !username.trimmingCharacters(in: .whitespaces).isEmpty)
