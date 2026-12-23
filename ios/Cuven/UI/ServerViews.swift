@@ -126,6 +126,7 @@ struct ServerView: View {
                 }
             }
         }
+        .onAppear { ServerNotice.check(id) }
         // 上面两种换来换去时可能停下重来一遍：问成了的不再问
         .task(id: attempt) {
             await load()
