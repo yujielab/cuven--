@@ -88,7 +88,7 @@ extension EmbyClient {
             return try Self.decode(try await call("POST", "/Items/\(Self.escape(item))/PlaybackInfo", who, body: body, timeout: 60, turns: 2, brisk: true))
         } catch let e as ExternalError where e == .server(500) || e == .badResponse {
             // 条目已经没了的：Emby 回 500，Jellyfin 10.8 回 400。按编号找一遍，找不到才是没了
-            if (try Self.decode(try await call("GET", try items(), user([("Ids", item)]))) as EmbyPage).count == 0 { throw ExternalError.notFound }
+            if try await entry(item) == nil { throw ExternalError.notFound }
             throw e
         }
     }
@@ -115,11 +115,23 @@ extension EmbyClient {
     /// 一份都没给：那一份没了（换了文件、合并的版本拆开了），和还在、只是服务器拿不出能放的，它说的一样。按编号看一眼
     private func missing(_ item: String, _ wanted: String?) async -> ExternalError {
         do {
-            let p: EmbyPage = try Self.decode(try await call("GET", try items(), user([("Ids", item), ("Fields", "MediaSources,AlternateMediaSources")])))
-            guard let i = p.items.first else { return .notFound }
+            guard let i = try await entry(item, [("Fields", "MediaSources,AlternateMediaSources")]) else { return .notFound }
             let there = i.sources.compactMap(\.id)
             return there.isEmpty || wanted.map(there.contains) ?? true ? .noStream : .notFound
         } catch { return error as? ExternalError == .notFound ? .notFound : .noStream }
+    }
+
+    /// 按编号找一个条目，没有是 nil。仿 Emby 接口的有的不认 Ids，回的是不相干的一批：编号对不上的不算，单独取它
+    private func entry(_ id: String, _ more: [(String, String)] = []) async throws -> EmbyItem? {
+        let p: EmbyPage = try Self.decode(try await call("GET", try items(), user([("Ids", id)] + more)))
+        if let i = p.items.first(where: { $0.id == id }) { return i }
+        guard p.count > 0 else { return nil }
+        return kind == .jellyfin ? p.items.first : try await single(id, more)
+    }
+
+    /// 单独取一个条目（Emby），没有是 nil
+    func single(_ id: String, _ more: [(String, String)] = []) async throws -> EmbyItem? {
+        do { return try Self.decode(try await call("GET", "/Users/\(try account())/Items/\(Self.escape(id))", more)) } catch ExternalError.notFound { return nil }
     }
 
     /// 服务器给了直接取的地址就用它的：Emby 前面的反代常常只认这一条，把它跳到网盘直链上

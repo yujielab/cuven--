@@ -108,6 +108,7 @@ enum Offline {
         states()
         await talks()
         await errors()
+        await imitators()
         await more()
         await lending()
         print("offline: \(passed) passed, \(failed) failed")
@@ -2255,6 +2256,43 @@ enum Offline {
         try? await c.hide("1"); try? await c.play("2", false, at: 0); try? await c.favorite("3", true); try? await c.favorite("3", false)
         same(g.asks.map(\.line), ["POST /emby/Users/USER/Items/1/HideFromResume", "DELETE /emby/Users/USER/PlayedItems/2", "POST /emby/Users/USER/FavoriteItems/3", "DELETE /emby/Users/USER/FavoriteItems/3"], "拿掉、标未看、收藏")
         same(g.asks[0]["Hide"], "true", "拿掉要写 Hide=true")
+    }
+
+    // MARK: 仿 Emby 接口的
+
+    /// 有的服务器只是照着 Emby 的接口写的：Ids 不认，回一批不相干的；单独取一个条目是好的
+    private static func imitators() async {
+        let own: [String: JSON] = [
+            "1": item("Movie", "1", "甲", 1, ["RunTimeTicks": 60_000_000_000, "UserData": ["PlaybackPositionTicks": 7_000_000_000, "LastPlayedDate": "2026-12-22T20:00:00.0000000Z"], "MediaSources": [["Id": "src"]]]),
+            "2": item("Episode", "2", "乙", 1, ["UserData": ["Played": true]]),
+            "p1": item("Person", "p1", "演员", 1, ["ProviderIds": ["Tmdb": "77"]]),
+        ]
+        func fake(_ more: @escaping (Fake.Ask) -> Fake.Reply? = { _ in nil }) -> Fake {
+            Fake { q in
+                if let r = more(q) { return r }
+                if q.line == "GET /emby/Users/USER/Items" { return page([item(q["IncludeItemTypes"] == "Person" ? "Person" : "Episode", "88", "不相干", 1), item("Person", "89", "不相干", 1)]) }
+                return own[q.url.lastPathComponent].map { Fake.Reply($0) }
+            }
+        }
+        var f = fake()
+        let m = try? await client(.emby, f).marks(of: ["1", "2", "没了"])
+        same(m?.list.map(\.item), ["1", "2"], "不认 Ids：观看状态挨个取，不相干的不要，没了的不算")
+        ok(m?.list.first?.position == 700 && m?.list.last?.played == true, "挨个取来的看到哪儿、看完没有", m as Any)
+        // 编号对得上、只是少了一条的，是真的没有：不多问
+        f = Fake { _ in page([own["1"]!]) }
+        same((try? await client(.emby, f).marks(of: ["1", "没了"]))?.list.map(\.item), ["1"], "认 Ids 的：少一条就是没有")
+        same(f.asks.count, 1, "认 Ids 的只问一句")
+
+        same((try? await client(.emby, fake()).artist("p1"))??.tmdb, 77, "不认 Ids：演员单独取")
+        ok((try? await client(.emby, fake()).artist("p2")) == .some(nil), "不认 Ids：没有这个人")
+        ok((try? await client(.emby, fake()).artist("1")) == .some(nil), "不认 Ids：取来的不是人")
+
+        for (id, code, want) in [("1", 500, "http 500"), ("没了", 500, "not found")] {
+            let file = ExternalFile(key: id, name: "a.mkv", size: 5, container: "mkv", item: id, source: "src")
+            same(await trap { try await client(.emby, fake { $0.line.hasSuffix("/PlaybackInfo") ? Fake.Reply("x", code) : nil }).stream(file) }, want, "不认 Ids：放的时候回 \(code)，条目 \(id)")
+            let empty = fake { $0.line.hasSuffix("/PlaybackInfo") ? Fake.Reply(["MediaSources": [Any](), "ErrorCode": "NoCompatibleStream"]) : nil }
+            same(await trap { try await client(.emby, empty).stream(file) }, id == "1" ? "no stream" : "not found", "不认 Ids：一份都没给，条目 \(id)")
+        }
     }
 
     // MARK: 出错
