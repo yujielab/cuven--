@@ -2,7 +2,7 @@
 // （带网络延迟、起步快慢、缓冲、锁屏、断网），一个场景一个进程，一起跑，两分钟左右。
 // 用法：SWIFTC=<swiftc> node tests/watch-sim.mjs [仓库目录] [只跑的场景，例如 basics:19,alone:3]
 //   basics：校时、对齐、开播、拖进度条、卡顿、换输出、重连……
-//   external：自己服务器上的影片（借出、借来、换季、收回、断线）
+//   external：自己服务器上的、朋友分享来的影片（分享、打开、换季、停止分享、断线）
 //   alone：只剩自己（锁屏、来电、卡住）、投到电视、断线（短的、超过 90 秒、当中换集）、离开再回去
 // 机器很忙时（负载比核数高很多）个别场景会差出容差：单独再跑一遍那几个
 import fs from 'node:fs';
@@ -27,8 +27,8 @@ const engine = src('WatchParty.swift').replace(/^import (AVFoundation|UIKit)$/gm
   + views.slice(link, views.indexOf('\n}\n', link) + 3) + fs.readFileSync(path.join(HERE, 'watch-sim/Hooks.swift'), 'utf8');
 fs.writeFileSync(path.join(dir, 'WatchParty.swift'), engine);
 fs.writeFileSync(path.join(dir, 'WatchSync.swift'), src('WatchSync.swift'));
-// 借用服务器的路径、清单和票：用真的那几份
-const external = ['Core/Obfuscation.swift', 'Core/TitleText.swift', 'External/ExternalModels.swift', 'External/ExternalLoan.swift'].map(f => path.join(ROOT, 'ios/Cuven', f));
+// 服务器上的影片的路径：用真的那几份
+const external = ['Core/Obfuscation.swift', 'Core/TitleText.swift', 'External/ExternalModels.swift'].map(f => path.join(ROOT, 'ios/Cuven', f));
 
 const run = (cmd, a, opt = {}) => new Promise(done => {
   let out = '';

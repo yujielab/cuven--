@@ -254,11 +254,11 @@ final class ExternalGifts {
 
     // MARK: 问云端
 
-    /// 到时候了就全部问一遍：有的一小时一次；没有的一天一次（也许在别的设备上打开过）
-    func refresh(force: Bool = false) {
+    /// 到时候了就全部问一遍：有的一小时一次；没有的一天一次（也许在别的设备上打开过）。pulled：人下拉的
+    func refresh(force: Bool = false, pulled: Bool = false) {
         guard user != nil, !DemoData.enabled else { return }
-        let now = Date().timeIntervalSince1970
-        guard force || now >= kept.quiet && now - kept.asked >= (list.contains { !$0.own } || !kept.left.isEmpty ? 3_600 : 86_400) else {
+        let now = Date().timeIntervalSince1970, some = list.contains { !$0.own } || !kept.left.isEmpty
+        guard force || now >= kept.quiet && now - kept.asked >= (!some ? 86_400 : pulled ? 60 : 3_600) else {
             Task { await tick() }
             return
         }

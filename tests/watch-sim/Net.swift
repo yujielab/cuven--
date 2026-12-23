@@ -22,20 +22,25 @@ import Foundation
     var commands: [String] = []      // 收到的操作带位置
     var loading = false, resumeOnLoaded = true
     var roomInfo: [String: Any]?     // GET /v1/rooms/… 回什么（nil：连不上）
-    // 借用服务器（房间服务的 share）
-    var share: [String: Any]?        // 发给大家的那一份
-    var knowsShare = true            // false：后台还不会借
-    var tickets = 0
+    // 分享的影片：云端存着哪几份、各有哪些；房间里放着的是哪一份
+    var shares: [String: [String]] = [:]
+    var playing: String?
+    var opened: [String] = []        // 谁去打开过哪一份（ExternalShare 的替身记的）
+    var knowsShare = true            // false：后台还不会放分享的影片
     var tooOld = false
     var urls: [String] = []          // 连接的地址
     var posted: [(line: String, body: [String: Any])] = []
     var refuse: String?              // 建房、换一份时回的错误码
     var sent: [String] = []          // WebSocket 上收到的原文
-    func lend(_ paths: [String]) {
-        tickets += 1
-        share = ["ticket": "T\(tickets)", "items": paths.enumerated().map { ["n": $0.offset, "path": $0.element, "name": ($0.element as NSString).lastPathComponent + ".mkv", "container": "mkv", "subs": []] }]
-    }
-    func revoke() { share = nil; send(["t": "share", "share": NSNull()]) }
+    /// 和真的一样长：链接只认 50 个字符以上的
+    static func key(_ id: String) -> String { id + String(repeating: "k", count: 60) }
+    private func id(_ key: Any?) -> String? { (key as? String).flatMap { k in shares.keys.first { Self.key($0) == k } } }
+    var link: String { "https://watch.cuven.us/s?key=" + (playing.map(Self.key) ?? "") + "&w=123456" }
+    var share: Any { playing.map { ["id": $0, "key": Self.key($0)] } ?? NSNull() }
+    /// 朋友分享了一份，房间里放的就是它
+    func put(_ id: String, _ paths: [String]) { shares[id] = paths; playing = id }
+    /// 朋友停止分享了
+    func revoke() { playing.map { shares[$0] = nil }; playing = nil; send(["t": "share", "share": NSNull()]) }
     /// 建房、换一份。nil：不归这里
     func http(_ r: URLRequest) -> (Int, [String: Any])? {
         let path = r.url?.path ?? "", method = r.httpMethod ?? "GET"
@@ -43,10 +48,11 @@ import Foundation
         let body = (r.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] ?? [:]
         posted.append((method + " " + path, body))
         if path.hasSuffix("/invite") { return (200, ["user": ["id": "u9", "name": "小红"]]) }
-        if let refuse { return (409, ["error": refuse, "message": "x"]) }
-        if knowsShare, let s = body["share"] as? [String: Any], let items = s["items"] as? [[String: Any]] {
-            lend(items.compactMap { $0["path"] as? String })
-            if method == "PUT", let share { send(["t": "share", "share": share]) }
+        if let refuse { return (410, ["error": refuse, "message": "x"]) }
+        if knowsShare, body["key"] != nil {
+            guard let id = id(body["key"]) else { return (400, ["error": "share_invalid", "message": "x"]) }
+            playing = id
+            if method == "PUT" { send(["t": "share", "share": share, "link": link]) }
         }
         if method == "POST" {
             media = body["media"] as? [String: Any] ?? media
@@ -54,7 +60,7 @@ import Foundation
             alone = true
             setState(["playing": false, "pos": 0.0, "at": now, "cause": "created"])
         }
-        return (200, ["code": "ROOM", "ok": true])
+        return (200, ["code": "ROOM", "ok": true, "url": playing == nil ? "https://watch.cuven.us/w/123456?key=" + String(repeating: "r", count: 22) : link])
     }
     func member(_ ev: String) {
         send(["t": "member", "ev": ev, "member": ["id": "other", "uid": "other-u", "name": "小明"]])
@@ -102,9 +108,7 @@ import Foundation
         switch t {
         case "hello":
             if tooOld { return send(["t": "error", "code": "update_required", "message": "请先更新 Cuven，再加入这次一起看。"]) }
-            tickets += 1
-            if share != nil { share?["ticket"] = "T\(tickets)" }
-            send(["t": "welcome", "share": share ?? NSNull(), "you": ["id": "me", "uid": "me-u"], "s": n,
+            send(["t": "welcome", "share": share, "link": link, "you": ["id": "me", "uid": "me-u"], "s": n,
                   "room": ["host": alone ? ["id": "me-u", "name": "我"] : ["id": "other-u", "name": "小明"], "started": started, "media": media, "joinUntil": n + 600_000],
                   "members": alone ? [["id": "me", "uid": "me-u", "name": "我"]] : [["id": "me", "uid": "me-u", "name": "我"], ["id": "other", "uid": "other-u", "name": "小明"]],
                   "invited": [], "chat": [], "state": state])
@@ -157,7 +161,7 @@ import Foundation
             broadcastState()
         case "media":
             if let p = (o["media"] as? [String: Any])?["path"] as? String, p.hasPrefix("ext:"),
-               !((share?["items"] as? [[String: Any]])?.contains { $0["path"] as? String == p } ?? false) { received.append("media-refused"); return }
+               !(playing.flatMap { shares[$0] }?.contains(p) ?? false) { received.append("media-refused"); return }
             received.append("media")
             media = o["media"] as? [String: Any] ?? media
             loading = true

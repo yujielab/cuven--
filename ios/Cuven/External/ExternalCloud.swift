@@ -168,7 +168,8 @@ final class ExternalCloud {
         guard agreed else { return false }
         if again { state.told = false; save() }
         if !state.told { kick(pull: true) }
-        for _ in 0..<75 where agreed && !state.told && !Task.isCancelled { try? await Task.sleep(nanoseconds: 200_000_000) }
+        // 那一轮做完了还没记下：后台没上线、连不上
+        while agreed, !state.told, running != nil, !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
         return agreed && state.told
     }
 

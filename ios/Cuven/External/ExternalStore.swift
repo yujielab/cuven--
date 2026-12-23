@@ -447,6 +447,7 @@ final class ExternalStore {
     /// 到时候了的重读一遍。pulled：人在首页、影片库里下拉的；force：设置里点了「更新」
     func refresh(pulled: Bool = false, force: Bool = false) {
         guard ready, model != nil, !DemoData.enabled else { return }
+        ExternalGifts.shared.refresh(pulled: pulled)
         let now = Date().timeIntervalSince1970
         for s in servers {
             let age = now - (synced[s.id] ?? 0)

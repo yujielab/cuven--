@@ -424,45 +424,74 @@ final class TokenBroker: Sendable {
     }
 }
 
-/// 借用服务器那一头（真的在 External/ExternalShare.swift，连服务器的那些另外测）：清单用真的 ExternalDesk
+enum ExternalCloudAPI { static let device = "sim-device" }
+enum ExternalGifts {
+    enum Trouble: Error, Equatable {
+        case gone(expired: Bool), full
+        var text: String { switch self { case .gone(let e): return e ? "这个分享已过期。" : "对方已停止分享这部影片。"; case .full: return "打开这个分享的人太多了。" } }
+    }
+}
+
+/// 分享那一头（真的在 External/ExternalShare.swift、ExternalGift.swift，另外测）。云端存着的几份在 FakeServer.shares
 @MainActor final class ExternalShare {
     static let shared = ExternalShare()
     struct Trouble: Error { var text: String }
-    let desk = ExternalDesk()
-    /// 自己有哪几台服务器
+    enum Entered: Equatable { case none, open, gone(String), unknown }
+    /// 自己有哪几台服务器；朋友分享来、已经收着的
     var servers = Set<String>()
-    var lendDelay = 0.3
+    var gifts: [String: String] = [:]
+    var shareDelay = 0.3, openDelay = 0.2
     var trouble: String?
-    var lent: [String] = [], released: [Bool] = [], room: String?
-    private var host = false, borrowed = Set<String>()
+    /// 分享过哪几部、离开过几次房间
+    var shared: [String] = [], left = 0
+    private var room: (id: String, key: String, paths: [String])?, job: Task<Entered, Never>?
+    private var handed: [String: [String]] = [:], borrowed = Set<String>()
 
     nonisolated static func sameShow(_ a: String?, _ b: String?) -> Bool {
         guard let x = a.flatMap(ExternalPath.tv), let y = b.flatMap(ExternalPath.tv) else { return false }
         return x.server == y.server && x.show == y.show
     }
     func library(for r: PlayRequest, _ m: AppModel) async -> PlayRequest? { nil }
-    func refusal(_ r: PlayRequest) -> String? { owns(r.path) ? nil : "不行" }
-    func lend(_ r: PlayRequest) async throws -> [String: Any] {
-        lent.append(r.path)
-        try? await Task.sleep(for: .milliseconds(Int(lendDelay * 1000)))
+    nonisolated static func publicArt(_ s: String?) -> String? { s.flatMap { $0.hasPrefix("https://image.tmdb.org/") ? $0 : nil } }
+    func refusal(_ r: PlayRequest) -> String? { owns(r.path) || isGift(r.path) ? nil : "不行" }
+    func allowed(_ r: PlayRequest) async -> Bool { isGift(r.path) ? true : await ExternalCloud.shared.consent() }
+    /// 自己服务器上的先分享（一季一份），朋友分享来的用收着的那一把
+    func key(for r: PlayRequest) async throws -> String {
+        if let id = gifts[r.path], !owns(r.path) { return FakeServer.key(id) }
+        shared.append(r.path)
+        try? await Task.sleep(for: .milliseconds(Int(shareDelay * 1000)))
         if let trouble { throw Trouble(text: trouble) }
-        let season = r.seriesPath.flatMap { ExternalPath.tv($0)?.season }
-        let items = season.map { s in (1...3).map { "ext:srv00001/s\(s)e\($0)" } } ?? [r.path]
-        return ["consent": 1, "server": ["base": "https://secret.example.com", "token": "SECRET"], "items": items.map { ["path": $0, "name": ($0 as NSString).lastPathComponent + ".mkv"] }]
+        let season = r.seriesPath.flatMap { ExternalPath.tv($0)?.season }, id = "mine" + (season.map(String.init) ?? "")
+        handed[id] = season.map { s in (1...3).map { "ext:srv00001/s\(s)e\($0)" } } ?? [r.path]
+        FakeServer.shared.shares[id] = handed[id]
+        return FakeServer.key(id)
     }
-    func placed(in c: String) { room = c }
-    func release(over: Bool) { released.append(over); desk.clear(); host = false }
-    func sweep(gone: (String) async -> Bool) async {}
-    func take(_ s: [String: Any]?, room: String, host: Bool) { self.host = host; desk.put(s, room: room) }
-    func has(_ p: String) -> Bool { desk.item(p) != nil }
+    func enter(_ s: [String: Any]?) {
+        guard let id = s?["id"] as? String, let key = s?["key"] as? String else { room = nil; job = nil; return }
+        if room?.id == id, room?.paths.isEmpty == false { room?.key = key; return }
+        job = nil
+        if let mine = handed[id] { room = (id, key, mine); return }
+        room = (id, key, [])
+        FakeServer.shared.opened.append(id)
+        job = Task {
+            try? await Task.sleep(for: .milliseconds(Int(openDelay * 1000)))
+            guard let paths = FakeServer.shared.shares[id] else { return .gone("对方已停止分享这部影片。") }
+            if room?.id == id { room?.paths = paths }
+            return .open
+        }
+    }
+    func entered() async -> Entered { room == nil ? .none : await job?.value ?? .open }
+    var isEntered: Bool { room != nil }
+    func leave() { left += 1; room = nil; job = nil }
+    func has(_ p: String) -> Bool { room?.paths.contains(p) == true }
     func owns(_ p: String) -> Bool { ExternalPath.server(of: p).map { servers.contains($0) } ?? false }
+    func isGift(_ p: String) -> Bool { !owns(p) && gifts[p] != nil }
     func isBorrowed(_ p: String?) -> Bool { p.map { borrowed.contains($0) } ?? false }
-    func opening(_ p: String) { if has(p), !host, !owns(p) { borrowed.insert(p) } else { borrowed.remove(p) } }
-    func name(of p: String) -> String? { desk.item(p)?.name }
+    func opening(_ p: String) { if ExternalPath.isExternal(p), !owns(p) { borrowed.insert(p) } else { borrowed.remove(p) } }
+    func name(of p: String) -> String? { has(p) ? (p as NSString).lastPathComponent + ".mkv" : nil }
     func queue(after r: PlayRequest) -> [PlayRequest] {
-        let all = desk.items
-        guard r.seriesPath != nil, let i = all.firstIndex(where: { $0.path == r.path }) else { return [] }
-        return all[(i + 1)...].map { PlayRequest(path: $0.path, name: $0.name, title: r.title, seriesPath: r.seriesPath) }
+        guard r.seriesPath != nil, let all = room?.paths, let i = all.firstIndex(of: r.path) else { return [] }
+        return all[(i + 1)...].map { PlayRequest(path: $0, name: ($0 as NSString).lastPathComponent + ".mkv", title: r.title, seriesPath: r.seriesPath) }
     }
 }
 @MainActor final class ExternalCloud { static let shared = ExternalCloud(); var agreed = true; var asked = 0; func consent() async -> Bool { asked += 1; return agreed } }
@@ -478,9 +507,9 @@ final class TokenBroker: Sendable {
     static let shared = PlayerCoordinator()
     var isPreparingStart = false
     var isOpen: Bool { player != nil }
-    /// 借来的影片没得放了：播放器关掉时说的
+    /// 朋友停止分享了：播放器关掉时说的
     var ended: [String] = []
-    func loanEnded(_ why: String) { ended.append(why); player?.pause(); player = nil }
+    func shareEnded(_ why: String) { ended.append(why); player?.pause(); player = nil }
     var last: PlayRequest?
     var player: AVPlayer?
     var released = false

@@ -221,7 +221,7 @@ final class WatchParty {
 
     var isHost: Bool { meUID != nil && meUID == hostID }
     var inRoom: Bool { phase != .idle }
-    var inviteURL: URL? { code.map { links[$0] ?? Self.at("w/" + $0) } }
+    var inviteURL: URL? { code.map { links[$0] ?? Self.at("w/" + $0, []) } }
     /// 这个房间的链接里带着的那一份分享（朋友服务器上的影片）
     func shareKey(of code: String) -> String? { links[code].flatMap(WatchLink.share) }
     /// 房间码 → 完整的邀请链接：自己建房、进房间时后台给的，或者点开的那一条。放着分享的影片的房间，光有房间码进不去；
@@ -776,13 +776,13 @@ final class WatchParty {
         // 连续剧、这边没有后面几集（被邀请来的）：排上后面几集——谁的播放器放完都能接下一集
         // （以前只有发起人那台有，他不在就都停在片尾）。和收 sheet 同时做，不多等
         let base = req
-        let outside = ExternalPath.isExternal(m.path)
-        let queued: Task<PlayRequest, Never>? = req.queue.isEmpty && (m.seriesPath != nil || outside) ? Task { [weak self] in
+        let outside = ExternalPath.isExternal(m.path), mine = ownRequest?.path == m.path
+        let queued: Task<PlayRequest, Never>? = (outside ? mine : !req.queue.isEmpty || m.seriesPath == nil) ? nil : Task { [weak self] in
             guard outside else { return await Self.withQueue(base) }
             // 分享的影片：文件名、后面几集照那一份的清单，等它打开
             _ = await ExternalShare.shared.entered()
             return self?.request(for: m) ?? base
-        } : nil
+        }
         WatchLobby.dismiss { [weak self] in
             Task { @MainActor [weak self] in
                 let r = await queued?.value ?? base
