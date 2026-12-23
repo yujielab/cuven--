@@ -1648,7 +1648,7 @@ enum Offline {
         ok(l?.isList == false || l?.url?.host == "nas.local", "服务器磁盘上的 m3u8：还是问服务器要", l as Any)
     }
 
-    // MARK: 一起看借出去的清单（EmbyClient+Share）
+    // MARK: 分享出去的清单（EmbyClient+Share）
 
     private static func lending() async {
         let subs: [JSON] = [["Type": "Subtitle", "Codec": "ass", "Index": 7, "IsExternal": true, "Path": "/m/E1.简体.ass"], ["Type": "Subtitle", "Codec": "subrip", "Index": 1],
@@ -1656,15 +1656,20 @@ enum Offline {
         func source(_ id: String, _ more: JSON = [:]) -> JSON {
             ["Id": id, "Path": "/m/E1.mkv", "Container": "mkv", "Size": 5_000_000, "RunTimeTicks": 25_000_000_000, "MediaStreams": subs, "DirectStreamUrl": "/videos/1/x.mkv?api_key=TOKEN"].merging(more) { $1 }
         }
-        let list: [JSON] = [["Id": "11", "Type": "Episode", "MediaSources": [source("11"), source("b_2", ["Container": "mp4", "Path": "/m/E1.mp4"])]], ["Id": "12", "Type": "Episode", "MediaSources": [source("12", ["VideoType": "BluRay"])]]]
+        let list: [JSON] = [["Id": "11", "Name": "第一章", "Type": "Episode", "MediaSources": [source("11"), source("b_2", ["Container": "mp4", "Path": "/m/E1.mp4"])]], ["Id": "14", "Name": "番外", "Type": "Episode", "MediaSources": [source("14")]], ["Id": "12", "Type": "Episode", "MediaSources": [source("12", ["VideoType": "BluRay"])]]]
         let f = Fake { q in q.line == "GET /Shows/9/Episodes" ? page(list) : nil }
         let season = ExternalSeason(number: 1, key: "S1", count: 3, episodes: [])
-        let got = try? await client(.jellyfin, f).lendable(show: "9", season: season, on: "ab12cd34", wanted: [("11~b_2", "二.mp4"), ("11", "一.mkv"), ("12", "盘"), ("13", "没了")])
+        let got = try? await client(.jellyfin, f).lendable(show: "9", season: season, on: "ab12cd34", wanted: [EpisodeFile(ep: 2, path: "ext:ab12cd34/11~b_2", name: "二.mp4", last: 3), EpisodeFile(ep: 1, path: "ext:ab12cd34/11", name: "一.mkv"),
+                                                                                                                          EpisodeFile(ep: 1001, path: "ext:ab12cd34/14", name: "番外.mkv", label: "番外"), EpisodeFile(ep: 4, path: "ext:ab12cd34/12", name: "盘"), EpisodeFile(ep: 5, path: "ext:ab12cd34/13", name: "没了")])
         same(f.asks.count, 1, "一季只问一次"); same(f.asks.first?["SeasonId"], "S1", "按季的编号问")
-        same(got?.map(\.path), ["ext:ab12cd34/11~b_2", "ext:ab12cd34/11"], "照给的先后；光盘、没有了的不在里面")
-        same(got?.map(\.file), ["/Videos/11/stream.mp4?static=true&MediaSourceId=b_2", "/Videos/11/stream.mkv?static=true&MediaSourceId=11"], "地址自己拼，不带主机、令牌")
-        same(got?.last?.subs, [.init(index: 7, ext: "ass", lang: "zh-Hans", name: got?.last?.subs.first?.name)], "只有外挂的文字字幕")
-        same(got?.last?.duration, 2500, "片长"); same(got?.last?.size, 5_000_000, "大小")
+        same(got?.map(\.path), ["ext:ab12cd34/11~b_2", "ext:ab12cd34/11", "ext:ab12cd34/14"], "照给的先后；光盘、没有了的不在里面")
+        same(got?.map(\.file), ["/Videos/11/stream.mp4?static=true&MediaSourceId=b_2", "/Videos/11/stream.mkv?static=true&MediaSourceId=11", "/Videos/14/stream.mkv?static=true&MediaSourceId=14"], "地址自己拼，不带主机、令牌")
+        let first = got?.first { $0.path == "ext:ab12cd34/11" }
+        same(first?.subs, [.init(index: 7, ext: "ass", lang: "zh-Hans", name: first?.subs.first?.name)], "只有外挂的文字字幕")
+        same(first?.duration, 2500, "片长"); same(first?.size, 5_000_000, "大小")
+        // 对方没有这台服务器：分集列表照它排
+        same(got?.map(\.ep), [2, 1, 1001], "第几集"); same(got?.map(\.last), [3, nil, nil], "到第几集为止"); same(got?.map(\.label), [nil, nil, "番外"], "没写集号的叫什么"); same(got?.map(\.title), ["第一章", "第一章", "番外"], "这一集的标题")
+        same(got?.map { $0.json["ep"] as? Int }, [2, 1, nil], "没写集号的：编的那个号不交"); same(got?.map { $0.json["last"] as? Int }, [3, nil, nil], "交上去的也有到第几集"); same(got?.map { $0.json["label"] as? String }, [nil, nil, "番外"], "和它叫什么")
         let json = got.map { "\($0.map(\.json))" } ?? ""
         ok(!json.isEmpty && !json.contains("TOKEN") && !json.contains("nas.local") && !json.contains("/m/"), "交出去的清单里没有令牌、地址、文件夹")
         ok(got.map { JSONSerialization.isValidJSONObject($0.map(\.json)) } == true, "写得成 JSON")

@@ -394,7 +394,8 @@ ${cut(code('Cuven/Core/Player.swift'), 'private func cancelLoading()').replace('
   else {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cuven-ios-'));
     const main = path.join(dir, 'main.swift'), top = path.join(dir, 'top.swift'), bin = path.join(dir, 't');
-    fs.writeFileSync(top, ['import Foundation', ...swift.map(t => t[3]).filter(Boolean)].join('\n') + '\n');
+    // 几组要同一样东西的只放一份
+    fs.writeFileSync(top, ['import Foundation', ...new Set(swift.map(t => t[3]).filter(Boolean))].join('\n') + '\n');
     fs.writeFileSync(main, `import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking

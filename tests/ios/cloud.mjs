@@ -22,8 +22,8 @@ export default ({ code, cut, ok, swift }) => {
   swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalAddress.swift', 'Cuven/External/ExternalKept.swift', 'Cuven/Core/TitleText.swift'], `
     let secretWords = ["nas.example.com", "hunter2", "alice", "沙丘", "/movies/"]
     func leak(_ s: String) -> [String] { secretWords.filter { s.contains($0) } }
-    func film(_ p: String, _ pos: Double = 900, at: Double = 0, title: String = "沙丘") -> WatchEntry {
-        WatchEntry(path: p, name: "a.mkv", title: title, artwork: "https://nas.example.com/x.jpg", position: pos, duration: 7200, updated: Date().addingTimeInterval(at))
+    func film(_ p: String, _ pos: Double = 900, at: Double = 0, title: String = "沙丘", series: String? = nil) -> WatchEntry {
+        WatchEntry(path: p, name: "a.mkv", title: title, artwork: "https://nas.example.com/x.jpg", position: pos, duration: 7200, updated: Date().addingTimeInterval(at), seriesPath: series)
     }
     let emby = ExternalServer(id: "aaaaaaaa", kind: .emby, name: "家", base: "https://nas.example.com/emby", username: "alice", userId: "u", serverId: "S1", version: "4.10", roots: [ExternalRoot(id: "3", name: "电影", type: "movies")], added: Date(timeIntervalSinceNow: -86400))
     let dav = ExternalServer(id: "bbbbbbbb", kind: .webdav, name: "盘", base: "http://192.168.1.2/dav", username: "alice", added: Date(timeIntervalSinceNow: -86400))
@@ -255,6 +255,29 @@ export default ({ code, cut, ok, swift }) => {
     EmbyClient.logins = 0; ExternalCloud.shared.state.opened = 0; await e.pull(); await e.pull()
     ok(ExternalStore.shared.servers.contains { $0.id == "ffffffff" } && ExternalVault.load("u3", "ffffffff")?.stale == true, "收进名单，等人重新输"); same(EmbyClient.logins, 1, "不反复试")
     same(Net.vault["u3"]!.servers["ffffffff"]!["password"] as? String, "wrong", "坏口令的这一台不往上交")
+
+    // ── 分享要用到的几处（ExternalShare、ExternalGifts 自己在 share.mjs 里跑）──
+    let w = Phone("w"), x = Phone("x"), share = ExternalShare.shared, friend = "ext:eeeeeeee/5"
+    w.sign("u7"); await settle(); ExternalStore.shared.add(emby, secret: pass); await settle()
+    same(await ExternalCloud.shared.confirmed(), false, "没同意过：不能交"); ok(!Net.log.contains { $0.user == "u7" && $0.path.hasPrefix("/v1/servers") }, "也没去问")
+    let asked = ExternalGifts.shared.asked; ExternalCloud.shared.appActive(); same(ExternalGifts.shared.asked, asked + 1, "回到前台：没同意过的也看看朋友分享的")
+    Prompt.answer = true; let tap = Task { await ExternalCloud.shared.consent() }; _ = await tap.value
+    same(await ExternalCloud.shared.confirmed(), true, "刚点的同意还在路上：等它记下"); ok(Net.vault["u7"]?.consent != nil, "云端记着了"); await settle()
+    var many = Net.log.count; same(await ExternalCloud.shared.confirmed(), true, "记着的"); same(Net.log.count, many, "不再说一遍")
+    Net.vault["u7"]!.consent = nil; same(await ExternalCloud.shared.confirmed(again: true), true, "它说没记着：再告诉它一次"); ok(Net.vault["u7"]?.consent != nil, "又记着了"); await settle()
+    Net.down = true; same(await ExternalCloud.shared.confirmed(again: true), false, "说不成：过一会儿就不等了"); Net.down = false; await w.pull(); same(await ExternalCloud.shared.confirmed(), true, "有网了：补上")
+    // 服务器不认分享用的那个登录了
+    same(share.relogins, [], "平时不登录"); Net.vault["u7"]!.extra[emby.id] = ["relogin": true]; await w.pull(); same(share.relogins, [emby.id], "云端说要重新登录：叫它登录一次"); Net.vault["u7"]!.extra = [:]
+    // 朋友分享来的：看到哪儿、想看也跟着账户走
+    w.model.playback.set(film(friend, title: "朋友的")); ExternalCloud.shared.filmsChanged(); CloudSync.shared.push(.external); await settle()
+    ok(!Net.text("external", "u7").contains(friend), "没有这台服务器、也不是分享来的：不交")
+    share.gifts = [friend]; w.model.playback.set(film(friend, 1200, title: "朋友的")); w.model.watchlist.add(friend); ExternalCloud.shared.filmsChanged(); CloudSync.shared.push(.external); await settle()
+    ok(Net.doc("external", "u7")?.entries.map(\\.path) == [friend] && Net.doc("external", "u7")?.items.map(\\.key) == [friend], "分享来的：交")
+    share.gifts = []; w.model.playback.set(film("ext:aaaaaaaa/tv", series: "ext:aaaaaaaa/tv/1/1")); ExternalCloud.shared.filmsChanged(); CloudSync.shared.push(.external); await settle()
+    ok(Net.doc("external", "u7")?.entries.contains { $0.path == friend } == true, "这会儿过期、藏起来了：云端记着的进度不丢"); same(w.model.playback.entries[friend]?.position, 1200, "本机的也还在")
+    // 关掉：上面的分享都停了
+    x.sign("u7"); await settle(); ok(ExternalCloud.shared.agreed, "另一台跟着是同意的"); share.withdrawals = 0
+    w.use(); await ExternalCloud.shared.withdraw(); await settle(); same(share.withdrawals, 1, "关掉云端：分享跟着停"); await x.pull(); same(share.withdrawals, 2, "别的设备知道了：也停"); same(await ExternalCloud.shared.confirmed(), false, "关掉以后：不能交")
   `, `
 struct WatchEntry: Equatable { var path: String, name: String, title: String, subtitle: String? = nil, artwork: String? = nil, position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil, queued: Bool? = nil, hidden: Bool? = nil
     var fraction: Double { duration > 0 ? position / duration : 0 } }
@@ -324,6 +347,15 @@ struct EmbyClient {
     func update(_ s: ExternalServer) { if let i = servers.firstIndex(where: { $0.id == s.id }), servers[i] != s { servers[i] = s; save() } }
     func remove(_ id: String) { servers.removeAll { $0.id == id }; save() }
     static func plain(_ e: Error) -> ExternalError { e as? ExternalError ?? .unreachable }
+}
+/// 分享出去的、朋友分享来的：这里只看叫没叫它们
+@MainActor final class ExternalGifts { static let shared = ExternalGifts(); var asked = 0; func refresh(force: Bool = false) { asked += 1 } }
+@MainActor final class ExternalShare {
+    static let shared = ExternalShare()
+    var gifts: Set<String> = [], relogins: [String] = [], withdrawals = 0
+    func isGift(_ p: String) -> Bool { gifts.contains(p) }
+    func relogin(_ id: String) async { relogins.append(id) }
+    func withdrawn() { withdrawals += 1 }
 }
 @MainActor final class PlaybackStore {
     var entries: [String: WatchEntry] = [:], removed: [String: Int64] = [:]

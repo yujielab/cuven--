@@ -1,5 +1,37 @@
 // 外接影片库（用户自己加的 WebDAV / Emby / Jellyfin）：并进片库的规矩、只留在本机的几样、口令放在哪儿。
 // 连服务器、换封装、字幕那些另有测试：tests/{external,emby,webdav,remux,remux-mp4,remux-audio}.mjs
+/** 片库那几样类型（放最外层，ExternalShelf.swift 要用）和并片库的那个 Model：AppModel 里合并的那几步原样剪出来。share.mjs 也用 */
+export const shelfKit = ({ code, cut }) => {
+  const st = code('Cuven/Core/Stores.swift'), md = code('Cuven/Core/Models.swift');
+  const plain = s => s.replace(/@ObservationIgnored /g, '').replace(/private(\(set\))? /g, '');
+  const model = ['private func mergedVideos()', 'private func mergedSeries()', 'private func mergedMetas(', 'private func mergedSeriesMetas(', 'private func derive()',
+    'var movies: [Video] {', 'func versions(of v: Video)', 'func year(_ v: Video)', 'func meta(_ v: Video)', 'func lead(of v: Video)', 'func video(path: String)', 'func host(_ s: ExternalShelf)',
+    'func season(path: String)', 'func season(ofShow path: String)', 'func sources(of s: Series)', 'func showKey(_ s: Series)', 'func dedupeShows<T>(', 'func uniqueShows(_ list: [Series])', 'var uniqueSeries: [Series]'].map(m => plain(cut(st, m))).join('\n');
+  return { model: `${plain(cut(st, 'struct MetaPair {'))}
+@MainActor final class Model {
+    var ownVideos: [Video] = [], ownSeries: [Series] = [], shelf = ExternalShelf(), metaPair = MetaPair(), seriesPair = MetaPair()
+    var videos: [Video] = [], series: [Series] = [], metas: [String: Meta] = [:], seriesMetas: [String: Meta] = [:]
+    var dataVersion = 0, derivedVersion = -1, cachedMovies: [Video] = [], cachedYearGroups: [(Int, [Video])] = [], cachedSlots: [Int: Int] = [:]
+    var guestMetas: [String: Meta] = [:], guestSeriesMetas: [String: Meta] = [:], indexedVideos: [Video] = [], pathIndex: [String: Int] = [:]
+    func memoized(_ key: String, _ f: () -> [Series]) -> [Series] { f() }
+    static func preferredSeason(_ a: Series, over b: Series) -> Bool { AppModel.preferredSeason(a, over: b) }
+    static func showKey(_ s: Series, meta: Meta?) -> String { AppModel.showKey(s, meta: meta) }
+    func refresh() { videos = mergedVideos(); series = mergedSeries(); metas = mergedMetas(english: false); seriesMetas = mergedSeriesMetas(english: false); dataVersion += 1 }
+    static func higherSpec(_ a: Video, than b: Video) -> Bool { AppModel.higherSpec(a, than: b) }
+${model}
+}`, types: `
+${cut(md, 'struct AnyKey')}
+${cut(md, 'extension KeyedDecodingContainer {')}
+${['struct Video:', 'struct CastMember:', 'struct Still:', 'struct Meta:', 'struct Series:'].map(m => cut(md, m)).join('\n')}
+enum L10n { static let isEnglish = false; static func t(_ s: String) -> String { s } }
+enum FileName { static func year(_ s: String) -> Int? { nil } }
+struct MediaSpec { var rank: Int; init(name: String) { rank = name.contains("2160p") ? 40 : name.contains("1080p") ? 20 : 0 } }
+enum AppModel {
+${cut(st, 'nonisolated static func higherSpec(')}
+${['specRank(', 'showID(', 'showKey(', 'inAutoFolder(', 'preferredSeason(', 'perPlace('].map(m => cut(st, 'nonisolated static func ' + m)).join('\n')}
+}` };
+};
+
 export default ({ read, code, cut, ok, swift }) => {
   const st = code('Cuven/Core/Stores.swift'), cs = code('Cuven/Core/CloudSync.swift'), pl = code('Cuven/Core/Player.swift');
   const md = code('Cuven/Core/Models.swift'), xs = code('Cuven/External/ExternalStore.swift'), xm = code('Cuven/External/ExternalModels.swift');
@@ -194,9 +226,7 @@ struct EmbyClient: Sendable {
 
   // ── 并进片库 ──
   // 片库自己的那几样类型放在最外层（ExternalShelf.swift 要用）；AppModel 里合并的那几步原样剪出来
-  const model = ['private func mergedVideos()', 'private func mergedSeries()', 'private func mergedMetas(', 'private func mergedSeriesMetas(', 'private func derive()',
-    'var movies: [Video] {', 'func versions(of v: Video)', 'func year(_ v: Video)', 'func meta(_ v: Video)', 'func lead(of v: Video)', 'func video(path: String)', 'func host(_ s: ExternalShelf)',
-    'func season(path: String)', 'func season(ofShow path: String)', 'func sources(of s: Series)', 'func showKey(_ s: Series)', 'func dedupeShows<T>(', 'func uniqueShows(_ list: [Series])', 'var uniqueSeries: [Series]'].map(m => plain(cut(st, m))).join('\n');
+  const { model, types } = shelfKit({ code, cut });
   swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalShelf.swift', 'Cuven/Core/TitleText.swift'], `
     func file(_ key: String, _ name: String, _ gb: Double = 1) -> ExternalFile { ExternalFile(key: key, name: name, size: Int64(gb * 1e9), container: "mkv", modified: "2026-01-01T00:00:00Z") }
     func film(_ key: String, _ title: String, _ year: Int? = 2020, tmdb: Int? = nil, added: String = "2026-05-01T00:00:00Z", poster: String? = nil, _ files: ExternalFile...) -> ExternalMovie {
@@ -326,27 +356,5 @@ struct EmbyClient: Sendable {
     let copy = try? JSONDecoder().decode(ExternalShelf.self, from: JSONEncoder().encode(one)); same(copy, one, "存在本机再读回来一样")
   `, `
 enum Perf { static func log(_ s: String) {}; static func ms(since: Date) -> Int { 0 } }
-${plain(cut(st, 'struct MetaPair {'))}
-@MainActor final class Model {
-    var ownVideos: [Video] = [], ownSeries: [Series] = [], shelf = ExternalShelf(), metaPair = MetaPair(), seriesPair = MetaPair()
-    var videos: [Video] = [], series: [Series] = [], metas: [String: Meta] = [:], seriesMetas: [String: Meta] = [:]
-    var dataVersion = 0, derivedVersion = -1, cachedMovies: [Video] = [], cachedYearGroups: [(Int, [Video])] = [], cachedSlots: [Int: Int] = [:]
-    var guestMetas: [String: Meta] = [:], guestSeriesMetas: [String: Meta] = [:], indexedVideos: [Video] = [], pathIndex: [String: Int] = [:]
-    func memoized(_ key: String, _ f: () -> [Series]) -> [Series] { f() }
-    static func preferredSeason(_ a: Series, over b: Series) -> Bool { AppModel.preferredSeason(a, over: b) }
-    static func showKey(_ s: Series, meta: Meta?) -> String { AppModel.showKey(s, meta: meta) }
-    func refresh() { videos = mergedVideos(); series = mergedSeries(); metas = mergedMetas(english: false); seriesMetas = mergedSeriesMetas(english: false); dataVersion += 1 }
-    static func higherSpec(_ a: Video, than b: Video) -> Bool { AppModel.higherSpec(a, than: b) }
-${model}
-}`, `
-${cut(md, 'struct AnyKey')}
-${cut(md, 'extension KeyedDecodingContainer {')}
-${['struct Video:', 'struct CastMember:', 'struct Still:', 'struct Meta:', 'struct Series:'].map(m => cut(md, m)).join('\n')}
-enum L10n { static let isEnglish = false; static func t(_ s: String) -> String { s } }
-enum FileName { static func year(_ s: String) -> Int? { nil } }
-struct MediaSpec { var rank: Int; init(name: String) { rank = name.contains("2160p") ? 40 : name.contains("1080p") ? 20 : 0 } }
-enum AppModel {
-${cut(st, 'nonisolated static func higherSpec(')}
-${['specRank(', 'showID(', 'showKey(', 'inAutoFolder(', 'preferredSeason(', 'perPlace('].map(m => cut(st, 'nonisolated static func ' + m)).join('\n')}
-}`]);
+${model}`, types]);
 };

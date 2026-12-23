@@ -257,9 +257,13 @@ ${cut(st, 'func replaced(_ req: PlayRequest)')}
     same(s.log, ["看完 E5 接 E6"], "放到头：这一集留着、排上下一集"); same(p.begun, "E6", "接着放下一集")
     p.autoplayNext = false; p.begun = nil; s.log = []; p.current = PlayRequest(path: "电影"); p.player = AV(7200, 7200); p.finished()
     same(s.log, ["清掉 电影"], "电影放到头：清掉"); same(p.begun, nil, "电影后面没有")
-    // 一起看借朋友服务器放的：一条都不留
-    s.log = []; p.current = PlayRequest(path: "借来的"); p.player = AV(3000, 7200); p.saveProgress(); p.finished()
-    same(s.log, [], "借来的：不记进度，放完也不记")
+    // 朋友分享来的：和自己的一样记（分享有效期内接着看），放完一样清掉；剧集一样排上下一集
+    s.log = []; p.current = PlayRequest(path: "ext:friend01/10"); p.player = AV(3000, 7200); p.saveProgress()
+    same(s.log, ["ext:friend01/10 3000"], "朋友分享来的：记进度"); s.log = []; p.finished(); same(s.log, ["清掉 ext:friend01/10"], "看完了清掉")
+    s.log = []; p.current = PlayRequest(path: "ext:friend01/701", seriesPath: "ext:friend01/tv/77/1", episode: 1, queue: [PlayRequest(path: "ext:friend01/702", seriesPath: "ext:friend01/tv/77/1", episode: 2)]); p.player = AV(2600, 2700); p.saveProgress()
+    same(s.log, ["看完 ext:friend01/701 接 ext:friend01/702"], "分享来的剧集：看到片尾接下一集")
+    // 预告片、花絮不记
+    s.log = []; p.current = PlayRequest(path: "花絮"); p.player = AV(50, 100); p.saveProgress(); same(s.log, [], "预告片、花絮：不进「继续观看」")
     // 混在一起的队列（不是同一部剧）不当下一集
     s.log = []; p.current = PlayRequest(path: "E5", seriesPath: "S", episode: 5, queue: [PlayRequest(path: "别的", seriesPath: "T")]); p.player = AV(2700, 2700); p.finished()
     same(s.log, ["看完 E5 接 -"], "队列里是别的剧：不排")
@@ -289,7 +293,6 @@ struct AV { var t: Double, d: Double, rate: Float = 0; init(_ t: Double, _ d: Do
 @MainActor final class WatchParty { static let shared = WatchParty(); var staysAtEnd = false }
 @MainActor final class VC { func dismiss(animated: Bool) {} }
 @MainActor final class Usage { func flush(_ i: Item?) {} }
-@MainActor final class ExternalShare { static let shared = ExternalShare(); func isBorrowed(_ p: String) -> Bool { p == "借来的" } }
 @MainActor final class ExternalMore { static let shared = ExternalMore(); func isExtra(_ p: String) -> Bool { p == "花絮" } }
 @MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func progress(_ path: String, position: Double, paused: Bool, length: Double? = nil) {}; func finished(_ path: String, position: Double) {} }
 static func plog(_ s: String) {}
