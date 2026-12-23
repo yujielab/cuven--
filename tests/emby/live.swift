@@ -105,6 +105,13 @@ enum Live {
                                     "source": t.source ?? NSNull(), "duration": t.duration ?? NSNull(),
                                     "subtitles": t.subtitles.map { ["url": $0.url.absoluteString, "ext": $0.ext, "lang": $0.lang ?? NSNull(), "name": $0.name ?? NSNull(),
                                                                     "forced": $0.forced, "default": $0.isDefault, "embedded": $0.isEmbedded] as [String: Any] }] as [String: Any]
+                case "sound":
+                    // 转码的那一份换音轨（字幕音轨那一块）
+                    guard var t = streams[s("name")] else { throw ExternalError.notFound }
+                    let u = try await need(clients[who]).converted(t, sound: c["index"] as? Int ?? 0, at: (c["at"] as? NSNumber)?.doubleValue ?? 0)
+                    t.transcode = u
+                    streams[s("name")] = t
+                    out["value"] = ["transcode": u.absoluteString, "sound": EmbyClient.sound(in: u) ?? -1, "sounds": t.sounds.map(\.index)] as [String: Any]
                 case "report":
                     guard var t = streams[s("name")] else { throw ExternalError.notFound }
                     if c["converted"] as? Bool == true { t.url = nil }

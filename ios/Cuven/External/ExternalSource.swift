@@ -25,6 +25,8 @@ struct ExternalSource: Sendable {
     static func find(_ stream: ExternalStream, http: ExternalHTTP, was: ExternalCopy? = nil, doubt: Bool = false, piece: Int64? = nil) async throws -> ExternalSource {
         // 光盘、只肯转码的没有原文件可下
         guard let from = stream.url else { throw ExternalError.unsupported(stream.container) }
+        // 列表不是影片：下下来也放不了
+        guard !stream.isList else { throw ExternalError.noDownload }
         let p = try await probe(from, stream.headers, http)
         var film = ExternalCopy(size: p.size, etag: p.etag, modified: p.modified, container: stream.container, piece: piece)
         // 不认 Range 的服务器：一截装得下整部的才行

@@ -241,6 +241,8 @@ actor ExternalReel: ReelService {
         var name: String
         var forced = false
         var isDefault = false
+        /// 给听障的人看的：系统在名字后面自己标出来
+        var isHearing = false
         /// 已经取回来的（认语言时读过一遍）
         var cues: [RemuxCue]?
         var place = Place.beside
@@ -255,7 +257,7 @@ actor ExternalReel: ReelService {
 
     static func listed(_ sidecars: [Sidecar]) -> [RemuxPlaylist.Subtitle] {
         sidecars.enumerated().map { j, s in
-            RemuxPlaylist.Subtitle(uri: "x\(j).m3u8", lang: s.lang, name: s.name, forced: s.forced, hearingImpaired: false, isDefault: false,
+            RemuxPlaylist.Subtitle(uri: "x\(j).m3u8", lang: s.lang, name: s.name, forced: s.forced, hearingImpaired: s.isHearing, isDefault: false, picture: s.isPicture,
                                    place: s.place == .own ? .own : s.place == .beside ? .beside : .online)
         }
     }
@@ -264,7 +266,10 @@ actor ExternalReel: ReelService {
     nonisolated let film: Film
     private nonisolated let file: ExternalFileReader
     private nonisolated let sidecars: [Sidecar]
-    private nonisolated let master: String
+    private let master: String
+    /// 章节（setChapters 以后可能才有）
+    private var chapters: [ExternalChapter]
+    private nonisolated let texts: SidecarTexts
     /// 默认开着的是旁边那几条里的哪一条
     private nonisolated let first: Int?
     /// 能不能在本机把 DTS / TrueHD 转成 AC-3
@@ -285,7 +290,6 @@ actor ExternalReel: ReelService {
     private var pictures: [(sub: Int, segment: Int, bytes: Int)] = []
     /// 图形字幕认字的，一条轨一个
     private var captions: [Int: EngineCaptions] = [:]
-    private var cues: [Int: Task<[RemuxCue], Never>] = [:]
     private var encoding: Task<Data, Error>?
     private var feeds: [Feed] = []
 
@@ -299,7 +303,9 @@ actor ExternalReel: ReelService {
     }
 
     init(path: String, file: ExternalFileReader, film: Film, sidecars: [Sidecar], transcoding: Bool,
-         audioName: (RemuxIndex.Audio) -> String, subtitleName: (RemuxIndex.Subtitle) -> String) {
+         audioName: (RemuxIndex.Audio) -> String, subtitleName: (RemuxIndex.Subtitle) -> String, chapters: [ExternalChapter] = []) {
+        self.chapters = chapters
+        texts = SidecarTexts(sidecars, http: file.http, duration: film.index?.duration ?? 0)
         self.path = path
         self.file = file
         self.film = film
@@ -328,8 +334,7 @@ actor ExternalReel: ReelService {
         shelf = [:]
         shelfOrder = []
         (blocks, pictures, captions) = ([:], [], [:])
-        for c in cues.values { c.cancel() }
-        cues = [:]
+        texts.close()
         encoding?.cancel()
         let open = feeds
         feeds = []
@@ -375,6 +380,7 @@ actor ExternalReel: ReelService {
             guard case .file(let mp4) = film, rel.hasPrefix("file.") else { throw ExternalError.notFound }
             return try await direct(mp4, reply)
         }
+        if rel == ExternalChapters.file { return try await Self.send(ExternalChapters.json(chapters, duration: index.duration), "application/json", reply) }
         let parts = rel.split(separator: "/").map(String.init)
         // 列表：master、v、a1、t2、s0、x0
         if parts.count == 1, let name = parts.first, name.hasSuffix(".m3u8") {
@@ -405,7 +411,7 @@ actor ExternalReel: ReelService {
             try await Self.send(try await subtitle(index, i, k), "text/vtt", reply)
         case "x":
             guard let j = track, sidecars.indices.contains(j) else { throw ExternalError.notFound }
-            try await Self.send(RemuxSubtitles.segment(index, k, cues: await sidecar(j)), "text/vtt", reply)
+            try await Self.send(await sidecar(index, j, k), "text/vtt", reply)
         default:
             throw ExternalError.notFound
         }
@@ -414,8 +420,8 @@ actor ExternalReel: ReelService {
     private func playlist(_ name: String, _ index: RemuxIndex) throws -> String {
         if name == "master" {
             // 默认开着的那条要是在线找来的，先去取着：等播放器来要时多半已经有了
-            if let j = first, sidecars[j].fetch != nil { Task { _ = await self.sidecar(j) } }
-            return master
+            if let j = first, sidecars[j].fetch != nil { texts.start(j) }
+            return ExternalChapters.mark(master, chapters)
         }
         if name == "v" { return RemuxPlaylist.video(index, transcoding: transcoding) }
         guard let i = Int(name.dropFirst()), i >= 0 else { throw ExternalError.notFound }
@@ -680,34 +686,18 @@ actor ExternalReel: ReelService {
         }
     }
 
-    private func sidecar(_ j: Int) async -> [RemuxCue] {
-        if let ready = sidecars[j].cues { return ready }
-        let s = sidecars[j], http = file.http, duration = film.index?.duration ?? 0
-        let t = cues[j] ?? Task { await Self.cues(s, http: http, duration: duration) }
-        cues[j] = t
-        // 那边现去下载、对时间的，头一次要好几秒：等不到的这一段先空着，不把画面拖住，后面几段就有了。没取到它自己会再试
-        if s.fetch != nil { return await ExternalOnline.value(of: t, within: 5) ?? [] }
-        let list = await t.value
-        // 没取到的下次再试
-        if list.isEmpty { cues[j] = nil }
-        return list
+    /// 旁边的一条、这一段的。还没取回来的先等一会儿，等不到这一段就空着，不把画面拖住
+    private nonisolated func sidecar(_ index: RemuxIndex, _ j: Int, _ k: Int) async -> Data {
+        switch await texts.got(j, within: sidecars[j].fetch == nil ? 10 : 5) {
+        case .cues(let c)?: return RemuxSubtitles.segment(index, k, cues: c)
+        case .pictures(let p)?:
+            let (from, to) = RemuxSubtitles.window(index, k)
+            return RemuxSubtitles.vtt(await p.cues(from: from, to: to))
+        default: return RemuxSubtitles.vtt([])
+        }
     }
 
-    /// 取一份外挂字幕回来拆开；取不到是空的。duration：片长，认片尾的署名用（0 = 不知道）
-    static func cues(_ s: Sidecar, http: ExternalHTTP, duration: Double) async -> [RemuxCue] {
-        if let fetch = s.fetch { return await fetch().map { RemuxSubtitles.parse($0, ext: s.ext, duration: duration) } ?? [] }
-        guard let url = s.url else { return [] }
-        var r = URLRequest(url: url)
-        for (k, v) in s.headers { r.setValue(v, forHTTPHeaderField: k) }
-        // 片子里带的那些，服务器第一次要把整部读一遍才抽得出来
-        r.timeoutInterval = 75
-        for attempt in 0..<3 {
-            if attempt > 0 { try? await Task.sleep(nanoseconds: 700_000_000) }
-            guard !Task.isCancelled else { return [] }
-            if let (d, res) = try? await http.send(r, limit: 12 << 20), res.statusCode == 200 { return RemuxSubtitles.parse(d, ext: s.ext, duration: duration) }
-        }
-        return []
-    }
+    func setChapters(_ list: [ExternalChapter]) { chapters = list }
 
     // MARK: MP4：原样转
 

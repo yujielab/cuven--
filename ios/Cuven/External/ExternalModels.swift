@@ -500,6 +500,20 @@ struct ExternalStream: Sendable {
     var duration: Double?
     /// 片头、片尾、章节，按先后。有的服务器打开时不给，放起来以后再问
     var chapters: [ExternalChapter] = []
+    /// 文件里有哪几条音轨：服务器转码出来的只有一条，换别的要重新要一份
+    var sounds: [ExternalStreamSound] = []
+
+    /// 不是文件，是一份 HLS 列表（.strm 指到 m3u8 的）
+    var isList: Bool { container == "hls" && url?.isFileURL == false }
+}
+
+struct ExternalStreamSound: Hashable, Sendable {
+    /// 在服务器上的编号
+    var index: Int
+    var lang: String?
+    /// 轨道自己的名字
+    var name: String?
+    var channels: Int?
 }
 
 struct ExternalStreamSubtitle: Hashable, Sendable {
@@ -512,4 +526,6 @@ struct ExternalStreamSubtitle: Hashable, Sendable {
     var isDefault = false
     /// Cuven 在线找来的，下载时一起存着的（ExternalCopy.Found）：名字原样用
     var isOnline = false
+    /// 给听障的人看的（SDH、CC）：连音效也写着
+    var isHearing = false
 }

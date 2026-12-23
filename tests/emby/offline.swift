@@ -1307,10 +1307,52 @@ enum Offline {
         let f = Fake { q in Fake.Reply(["MediaSources": [["Id": "s/1", "Path": film, "Container": "mkv", "SupportsDirectPlay": true, "MediaStreams": tracks] as JSON]]) }
         let s = try? await client(.jellyfin, f).stream(ExternalFile(key: "1", name: "a.mkv", size: 5, container: "mkv", item: "1", source: "s/1"))
         same(s?.subtitles.map { "\($0.url.lastPathComponent) \($0.url.pathComponents.dropLast(2).last ?? "") \($0.lang ?? "-") \($0.name ?? "-")\($0.forced ? " 强制" : "")\($0.isDefault ? " 默认" : "")\($0.isEmbedded ? " 内封" : "")" },
-             ["Stream.ass 7 zh-Hans 简体&英文", "Stream.srt 8 zh-Hans - 强制", "Stream.srt 9 - -", "Stream.vtt 12 en 导演评论", "Stream.srt 1 en - 默认 内封", "Stream.ass 3 zh-Hans 简体中文 内封", "Stream.srt 4 - - 内封", "Stream.srt 6 - - 内封"],
-             "外挂的在前，图形的不要")
+             ["Stream.ass 7 zh-Hans 简体&英文", "Stream.srt 8 zh-Hans - 强制", "Stream.srt 9 - -", "Stream.sup 10 - -", "Stream.vtt 12 en 导演评论", "Stream.srt 1 en - 默认 内封", "Stream.ass 3 zh-Hans 简体中文 内封", "Stream.srt 4 - - 内封", "Stream.srt 6 - - 内封"],
+             "外挂的在前，图形的只要外挂的 .sup")
         same(s?.subtitles.first?.url.absoluteString, "http://nas.local:8096/Videos/1/s%2F1/Subtitles/7/0/Stream.ass", "字幕的地址")
-        same(s?.subtitles.map(\.ext), ["ass", "srt", "srt", "vtt", "srt", "ass", "srt", "srt"], "按原来的格式要")
+        same(s?.subtitles.map(\.ext), ["ass", "srt", "srt", "sup", "vtt", "srt", "ass", "srt", "srt"], "按原来的格式要")
+        await soundtracks()
+    }
+
+    /// 字幕音轨那一块：4.8 把 .sup 说成文字的；转码时换音轨；.strm 指到 m3u8 的
+    private static func soundtracks() async {
+        let tracks: [JSON] = [["Type": "Video", "Codec": "hevc", "Index": 0], ["Type": "Audio", "Codec": "truehd", "Index": 1, "Language": "eng", "Channels": 8, "Title": "TrueHD 7.1"],
+                              ["Type": "Audio", "Codec": "ac3", "Index": 3, "Language": "chi", "Channels": 6], ["Type": "Subtitle", "Codec": "PGSSUB", "Index": 4, "IsExternal": true, "IsTextSubtitleStream": true]]
+        let hls = "/videos/1/master.m3u8?api_key=TOKEN&PlaySessionId=hls1&AudioStreamIndex="
+        let deaf = Box(false), refuse = Box(false)
+        let f = Fake { q in
+            guard q.line.hasSuffix("/PlaybackInfo") else { return nil }
+            if refuse.value { return Fake.Reply(["MediaSources": [["Id": "src", "Container": "mkv", "MediaStreams": tracks] as JSON]]) }
+            let i = deaf.value ? 1 : q.body["AudioStreamIndex"] as? Int ?? 1
+            return Fake.Reply(["PlaySessionId": "p", "MediaSources": [["Id": "src", "ItemId": "1", "Path": "/m/a.mkv", "Container": "mkv", "SupportsDirectPlay": true, "MediaStreams": tracks, "TranscodingUrl": hls + "\(i)&x=a%2Cb"] as JSON]])
+        }
+        let c = client(.emby, f)
+        guard let s = try? await c.stream(ExternalFile(key: "1", name: "a.mkv", size: 5, container: "mkv", item: "1", source: "src")) else { return ok(false, "几条音轨的取得到") }
+        same(s.subtitles.map(\.ext), ["sup"], "4.8 说成文字的 .sup：照编码名认")
+        same(s.sounds, [ExternalStreamSound(index: 1, lang: "en", name: "TrueHD 7.1", channels: 8), ExternalStreamSound(index: 3, lang: "zh", name: nil, channels: 6)], "文件里有哪几条音轨")
+        same([EmbyClient.hearing("English SDH"), EmbyClient.hearing(".en.cc"), EmbyClient.hearing("Success"), EmbyClient.hearing(nil)], [true, true, false, false], "给听障的人看的")
+        same(EmbyClient.sound(in: s.transcode), 1, "转码的那一份里是哪一条")
+        f.forget()
+        var u = try? await c.converted(s, sound: 3, at: 61.5)
+        let b = f.asks.first?.body ?? [:]
+        ok(f.asks.count == 1 && b["MediaSourceId"] as? String == "src" && b["AudioStreamIndex"] as? Int == 3 && (b["StartTimeTicks"] as? NSNumber)?.int64Value == 615_000_000 && b["SubtitleStreamIndex"] as? Int == -1
+            && b["EnableDirectPlay"] as? Bool == false && b["UserId"] as? String == "USER", "换音轨：带着媒体源、第几条、从哪儿起，只问一次", b)
+        same(EmbyClient.sound(in: u), 3, "换过去了")
+        deaf.value = true
+        u = try? await c.converted(s, sound: 3, at: .nan)
+        ok(EmbyClient.sound(in: u) == 3 && u?.absoluteString.contains("x=a%2Cb") == true && u?.absoluteString.contains("AudioStreamIndex=1") == false, "服务器没照着换的：地址里自己改过来，别的不动", u as Any)
+        refuse.value = true
+        same(await trap { _ = try await c.converted(s, sound: 3, at: 0) }, ExternalError.unsupported("mkv").code, "不给转的说得清")
+
+        func listed(_ more: JSON) async -> ExternalStream? {
+            let source = more.merging(["Id": "src", "Container": "hls", "Path": "https://cdn.example.com/live/a.m3u8?sign=1", "IsRemote": true, "SupportsDirectPlay": true]) { a, _ in a }
+            let f = Fake { q in q.line.hasSuffix("/PlaybackInfo") ? Fake.Reply(["PlaySessionId": "p", "MediaSources": [source]]) : nil }
+            return try? await client(.emby, f).stream(ExternalFile(key: "1", name: "a.strm", container: "strm", item: "1", source: "src"))
+        }
+        var l = await listed(["RequiredHttpHeaders": ["Referer": "https://ref.example/"]])
+        ok(l?.isList == true && l?.url?.absoluteString == "https://cdn.example.com/live/a.m3u8?sign=1" && l?.headers == ["referer": "https://ref.example/"] && l?.playSession == "p", ".strm 指到 m3u8：直接去那儿取，带上要的头，不带令牌", l as Any)
+        l = await listed(["Path": "/m/a.m3u8"])
+        ok(l?.isList == false || l?.url?.host == "nas.local", "服务器磁盘上的 m3u8：还是问服务器要", l as Any)
     }
 
     // MARK: 分段列表
