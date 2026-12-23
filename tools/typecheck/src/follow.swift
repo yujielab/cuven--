@@ -108,6 +108,13 @@ import UserNotifications
         await pull()
         same([told(), [cards().first ?? ""]], [[], ["甲 2-3"]], "打开 App：排进继续观看，不再说一遍")
 
+        // 在别的地方早就看到后面去了：不说
+        let gone = ExternalPath.season(s.id, "己", 1)
+        play.absorb([WatchEntry(path: ExternalPath.file(s.id, "x"), name: "", title: "己", subtitle: nil, artwork: nil, position: 2700, duration: 2700, updated: Date(timeIntervalSinceNow: -80 * 86_400), seriesPath: gone, episode: 9)], dropping: [])
+        await set("watch=己,1,3&add=己,1,4")
+        await pull()
+        same(told(), [], "以前看到过更后面的：不说")
+
         await library(model, set: set, told: told, same: same)
 
         // ── 正拉着的时候移除了这台 ──
@@ -116,7 +123,8 @@ import UserNotifications
         try? await Task.sleep(nanoseconds: 300_000_000)
         store.remove(s.id)
         await job.value
-        same([told(), cards().filter { !$0.hasPrefix("片库") }], [[], []], "半路移除了：不说")
+        T.ok(await T.wait(5) { cards().allSatisfy { $0.hasPrefix("片库") } }, "\(kind) 半路移除了：不列", cards())
+        same(told(), [], "半路移除了：不说")
         print("follow \(kind.rawValue):", T.pass, "passed,", T.fail, "failed")
         exit(T.fail == 0 ? 0 : 1)
     }
@@ -151,5 +159,15 @@ import UserNotifications
         same(front(), ["\(two) 1"], "片库：下一季第 1 集排进来")
         play.applyCloud(play.cloudDoc())
         same(front(), ["\(two) 1"], "片库：云同步走一圈还在")
+        // 系统在后台把 App 重新启动起来（没有 AppModel）：照存着的进度说；打开以后排进来，不再说一遍
+        finish(two, 3, 30)
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        _ = await set("own=2,4")
+        await NewEpisodes.shared.library((try? await APIClient.shared.tvList()) ?? [], nil)
+        same(told(), ["《片库剧》第 2 季第 4 集可以看了"], "片库：后台也说")
+        same(front().filter { $0.hasSuffix(" 4") }, [], "片库：后台不动进度")
+        await refresh()
+        same(told(), [], "片库：打开以后不再说")
+        same(front(), ["\(two) 4"], "片库：打开以后排进来")
     }
 }
