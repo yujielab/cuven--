@@ -86,6 +86,64 @@ ${['func update(_ e: WatchEntry)', 'private func put(_ e', 'func finish(_ path',
 ${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: WatchlistDoc)'].map(m => plain(cut(cut(st, 'final class WatchlistStore {'), m))).join('\n')}
 }`]);
 
+  // ── 令牌作废了：拿存着的密码重新登录，几处一起发现的也只登录一次 ──
+  swift.push(['Cuven/External/ExternalModels.swift', `
+    let s = ExternalStore(), nas = ExternalServer(id: "a", kind: .jellyfin, name: "NAS", base: "http://nas:8096", username: "me", userId: "u0")
+    func both() async -> [String] {
+        let now = s.servers.first ?? nas
+        async let a = s.media(now) { try await $0.list() }
+        async let b = s.media(now) { try await $0.list() }
+        var out: [String] = []
+        do { out.append(try await a) } catch { out.append("\\(error)") }
+        do { out.append(try await b) } catch { out.append("\\(error)") }
+        return out
+    }
+    s.servers = [nas]
+    same(await both(), ["u1", "u1"], "读清单和开影片同时发现：都接得上"); same(await Server.shared.logins, 1, "只登录了一次")
+    same(s.servers[0].userId, "u1", "服务器重装过、用户编号变了：记下新的"); same(s.saves, 1, "存一次")
+    same(ExternalVault.kept, ExternalSecret(password: "p", token: "t1"), "新令牌存好了，密码还在")
+    same(await both(), ["u1", "u1"], "接着用新的"); same(await Server.shared.logins, 1, "不再登录")
+    await Server.shared.change("new")
+    same(await both(), ["signIn", "signIn"], "服务器上改了密码：说登录信息不对"); same(await Server.shared.logins, 2, "错的密码只试一回")
+    ExternalVault.kept = ExternalSecret(password: "new", token: "t1")
+    let gone = Task { await both() }
+    try? await Task.sleep(nanoseconds: 60_000_000)
+    s.servers = []
+    same(await gone.value, ["cancelled", "cancelled"], "登录到一半把它删了：作罢"); same(ExternalVault.kept.token, "t1", "不再往钥匙串里写")
+  `, `
+@MainActor final class ExternalStore {
+    var servers: [ExternalServer] = [], user: String? = "me", logins: [String: Task<EmbyClient, Error>] = [:], saves = 0
+    func save() { saves += 1 }
+    func secret(_ id: String) -> ExternalSecret { ExternalVault.kept }
+    func client(_ s: ExternalServer) -> EmbyClient { EmbyClient(userId: s.userId, token: ExternalVault.kept.token) }
+${['private func media<T: Sendable>(', 'private func login('].map(m => plain(cut(xs, m))).join('\n')}
+}
+@MainActor enum ExternalVault { static var kept = ExternalSecret(password: "p", token: "t0"); static func save(_ s: ExternalSecret, _ user: String, _ id: String) { kept = s } }
+/// 和 Jellyfin 一样：再登录一次，前一个令牌当场作废
+actor Server {
+    static let shared = Server()
+    var valid = "", password = "p", logins = 0
+    func change(_ p: String) { password = p; valid = "" }
+    func signIn(_ p: String) throws -> (userId: String, token: String) {
+        logins += 1
+        guard p == password else { throw ExternalError.signIn }
+        valid = "t\\(logins)"
+        return ("u1", valid)
+    }
+    func list(_ token: String?, _ user: String?) throws -> String { guard token == valid else { throw ExternalError.signIn }; return user ?? "" }
+}
+struct EmbyClient: Sendable {
+    var userId: String?, token: String?
+    func signIn(username: String, password: String) async throws -> (userId: String, token: String) {
+        try await Task.sleep(nanoseconds: 80_000_000)
+        return try await Server.shared.signIn(password)
+    }
+    func list() async throws -> String {
+        try await Task.sleep(nanoseconds: 10_000_000)
+        return try await Server.shared.list(token, userId)
+    }
+}`]);
+
   // ── 并进片库 ──
   // 片库自己的那几样类型放在最外层（ExternalShelf.swift 要用）；AppModel 里合并的那几步原样剪出来
   const model = ['private func mergedVideos()', 'private func mergedSeries()', 'private func mergedMetas(', 'private func mergedSeriesMetas(', 'private func derive()',

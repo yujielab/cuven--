@@ -279,9 +279,36 @@ async function odd() {
   app.end(); dav.close();
 }
 
+// ── 登录的密码在 POST 的正文里：同一台服务器换个路径的跟着走，别的主机不给 ──
+async function post() {
+  const got = [], serve = async f => {
+    const s = http.createServer((q, r) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', () => f(q, r, b)); });
+    await new Promise(r => s.listen(0, '127.0.0.1', r));
+    return s;
+  };
+  const other = await serve((q, r, b) => { got.push([q.method, q.url, b]); r.end('{}'); });
+  await Promise.all([`http://127.0.0.1:${other.address().port}/x`, '/new/login'].map(async to => {
+    const s = await serve((q, r, b) => {
+      const p = q.url.split('?')[0].toLowerCase();
+      if (p === '/system/info/public') return r.end('{"ProductName":"Jellyfin Server","Version":"10.10.7","ServerName":"NAS","Id":"abc"}');
+      if (p === '/users/authenticatebyname') { r.writeHead(307, { Location: to }); return r.end(); }
+      if (p === '/new/login' && q.method === 'POST' && b.includes('p@ss')) return r.end('{"User":{"Id":"u1"},"AccessToken":"t1"}');
+      r.writeHead(404); r.end();
+    });
+    const app = new App();
+    await app.ask('find', { kind: 'jellyfin', address: `http://127.0.0.1:${s.address().port}` });
+    const l = await app.ask('signin', { user: 'me', password: 'p@ss' });
+    // Linux 的 URLSession 跟着跳时不带正文：这一条只在 Mac 上看
+    if (to[0] === '/') { if (MAC) ok(l.token === true && l.userId === 'u1', '登录：同一台服务器换了路径，跟着走', l); }
+    else ok(l.error === 'bad response' && !got.length, '登录：让跳到别的主机去的，密码不送过去', [l, got.map(g => g.slice(0, 2))]);
+    app.end(); s.close();
+  }));
+  other.close();
+}
+
 // ── 服务器转码那条路：字幕的时间跟着画面 ─────────────────────────
 async function relay() {
-  const secret = 'tok-123', seen = [], lost = [];
+  const secret = 'tok-123', seen = [], lost = [], blank = [];
   const s = http.createServer((q, r) => {
     const u = new URL(q.url, 'http://x'), n = path.basename(u.pathname);
     seen.push({ url: q.url, token: q.headers['x-emby-token'], range: q.headers.range });
@@ -293,6 +320,8 @@ async function relay() {
     if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); }
     // Emby 有时就是不回：这一段头一次要，晾着
     if (n === 'fm3.mp4' && !lost.length) return lost.push(n);
+    // 最后一段刚开始写：回一个空的
+    if (n === 'ts8.ts' && blank.push(n) === 1) { r.writeHead(200, { 'Content-Length': 0 }); return r.end(); }
     // Jellyfin 认 Range
     const b = fs.readFileSync(f), [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(q.headers.range ?? '') ?? [];
     if (from) r.writeHead(206, { 'Content-Range': `bytes ${from}-${to || b.length - 1}/${b.length}` });
@@ -315,6 +344,7 @@ async function relay() {
   ok(seen.every(e => e.token === secret), '转码：令牌放在请求头里', seen.filter(e => e.token !== secret).slice(0, 3));
   ok(!seen.some(e => /\/fm\S*\.mp4/.test(e.url) && e.range), '转码 fm：要改时间的都整份要', seen.filter(e => e.range).slice(0, 5));
   ok(lost.length === 1, '转码：有一段头一次没有回应，再要一次', lost);
+  ok(blank.length > 1, '转码：最后一段头一次是空的，等一下再要', blank);
   if (process.env.EXTERNAL_LOUD) console.log('转码：服务器收到', seen.length, '次请求，只要一截的', JSON.stringify(seen.filter(e => e.range).map(e => [path.basename(e.url.split('?')[0]), e.range])));
   app.end(); s.closeAllConnections(); s.close();
 }
@@ -432,7 +462,7 @@ async function rich() {
 }
 
 await Promise.all([basic(), digest(), redirect()]);
-await Promise.all([rough(), odd(), relay()]);
+await Promise.all([rough(), odd(), post(), relay()]);
 if (LIB) await sound();
 if (MAC) await Promise.all([certificate(), rich()]);
 if (MAC) await slow();

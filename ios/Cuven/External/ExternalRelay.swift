@@ -75,8 +75,16 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             if !list, let r = reply.range, !fragments.whole(url) { req.setValue(r, forHTTPHeaderField: "Range") }
             await fragments.turn(url)
             defer { fragments.done(url) }
-            let body = try await emby && !list ? open(req, again: patience) : http.open(req)
+            var body = try await emby && !list ? open(req, again: patience) : http.open(req)
             defer { body.cancel() }
+            // 老的 Emby（4.7）转到片尾，最后一段刚开始写就去要，回的是空的：等一下再要
+            var tries = 0
+            while emby, !list, tries < 60, body.response.statusCode == 200, body.response.value(forHTTPHeaderField: "Content-Length") == "0" {
+                tries += 1
+                body.cancel()
+                try await Task.sleep(nanoseconds: 500_000_000)
+                body = try await open(req, again: patience)
+            }
             let code = body.response.statusCode
             guard (200...299).contains(code) else { return await refuse(code == 404 ? 404 : (code >= 500 ? 503 : 502), reply) }
             if list {

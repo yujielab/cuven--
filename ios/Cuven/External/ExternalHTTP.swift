@@ -176,6 +176,8 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         let old = task.originalRequest
         // 系统跟着跳的时候会把 PROPFIND / POST 换成 GET、把请求头丢掉几个：按原来的补回来（303 就是要换成 GET 的）
         if response.statusCode != 303, let m = old?.httpMethod, m != "GET", m != "HEAD" {
+            // 登录的密码在 POST 的正文里：不跟着送到别的主机去，拿这个回应交差
+            guard m != "POST" || mine(r.url) else { return completionHandler(nil) }
             r.httpMethod = m
             r.httpBody = old?.httpBody
         }

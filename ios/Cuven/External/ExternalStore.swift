@@ -40,6 +40,8 @@ final class ExternalStore {
     @ObservationIgnored private var catalogs: [String: ExternalCatalog] = [:]
     @ObservationIgnored private var links: [String: ExternalHTTP] = [:]
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
+    /// 正在重新登录的
+    @ObservationIgnored private var logins: [String: Task<EmbyClient, Error>] = [:]
     /// 上一次整份读成是什么时候
     @ObservationIgnored private var synced: [String: Double] = [:]
     @ObservationIgnored private var book = ExternalBook()
@@ -101,10 +103,11 @@ final class ExternalStore {
 
     private func close() {
         for j in jobs.values { j.cancel() }
+        for j in logins.values { j.cancel() }
         for l in links.values { l.shutdown() }
         loading?.cancel()
         asking?.cancel()
-        jobs = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
+        jobs = [:]; logins = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
         servers = []; status = [:]; catalogs = [:]; synced = [:]; seasons = [:]; files = [:]
         book = ExternalBook()
         ready = false
@@ -204,6 +207,8 @@ final class ExternalStore {
     private func reset(_ id: String) {
         jobs[id]?.cancel()
         jobs[id] = nil
+        logins[id]?.cancel()
+        logins[id] = nil
         links[id]?.shutdown()
         links[id] = nil
         synced[id] = nil
@@ -233,17 +238,34 @@ final class ExternalStore {
             guard c.token != nil else { throw ExternalError.signIn }
             return try await body(c)
         } catch let e as ExternalError where e == .signIn {
-            var keep = secret(s.id)
-            guard let user, let password = keep.password else { throw e }
-            let r = try await c.signIn(username: s.username, password: password)
-            guard servers.contains(where: { $0.id == s.id }) else { throw ExternalError.cancelled }
-            keep.token = r.token
-            ExternalVault.save(keep, user, s.id)
-            var again = c
-            again.userId = r.userId
-            again.token = r.token
-            return try await body(again)
+            return try await body(try await login(s, instead: c.token))
         }
+    }
+
+    /// 几处同时发现令牌不认了（读清单的、开影片的），只登录一次：Jellyfin 上再登录一次，前一个令牌当场作废
+    private func login(_ s: ExternalServer, instead old: String?) async throws -> EmbyClient {
+        if let job = logins[s.id] { return try await job.value }
+        let c = client(servers.first { $0.id == s.id } ?? s)
+        // 别处刚换过新的
+        if let t = c.token, t != old { return c }
+        guard let user, let password = secret(s.id).password else { throw ExternalError.signIn }
+        let job = Task {
+            let r = try await c.signIn(username: s.username, password: password)
+            // 这会儿里改过、删掉了，或者换了人
+            guard !Task.isCancelled, self.user == user, let i = servers.firstIndex(where: { $0.id == s.id }) else { throw ExternalError.cancelled }
+            ExternalVault.save(ExternalSecret(password: password, token: r.token), user, s.id)
+            if servers[i].userId != r.userId {
+                servers[i].userId = r.userId
+                save()
+            }
+            var fresh = c
+            fresh.userId = r.userId
+            fresh.token = r.token
+            return fresh
+        }
+        logins[s.id] = job
+        defer { if logins[s.id] == job { logins[s.id] = nil } }
+        return try await job.value
     }
 
     /// 编辑页要的：这台服务器上有哪些媒体库 / 文件夹
