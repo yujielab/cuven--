@@ -852,9 +852,9 @@ final class ExternalStore {
         return f.container != "strm" && (f.size ?? 0) > 0
     }
 
-    /// 服务器没探过的那一份，原文件从哪儿取（和 weigh 同一个地址）。探过的、不许放的、朋友分享来的没有
+    /// 服务器没探过的那一份，原文件从哪儿取（和 weigh 同一个地址）。探过的、不许放的、朋友分享来的没有；Plex 要先问让不让放，也没有
     func unprobed(_ path: String) -> (http: ExternalHTTP, url: URL, headers: [String: String], modified: String?)? {
-        guard let (id, key) = ExternalPath.split(path), let s = server(id), s.kind.isMediaServer, s.policy?.plays != false, !isProbed(path),
+        guard let (id, key) = ExternalPath.split(path), let s = server(id), s.kind.isMediaServer, s.kind != .plex, s.policy?.plays != false, !isProbed(path),
               !ExternalShare.shared.isBorrowed(path), !ExternalMore.shared.isExtra(path) else { return nil }
         let f = listed(id, key), c = client(s), ids = key.split(separator: "~", maxSplits: 1).map(String.init)
         guard let item = f?.item ?? ids.first, let u = c.raw(item, f?.source ?? (ids.count > 1 ? ids[1] : nil)) else { return nil }
