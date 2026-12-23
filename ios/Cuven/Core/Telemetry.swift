@@ -344,14 +344,14 @@ final class Telemetry {
         config.urlCache = nil
         let session = URLSession(configuration: config)
 
-        if let edge = URL(string: "https://stream.cuven.online/health"),
+        if let edge = URL(string: Backend.streamBase + "/health"),
            let ms = await Self.minRTT(session, url: edge, tries: 3) {
             edgeRtt = Int(ms.rounded())
         }
 
         var out: [Probe] = []
         for r in Self.regions {
-            guard let url = URL(string: "https://probe.cuven.us/p?r=\(r)") else { continue }
+            guard let url = URL(string: Backend.probeBase + "/p?r=\(r)") else { continue }
             if let ms = await Self.minRTT(session, url: url, tries: 2) {
                 out.append(Probe(region: r, rtt: Int(ms.rounded())))
             }

@@ -263,6 +263,34 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **Windows**（`.github/workflows/windows.yml`）：推到 `main` 或 `claude/**`、改动落在 `windows/**`、配对用的 `web/pair-density.png` /
   `pairing/model/cpc1-spec.json`（或工作流本身）时自动跑，见 [windows/README.md](windows/README.md)。
 
+### 加固（防分析 / 防拆包）
+
+发出去的是**未签名 IPA**，各人用自己的 Apple ID 重签。它没有 App Store 分发时才有的 FairPlay 加密（那是商店处理时才加的，`cryptid=1`），
+重签也不会加——所以二进制的 `__TEXT` 是明文，谁拿到包都能静态扒、挂调试器、注入 dylib 拆包。想「像 App Store 那样把 IPA 加密」在
+侧载场景下做不到（没有越狱就没法在设备上解密并加载自己加密过的代码）。能做的是把「照着这个包分析 / 重打包 / 挂钩」的门槛抬高，分四层：
+
+- **编译期剥符号**（`ios/project.yml`，只在 Release / 归档生效，Debug、预览、模拟器不动，不影响本地开发与 CI 截图）：
+  - 主程序 `STRIP_STYLE=all` + `STRIP_SWIFT_SYMBOLS` + `DEPLOYMENT_POSTPROCESSING`：函数名、局部符号、调试符号都剥掉（只剥 App 主程序，内嵌框架靠自己的导出表动态链接，不碰）。
+  - `SWIFT_REFLECTION_METADATA_LEVEL=without-names`：去掉 Swift 反射元数据里的字段名（`class-dump` / 运行时内省最有用的那部分）。
+    用 `without-names` 不是 `none`——结构元数据还在，SwiftUI 照常刷新。工程里没有任何 `Mirror(reflecting:)` 依赖字段名，所以安全。
+    **万一真机上界面刷新出问题，第一个回退它。**
+- **字符串混淆**（`ios/Cuven/Core/Obfuscation.swift`，由 `tools/harden/genobf.py` 生成）：后端主机名（`security` / `watch` / `tj` / `probe` /
+  `feedback` / `stream` / `pass` 这些子域）以异或字节存进二进制，运行时第一次用到才还原，`strings Cuven` 直接 grep 不出后端拓扑。
+  改主机名就改脚本里的 `ENTRIES` 再跑 `python3 tools/harden/genobf.py`（会就地覆盖那个 `.swift` 并自检往返）。调用点在 `API.swift`、
+  `Security.swift`、`WatchParty.swift`、`Requests.swift`、`Feedback.swift`、`Telemetry.swift`、`RuntimeUpdate.swift`、`PassPro.swift`，都换成了 `Backend.*`。
+- **CI 二次剥 + 自查**（`ios.yml` 的「加固」步，在 ad-hoc 签名之前）：归档出来的主程序再 `strip` 一遍兜底，并打印剥了多少符号、
+  后端主机名有没有漏在二进制里（漏了只报警告、不拦）。
+- **运行时**（`ios/Cuven/Core/Hardening.swift`，开机在 `CuvenApp.init` 叫一次；模拟器、`-CuvenDemo YES` 不启用）：
+  - **反调试**：`ptrace(PT_DENY_ATTACH)`，挡住事后用 lldb / debugserver 挂上来（Release 才做；对正常用户是空操作）。
+  - **认出被注入 / 挂钩**：已加载镜像里出现 Frida、Substrate 这一类越狱注入框架的名字，或设了 `DYLD_INSERT_LIBRARIES`——
+    正常、没动过的包里绝不会有，所以这是**零误报**信号。`Hardening.enforce` 开着时（默认开），一旦认出就让网络请求**就地当成连不上**
+    （复用 App 本来就有的「连不上」那条路：登录、播放都走不动，但界面不崩、不弹新东西）——破解 / 拆包几乎必走注入这步，这一下就把挂了钩的包挡在门外，
+    而正常用户永远碰不到。要整个关掉把 `enforce` 改成 `false`（一行）。
+  - **认出越狱**：常见越狱痕迹（文件、能不能写沙盒外）。越狱本身有误报可能，所以**只记一个旗标、不拦任何功能**。
+
+诚实地说：客户端混淆和自查只防「照着二进制随手分析 / 重打包」，决心够大、拿着二进制的人仍能还原（key 也在包里）。所以**真正的机密
+（口令、胡椒、刷新令牌）从来只在后端和钥匙串**，App 这头本就不留——加固是在这条正确前提上再抬门槛，不是拿它当保密手段。
+
 ## Stream Worker（`Stream_v25.js`）
 
 单文件 Worker，没有构建步骤。片库、元数据、播放都在这里；每个版本改了什么，写在文件开头的注释里。

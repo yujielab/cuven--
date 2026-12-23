@@ -131,6 +131,25 @@ jobs:
           grep -E "warning:" "$RUNNER_TEMP/build.log" | sort -u | head -80 || true
           tail -5 "$RUNNER_TEMP/build.log"
 
+      # 加固（防分析，见 README「加固」）：归档出来的主程序再剥一遍符号（工程里 Release 已设剥离，这里是兜底、
+      # 并打印剥了多少、后端主机名有没有漏在二进制里）。一定在 ad-hoc 签名之前做——签名封的是剥过的二进制。
+      - name: 加固（剥离主程序符号）
+        run: |
+          APP="$RUNNER_TEMP/Cuven.xcarchive/Products/Applications/Cuven.app"
+          test -d "$APP"
+          EXE="$APP/Cuven"
+          before=$(nm "$EXE" 2>/dev/null | wc -l | tr -d ' ')
+          xcrun strip -rSx "$EXE" || echo "::warning title=加固::strip 没成（不拦），靠工程里的 Release 剥离设置"
+          after=$(nm "$EXE" 2>/dev/null | wc -l | tr -d ' ')
+          echo "主程序符号数 $before → $after"
+          # 后端主机名应已随字符串混淆（Obfuscation.swift）消失。只报，不拦
+          leak=$(strings -a "$EXE" | grep -oE "(security|watch|probe|feedback|pass|tj)\.cuven\.us|stream\.cuven\.online" | sort -u || true)
+          if [ -n "$leak" ]; then
+            echo "::warning title=加固::二进制里还能看到后端主机名，混淆可能漏了：$(echo "$leak" | paste -sd, -)"
+          else
+            echo "后端主机名未在二进制中明文出现 ✓"
+          fi
+
       - name: 打包 IPA
         run: |
           APP="$RUNNER_TEMP/Cuven.xcarchive/Products/Applications/Cuven.app"

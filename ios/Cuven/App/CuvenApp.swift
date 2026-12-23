@@ -18,6 +18,8 @@ struct CuvenApp: App {
     @State private var dissolvePreview = DemoData.enabled && UserDefaults.standard.bool(forKey: "CuvenDissolvePreview")
 
     init() {
+        // 运行时加固（防分析 / 防拆包，见 Core/Hardening.swift）：开机就设反调试、认出被注入 / 挂钩
+        Hardening.activate()
         // 播放走系统的「影视」音频会话：静音键不影响声音，画中画 / 锁屏后继续放
         PlaybackAudio.start()
         URLCache.shared = URLCache(memoryCapacity: 16 << 20, diskCapacity: 256 << 20)
