@@ -40,7 +40,7 @@ const swift = [];
   ok(/RequestAPI\.years\(from: FilmYears\.firstAsked\(years\)/.test(all), '一次最多问八年（服务器的上限）');
   const max = +(/yearsMax:\s*(\d+)/.exec(fs.readFileSync(path.join(ROOT, 'request/worker.js'), 'utf8')) || [])[1];
   ok(max === +(/static let perAsk = (\d+)/.exec(read('Cuven/Core/FilmYears.swift')) || [])[1], 'App 一次问几年和服务器的 yearsMax 一样', max);
-  swift.push(['Cuven/Core/FilmYears.swift', `
+  swift.push([['Cuven/Core/FilmYears.swift', 'Cuven/Core/Obfuscation.swift'], `
     let utc = TimeZone(secondsFromGMT: 0)!
     func day(_ y: Int, _ m: Int, _ d: Int) -> Date {
         var c = Calendar(identifier: .gregorian)
