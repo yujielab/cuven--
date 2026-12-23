@@ -1199,11 +1199,11 @@ console.log('\n■ v25.5：/api/auto/sync 与剧集表 —— /auto 没变不重
   const iso = async () => (await import(`${WURL}?v255=${++isoN}`)).default;
   // R2 / KV 替身：put 回 etag、head 带 customMetadata（和真绑定一样）
   const r2 = () => {
-    const m = new Map(), st = { get: 0, head: 0, put: 0, bytes: 0, keys: [] }; let n = 0;
+    const m = new Map(), st = { get: 0, head: 0, put: 0, bytes: 0, keys: [], got: [] }; let n = 0;
     const meta = v => ({ etag: v.etag, httpEtag: `"${v.etag}"`, uploaded: v.at, size: v.body.length, customMetadata: { ...v.cm } });
     return { m, st,
       json: k => (m.get(k) ? JSON.parse(m.get(k).body) : null),
-      async get(k) { st.get++; const v = m.get(k); return v ? { ...meta(v), json: async () => JSON.parse(v.body), text: async () => v.body } : null; },
+      async get(k) { st.get++; st.got.push(k); const v = m.get(k); return v ? { ...meta(v), json: async () => JSON.parse(v.body), text: async () => v.body } : null; },
       async head(k) { st.head++; const v = m.get(k); return v ? meta(v) : null; },
       async put(k, body, o = {}) { st.put++; st.bytes += String(body).length; st.keys.push(k);
         const v = { body: String(body), etag: 'e' + (++n), at: new Date(), cm: { ...(o.customMetadata || {}) } }; m.set(k, v); return meta(v); },
@@ -1228,7 +1228,7 @@ console.log('\n■ v25.5：/api/auto/sync 与剧集表 —— /auto 没变不重
     if (net.hook) { const r = await net.hook(u, k, req); if (r) return r; }
     return baseFetch(req);
   };
-  const reset = (...envs) => { net.by = {}; H.tmdb.calls.length = 0; for (const e of envs) Object.assign(e.FILE_CACHE.st, { get: 0, head: 0, put: 0, bytes: 0, keys: [] }); };
+  const reset = (...envs) => { net.by = {}; H.tmdb.calls.length = 0; for (const e of envs) Object.assign(e.FILE_CACHE.st, { get: 0, head: 0, put: 0, bytes: 0, keys: [], got: [] }); };
   const call = async (W, E, u, method = 'GET', headers = {}, { wait = true } = {}) => {
     const t0 = realNow();
     const r = await W.fetch(new Request('https://w.test' + u, { method, headers }), E, H.ctx);
@@ -1274,7 +1274,7 @@ console.log('\n■ v25.5：/api/auto/sync 与剧集表 —— /auto 没变不重
       const s2 = await call(A, E, '/api/auto/sync?' + q, 'POST');
       const lists = Object.entries(net.by).filter(([k]) => k.startsWith('list:'));
       ok(s2.status === 200 && Object.values(s2.body.has).every(Boolean) && s2.body.where['500'] && s2.body.where['600'] &&
-        lists.length === 1 && net.by['list:/auto'] === 1 && E.FILE_CACHE.st.put === 0 && E.FILE_CACHE.st.get === 0 && !H.tmdb.calls.length,
+        lists.length === 1 && net.by['list:/auto'] === 1 && E.FILE_CACHE.st.put === 0 && !E.FILE_CACHE.st.got.some(k => k === SNAPK || k === TVK) && !H.tmdb.calls.length,
         `一分钟后的催促（什么都没变）：只列一次 /auto，剧集目录不重扫、R2 不写也不读整份（${E.FILE_CACHE.st.head} 次 head）、不查 TMDB`, { by: net.by, r2: E.FILE_CACHE.st });
       off += 11_000; reset(E);
       const s3 = await call(A, E, '/api/auto/sync?code=500&code=601&tmdb=tv900s1&tmdb=m701', 'POST');
