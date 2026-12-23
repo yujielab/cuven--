@@ -112,6 +112,9 @@ final class ExternalPlayback {
         (s?.reel as? ExternalReel)?.follow(true)
     }
 
+    /// 要放这一部了：前一部的不再收，把网让给它
+    func turn(to path: String) { if let f = followed, f.path != path { follow(nil) } }
+
     /// 少存一些：按流量计费、低数据模式；「网络速度」自己调到了省流量那一档的
     private static func thrifty(_ p: NetworkPath) -> Bool { p.metered || p.constrained || !NetworkSpeed.isAuto && NetworkSpeed.current < 25 }
 
@@ -452,7 +455,8 @@ final class ExternalPlayback {
     func progress(_ path: String, position: Double, paused: Bool, length: Double? = nil) {
         let s = sessions.filter { $0.path == path }.max { $0.used < $1.used }
         if let r = reporting, r !== s { stop(r) }
-        follow(s)
+        // 真的放起来了才开始。换片时前一部停下来还会报一次，不能又给它接着收
+        follow(paused && s !== followed ? nil : s)
         // 预告片、花絮不报：不然服务器上会多出「在看」的一条
         if ExternalMore.shared.isExtra(path) { return }
         guard let s, position.isFinite, position >= 0 else { return }

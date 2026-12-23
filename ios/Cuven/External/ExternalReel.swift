@@ -888,7 +888,8 @@ actor ExternalReel: ReelService {
             }
             if let feed { await giveBack(feed) }
         } catch {
-            if let feed { await giveBack(feed) }
+            // 播放器走了：这条先按住。不然它自己收满一截才停，和播放器新要的那一处抢网速
+            if let feed { await feed.halt(); await giveBack(feed) }
             throw error
         }
     }
@@ -930,10 +931,13 @@ actor ExternalReel: ReelService {
 
     // MARK: 读文件的连接
 
-    /// 挑一条手上正好有（或者马上读到）这个位置的；没有就开新的，最多留三条
+    /// 连同往前多读的那一条，最多留三条
+    private var most: Int { file.ahead.live ? 2 : 3 }
+
+    /// 挑一条手上正好有（或者马上读到）这个位置的；没有就开新的
     private func borrow(at offset: Int64) -> ExternalFeed {
         let near = feeds.first { !$0.busy && $0.window.lowerBound <= offset && offset <= $0.window.upperBound + 3 << 20 && !$0.window.isEmpty }
-        if let f = near ?? (feeds.count >= 3 ? feeds.filter { !$0.busy }.min { $0.used < $1.used } : nil) {
+        if let f = near ?? (feeds.count >= most ? feeds.filter { !$0.busy }.min { $0.used < $1.used } : nil) {
             f.busy = true
             return f.feed
         }
@@ -951,7 +955,7 @@ actor ExternalReel: ReelService {
         f.used = Date()
         if let k { (f.run, f.last) = (k == f.last + 1 ? f.run + 1 : 1, k) }
         if settle(f) { return }
-        while feeds.count > 3, let i = feeds.firstIndex(where: { !$0.busy && $0 !== f }) {
+        while feeds.count > most, let i = feeds.firstIndex(where: { !$0.busy && $0 !== f }) {
             let old = feeds.remove(at: i)
             await old.feed.close()
         }

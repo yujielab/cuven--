@@ -150,8 +150,11 @@ final class ExternalAhead: @unchecked Sendable {
         gate.open()
     }
 
-    /// 播放读到的地方往后还有几秒
-    var reserve: Double { sync { rate.map { Double(max(0, end - reader)) / $0 } ?? 0 } }
+    /// 播放读到的地方往后还有几秒。跳到别处去了的，这一截用不上
+    var reserve: Double { sync { away ? 0 : rate.map { Double(max(0, end - reader)) / $0 } ?? 0 } }
+
+    /// 手上有没有一条连接（ExternalReel 数同时开着几条）
+    var live: Bool { sync { feed != nil } }
 
     /// 测试看的：手上从哪儿到哪儿、读到哪儿、文件里和内存里各多少
     var state: (start: Int64, end: Int64, reader: Int64, disk: Int64, memory: Int, live: Bool) {
@@ -163,10 +166,16 @@ final class ExternalAhead: @unchecked Sendable {
         turn &+= 1
         pump?.cancel()
         defer { (feed, pump) = (nil, nil) }
+        Self.bin(parts)
         (parts, tail, tailBytes) = ([], [], 0)
         (start, end, reach, reader) = (0, 0, 0, 0)
         (away, full, trying, resting, misses, retry) = (false, false, false, false, 0, .distantPast)
         return feed
+    }
+
+    /// 关掉文件就是把上百兆还给系统，要一会儿：不在叫的那头（关播放器时是主线程）、不占着 lock 做
+    private static func bin(_ old: [Part]) {
+        if !old.isEmpty { DispatchQueue.global(qos: .utility).async { withExtendedLifetime(old) {} } }
     }
 
     // MARK: 接过来
@@ -284,7 +293,12 @@ final class ExternalAhead: @unchecked Sendable {
     /// 播放早过去了的，一个文件一个文件地丢
     private func trim() {
         let keep = reader - budget.behind
-        while parts.count > 1, parts[0].at + parts[0].count <= keep { parts.removeFirst() }
+        var n = 0
+        while n + 1 < parts.count, parts[n].at + parts[n].count <= keep { n += 1 }
+        if n > 0 {
+            Self.bin(Array(parts[..<n]))
+            parts.removeFirst(n)
+        }
         if let p = parts.first { start = p.at }
     }
 
@@ -308,7 +322,7 @@ final class ExternalAhead: @unchecked Sendable {
                 if quiet > 0 { _ = await gate.wait(since: m, seconds: quiet); continue }
                 // 停了好一会儿：断开，不占着人家服务器的连接；手机这会儿快满了的，连存着的也不留
                 await feed.close()
-                if Self.free() < Self.rules.empty { return drop() }
+                if Self.free() < Self.rules.empty { return drop(mine) }
                 _ = await gate.wait(since: m, seconds: 60)
             case .nap(let s):
                 _ = await gate.wait(since: m, seconds: s)
@@ -330,12 +344,14 @@ final class ExternalAhead: @unchecked Sendable {
                     if Task.isCancelled { return }
                     // 断了、忙了的过会儿再来（多半是没有网，隔得越来越久）；不给了的就到此为止
                     guard ExternalFileReader.worthRetry(error) else { return freeze(mine) }
+                    // 手上还有的放：服务器说忙的照它说的等，嫌要得太勤的（429）至少歇半分钟，不去惹它
+                    let asked = max(error as? ExternalError == .server(429) ? 30 : 0, min(feed.busy ?? 0, 120))
                     sync {
                         guard mine == turn else { return }
                         lost &+= 1
                         misses += 1
                         trying = false
-                        retry = Date().addingTimeInterval([2, 5, 10, 20][min(misses, 4) - 1])
+                        retry = Date().addingTimeInterval(max(asked, [2, 5, 10, 20][min(misses, 4) - 1]))
                     }
                     gate.open()
                 }
@@ -362,13 +378,14 @@ final class ExternalAhead: @unchecked Sendable {
 
     /// 攒够了写下去。false：收完了，或者写不了了
     private func flush(_ mine: Int) -> Bool {
-        let (list, done, last) = sync { (tail, end >= size, parts.last) }
+        let (on, list, done, last) = sync { (mine == turn, tail, end >= size, parts.last) }
+        guard on else { return false }
         if tailCount(list) >= Self.rules.write || done, let first = list.first {
             var part = last
             if part.map({ $0.count >= max(Self.rules.part, sync { budget.ahead / 16 }) }) ?? true {
                 let left = Self.free()
                 guard left >= Self.rules.floor else {
-                    if left < Self.rules.empty { drop() } else { freeze(mine) }
+                    if left < Self.rules.empty { drop(mine) } else { freeze(mine) }
                     return false
                 }
                 part = Part(at: first.at, in: Self.root)
@@ -376,7 +393,7 @@ final class ExternalAhead: @unchecked Sendable {
             var d = Data()
             d.reserveCapacity(tailCount(list))
             for c in list { d.append(c.data) }
-            guard let part, part.write(d, at: first.at - part.at) else { drop(); return false }
+            guard let part, part.write(d, at: first.at - part.at) else { drop(mine); return false }
             let on = sync { () -> Bool in
                 guard mine == turn else { return false }
                 if parts.last !== part { parts.append(part) }
@@ -412,8 +429,13 @@ final class ExternalAhead: @unchecked Sendable {
     }
 
     /// 写不进去、读不回来、手机满了：都丢掉，这几分钟不再试
-    private func drop() {
-        let old = sync { () -> ExternalFeed? in barred = Date().addingTimeInterval(300); return clear() }
+    private func drop(_ mine: Int? = nil) {
+        let old = sync { () -> ExternalFeed? in
+            // 这会儿已经换了一份：不丢别人的
+            if let mine, mine != turn { return nil }
+            barred = Date().addingTimeInterval(300)
+            return clear()
+        }
         gate.open()
         if let old { Task { await old.close() } }
     }

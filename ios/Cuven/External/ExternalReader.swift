@@ -116,7 +116,7 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
 
     /// 真的在放了，往前多读着。duration：整部几秒，不知道的按一秒 2.5 MB 算。下载在本机的用不着
     func follow(_ duration: Double?) {
-        guard copy == nil else { return }
+        guard copy == nil, disc?.whole.copy == nil else { return }
         ahead.follow(rate: duration.flatMap { $0 > 1 ? Double(size) / $0 : nil } ?? 2_500_000, borrowed: http.loan != nil)
     }
 
@@ -388,6 +388,9 @@ actor ExternalFeed {
 
     /// 手上有的：从哪儿到哪儿
     var window: Range<Int64> { (kept.first?.at ?? position)..<position }
+
+    /// 那台服务器刚说过忙的，还要等几秒
+    nonisolated var busy: Double? { ExternalBusy.recent(file.http.origin)?.wait }
 
     /// 这会儿不接着读，先按住
     func halt() { body?.halt() }

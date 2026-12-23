@@ -538,6 +538,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         bypassPrecache = false
         formatRetryUsed = false
         external = ExternalPath.isExternal(req.path)
+        ExternalPlayback.shared.turn(to: req.path)
         serverConvert = false
         airPlay.converting = false
         stallTimes = []

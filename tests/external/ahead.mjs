@@ -4,6 +4,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import { Dav } from './dav.mjs';
+import * as Disc from './disc.mjs';
 
 const nap = ms => new Promise(r => setTimeout(r, ms));
 const md5 = b => crypto.createHash('md5').update(b).digest('hex');
@@ -205,7 +207,7 @@ export async function ahead({ App, ok, sh, at, get, VX }) {
         c.abort();
       } else for (const j of [k, k + 1, k + 2]) { if (j >= want.length) break; const r = await film.seg(j); if (md5(r.b) !== want[j]) wrong.push([j, r.code]); }
     }
-    ok(!wrong.length && line.most <= 4, '往前多读：乱跳，内容不变，同时开着的不多', [wrong, line.most]);
+    ok(!wrong.length && line.most <= 3, '往前多读：乱跳，内容不变，同时开着的不多', [wrong, line.most]);
     // 关了播放器（rest）、整个关掉，都马上放手
     await film.state({ on: false });
     const gone = await film.state();
@@ -327,6 +329,28 @@ export async function ahead({ App, ok, sh, at, get, VX }) {
     await off.end(); await film.end();
     ok(left() === 0 && await until(() => line.live.size === 0, 5), '往前多读：引擎关了不留东西');
     line.close();
+  }
+
+  // ── 光盘镜像：放服务器上的往前存，下载在本机的不再存一份 ──
+  {
+    const iso = at('ahead.iso'), dir = at('kept-ahead'), app = new App();
+    fs.writeFileSync(iso, Disc.image({ 'Movie/film.mkv': fs.readFileSync(at('ahead.mkv')) }, { bluray: false }));
+    fs.rmSync(dir, { recursive: true, force: true });
+    const dav = await new Dav({ '沙丘 (2021)/沙丘.2021.1080p.iso': iso }, { auth: 'none' }).listen();
+    await app.ask('ahead', { root, free: 50e9, rules: { lead: 1 << 20, part: 1 << 20 } });
+    await app.ask('find', { kind: 'webdav', address: dav.address });
+    await app.ask('signin', { user: '', password: '' });
+    const file = (await app.ask('catalog')).catalog?.movies[0]?.files[0], ends = [], bad = [];
+    for (const open of [() => app.ask('open', { file }), async () => { await app.ask('keep', { file, dir, piece: 4 << 20 }); return app.ask('kept', { dir }); }]) {
+      const o = await open(), l = o.url ? (await get(new URL('v.m3u8', o.url))).text.split('\n').filter(x => x && x[0] !== '#') : [];
+      await app.ask('ahead', { token: o.token, on: true });
+      for (let i = 0; i < 5; i++) if (!l[i] || md5((await get(new URL(l[i], o.url))).b) !== want[i]) bad.push([i, o.error]);
+      await nap(300);
+      ends.push((await app.ask('ahead', { token: o.token })).end);
+      if (o.token) await app.ask('close', { token: o.token });
+    }
+    ok(ends[0] > 0 && ends[1] === 0 && !bad.length, '往前多读：光盘镜像，下载好的不再存一份', [ends, bad]);
+    app.end(); dav.close(); fs.rmSync(iso); fs.rmSync(dir, { recursive: true, force: true });
   }
 
   // ── 8. 大的：都在本机的文件里，不堆在内存里 ──

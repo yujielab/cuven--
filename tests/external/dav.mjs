@@ -74,7 +74,7 @@ export class Dav {
       if (!kids.length) return say(404);
       const item = path => {
         const f = this.files[path], s = f && fs.statSync(f), href = this.prefix + '/' + path.split('/').map(encodeURIComponent).join('/') + (f || !path ? '' : '/');
-        return `<D:response><D:href>${xml(href)}</D:href><D:propstat><D:prop><D:resourcetype>${f ? '' : '<D:collection/>'}</D:resourcetype>${f ? `<D:getcontentlength>${s.size + (/\.(mkv|mp4|mov|ts|avi)$/.test(path) ? 9e8 : 0)}</D:getcontentlength><D:getlastmodified>${s.mtime.toUTCString()}</D:getlastmodified>` : ''}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`;
+        return `<D:response><D:href>${xml(href)}</D:href><D:propstat><D:prop><D:resourcetype>${f ? '' : '<D:collection/>'}</D:resourcetype>${f ? `<D:getcontentlength>${s.size + (/\.(mkv|mp4|mov|ts|avi|iso)$/.test(path) ? 9e8 : 0)}</D:getcontentlength><D:getlastmodified>${s.mtime.toUTCString()}</D:getlastmodified>` : ''}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`;
       };
       return say(207, { 'Content-Type': 'application/xml; charset=utf-8' }, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">${[p, ...(q.headers.depth === '0' ? [] : kids.map(k => inside + k))].map(item).join('')}</D:multistatus>`);
     }
