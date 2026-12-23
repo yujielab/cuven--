@@ -140,10 +140,13 @@ private struct ExternalServerRow: View {
     }
 
     private var subtitle: String {
+        let cloud = ExternalCloud.shared
+        if cloud.isEntering(server.id) { return L("正在登录…") }
         switch ExternalStore.shared.status[server.id] ?? .idle {
+        case .idle where cloud.refused.contains(server.id), .failed(.blocked), .failed(.challenged), .failed(.forbidden): return L("服务器拒绝了访问")
         case .idle: return server.name == server.host ? server.kind.title : "\(server.kind.title) · \(server.host)"
         case .syncing: return L("正在更新…")
-        case .failed(let e): return ExternalCloud.shared.offline(server.id, e) ?? e.brief
+        case .failed(let e): return cloud.offline(server.id, e) ?? e.brief
         }
     }
 }
@@ -298,6 +301,8 @@ struct ExternalServerSheet: View {
     @State private var quick = false
     /// 照这个地址问过云端：有没有这台。地址改了重问；nil 是还没问
     @State private var known: (address: String, has: Bool)?
+    /// 照这个地址刚找到的那台：点「连接」时不用再找一遍
+    @State private var spotted: (address: String, found: ExternalConnect.Found, at: Date)?
     /// App 被系统的提示挡住过几次（头一次连家里的服务器会问「本地网络」）
     @State private var interruptions = 0
     @FocusState private var focus: Field?
@@ -523,7 +528,10 @@ struct ExternalServerSheet: View {
         let found = try? await ExternalConnect.find(kind, address: a, trusted: nil, device: ExternalStore.device)
         guard !Task.isCancelled else { return }
         var has = false
-        if let found { has = await ExternalPool.shared.has(found) }
+        if let found {
+            spotted = (a, found, Date())
+            has = await ExternalPool.shared.has(found)
+        }
         guard !Task.isCancelled, place == a else { return }
         known = (a, has)
     }
@@ -579,13 +587,16 @@ struct ExternalServerSheet: View {
         missing = false
         let old = editing, keeps = keeps
         let device = ExternalStore.device, kind = kind, address = address, username = username, password = password
+        // 刚问过云端时找到的，只用一次：连不上的话，再点就重新找
+        let seen: ExternalConnect.Found? = spotted.flatMap { mark == nil && $0.address == place && Date().timeIntervalSince($0.at) < 300 ? $0.found : nil }
+        spotted = nil
         var trusted = mark
         if trusted == nil, case .signIn(let s) = mode { trusted = s.trusted }
         work = Task { @MainActor in
             defer { work = nil }
             do {
                 let found: ExternalConnect.Found
-                if let known { found = known } else {
+                if let known { found = known } else if let seen { found = seen } else {
                     found = try await patiently { try await ExternalConnect.find(kind, address: address, trusted: trusted, device: device) }
                 }
                 if known == nil, found.exposed, !password.isEmpty || keeps {

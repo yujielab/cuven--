@@ -50,6 +50,8 @@ final class ExternalPlayback {
         var over: Double?
         /// 停了已经告诉过服务器
         var told = false
+        /// 刚停下来、报上去以后叫一声别的设备（CloudNudge）：它们去这台服务器上重看一眼
+        var calls = false
         var paused = false
         var reported = Date.distantPast
         /// 报进度一条接一条发：后发的不会先到
@@ -369,6 +371,7 @@ final class ExternalPlayback {
             send(.started, s)
         // 前面的还没发完（服务器连不上、答得慢）：隔十秒报一次的先不报，不越积越多
         } else if paused != s.paused || (Date().timeIntervalSince(s.reported) >= 10 && s.unsent == 0) {
+            s.calls = s.calls || paused && !s.paused
             (s.paused, s.reported) = (paused, Date())
             send(.progress, s)
         }
@@ -388,7 +391,7 @@ final class ExternalPlayback {
         if reporting === s { reporting = nil }
         pinging?.cancel()
         pinging = nil
-        s.told = true
+        (s.told, s.calls) = (true, true)
         send(.stopped, s)
     }
 
@@ -410,6 +413,10 @@ final class ExternalPlayback {
                     }
                     wrong = nil
                 } catch { wrong = error as? ExternalError ?? .unreachable }
+            }
+            if wrong == nil, s.calls, let id = ExternalPath.server(of: path) {
+                s.calls = false
+                CloudNudge.shared.tell(state: id)
             }
             // 还是没报上去的先记着。刚开头的不记：补上去会冲掉服务器上原来的位置
             if wrong != nil, at >= 1, let item = stream.entry ?? stream.item {

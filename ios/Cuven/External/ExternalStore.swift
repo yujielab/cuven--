@@ -473,6 +473,8 @@ final class ExternalStore {
             let least: Double = s.kind.isMediaServer ? (pulled ? 60 : 900) : (pulled ? 600 : 6 * 3600)
             // 口令不对、证书没人认：等人来改。自己一遍遍试，有的服务器（Alist）会把这个网络整个锁住
             if !force, needsHand(s.id) { continue }
+            // 换设备刚摆出来的，正排着登录
+            if ExternalCloud.shared.isEntering(s.id) { continue }
             // 连着回 403：多半是防火墙、限流，一次比一次隔得久（一刻钟起，最长两小时）
             if !force, let r = refusals[s.id], now - r.at < (pulled ? 60 : min(900 * pow(2, Double(r.count - 1)), 7200)) { continue }
             if force || age > least { sync(s) }

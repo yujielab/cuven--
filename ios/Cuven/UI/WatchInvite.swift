@@ -290,6 +290,8 @@ final class WatchInboxStore {
     @ObservationIgnored private var pendingDismiss: [String: Bool] = [:]
     /// 这条连接什么时候连上的：连稳了（≥60 秒）才把重试的间隔清零
     @ObservationIgnored private var connectedAt: Date?
+    /// 这条连接刚连上，还没听它说过还有几台别的设备（CloudNudge）
+    @ObservationIgnored private var greeted = false
     /// 进过房间的那几条（离开时放回「一起看邀请」用）
     @ObservationIgnored private var joinedCards: [String: Invite] = [:]
     /// 离开以后放回来的：服务器那边已经收起了（重连时补发的列表里没有），这里接着留着
@@ -308,12 +310,13 @@ final class WatchInboxStore {
             return
         }
         started = true
+        CloudNudge.shared.send = { [weak self] what in self?.nudge(what) }
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.connect() }
         }
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.disconnect() }
+            Task { @MainActor in await self?.leave() }
         }
         if UIApplication.shared.applicationState == .active { connect() }
     }
@@ -334,8 +337,9 @@ final class WatchInboxStore {
                 return
             }
             guard g == self.gen, self.socket == nil, UIApplication.shared.applicationState != .background else { return }
-            // x=2：认得分享的影片（带着钥匙、散场以后还留着的那几条）
-            var r = URLRequest(url: WatchParty.base.appendingPathComponent("v1/inbox/ws").appending(queryItems: [URLQueryItem(name: "x", value: "2")]))
+            // x=2：认得分享的影片（带着钥匙、散场以后还留着的那几条）；n=1、d：自己的几台设备互相叫一声（CloudNudge），d 是这台的编号
+            let query = [URLQueryItem(name: "x", value: "2"), URLQueryItem(name: "n", value: "1"), URLQueryItem(name: "d", value: ExternalCloudAPI.device)]
+            var r = URLRequest(url: WatchParty.base.appendingPathComponent("v1/inbox/ws").appending(queryItems: query))
             r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             // WebSocket 的这个时限是「多久没收到东西就断」：以前 20 秒、心跳却 25 秒一次，
             // 连上收到列表以后没人邀请就 20 秒超时、5 秒后重连——线上每 27 秒左右断一次，邀请在空档里会晚到、没有提示。
@@ -344,6 +348,7 @@ final class WatchInboxStore {
             let task = self.session.webSocketTask(with: r)
             self.socket = task
             self.connectedAt = nil
+            self.greeted = false
             task.resume()
             self.receive(task, g)
             self.startPing(g)
@@ -364,10 +369,32 @@ final class WatchInboxStore {
         restored = [:]
         failures = 0
         offerTask?.cancel()
+        CloudNudge.shared.clear()
+    }
+
+    /// 退到后台：断开。别的设备也开着的，等刚才看到哪儿写上去、叫过它们再断（最多几秒）
+    private func leave() async {
+        guard CloudNudge.shared.others > 0, socket != nil else { return disconnect() }
+        let bg = UIApplication.shared.beginBackgroundTask(withName: "cuven-inbox")
+        await CloudSync.shared.wrote()
+        CloudNudge.shared.flush()
+        try? await Task.sleep(for: .milliseconds(300))
+        // 这一会儿里又回到前台了：接着连着
+        if UIApplication.shared.applicationState == .background { disconnect() }
+        if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) }
+    }
+
+    /// 告诉别的设备这台刚写过哪几份
+    private func nudge(_ what: [String]) {
+        guard let s = socket, connectedAt != nil,
+              let d = try? JSONSerialization.data(withJSONObject: ["t": "changed", "what": what]),
+              let str = String(data: d, encoding: .utf8) else { return }
+        s.send(.string(str)) { _ in }
     }
 
     private func disconnect() {
         gen += 1
+        CloudNudge.shared.alone()
         pingTask?.cancel()
         retryTask?.cancel()
         socket?.cancel(with: .goingAway, reason: nil)
@@ -392,6 +419,7 @@ final class WatchInboxStore {
                 case .failure:
                     self.socket = nil
                     self.connectedAt = nil
+                    CloudNudge.shared.alone()
                     self.pingTask?.cancel()
                     // 没登录 / 令牌失效（4xx）：不重试；网络断了：过一会儿再连
                     if let http = task.response as? HTTPURLResponse, (400..<500).contains(http.statusCode) { return }
@@ -456,6 +484,14 @@ final class WatchInboxStore {
             restored.removeValue(forKey: code)
             for i in invites.indices where invites[i].code == code { invites[i].over = true }
             if WatchParty.shared.crossInvite?.code == code { WatchParty.shared.crossInvite = nil }
+        case "peers":
+            let n = o["n"] as? Int ?? 0
+            CloudNudge.shared.peers(n)
+            // 断线重连上来的：断着的那一会儿别的设备可能改过
+            if !greeted, n > 0 { CloudSync.shared.appActive() }
+            greeted = true
+        case "changed":
+            CloudNudge.shared.heard(o["what"] as? [String] ?? [])
         default:
             break
         }

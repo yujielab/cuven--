@@ -266,7 +266,7 @@ extension ExternalStore {
 
     /// 说到了没有。服务器说没有这一条、不许的也算说到了：再说也一样
     private func told(_ s: ExternalServer, _ body: @Sendable (EmbyClient) async throws -> Void) async -> Bool {
-        do { try await media(s, body); return true } catch {
+        do { try await media(s, body); CloudNudge.shared.tell(state: s.id); return true } catch {
             switch Self.plain(error) {
             case .notFound, .forbidden, .badResponse: return true
             default: return false

@@ -242,6 +242,8 @@ import Observation
         await set("hold=1")
         let got = await pool.pull(d) ?? []
         same(got.map(\.name), ["电影", "剧集", "纪录片", "杂的", "藏着的"], "拉来了：有哪几个库")
+        // 片名不等它：「已添加」停的那一下（0.9 秒）里回来
+        await rest(0.9)
         seen = await set()
         same(seen.calls, [], "没有问服务器")
         T.ok(!seen.asked.contains { !$0.contains(":") || $0.contains("logo") } && (1...160).contains(seen.asked.count), "只按编号问了头几排的片名", seen.asked.count)
@@ -329,6 +331,16 @@ import Observation
         same(names(f.entries), ["片一", "片二", "谁也不认得"], "服务器自己的到了")
         await synced(odd); await rest(2)
         T.ok(!(await set()).asked.contains { $0.hasPrefix("片一") || $0.hasPrefix("片二") }, "不用再认一次")
+
+        // ── 云端说这台的登录不认了：这台设备自己看一眼 ──
+        await set()
+        var kept = store.secret(id)
+        same(await store.look(id), nil, "令牌还行：没有事"); same(await set().calls, ["/Users/user-7"], "只问一句")
+        kept.token = "tok-gone"; ExternalVault.save(kept, "b", id)
+        same(await store.look(id), nil, "不认了：用存着的密码悄悄登录好"); same(store.secret(id).token, "tok-secret", "换上了新的")
+        kept.password = "changed"; ExternalVault.save(kept, "b", id)
+        same(await store.look(id), .signIn, "密码也不对了"); same(store.status[id], .failed(.signIn), "名单里写要重新登录"); same(store.secret(id).stale, true, "不再拿它去试")
+        (kept.token, kept.password, store.status[id]) = ("tok-secret", "hunter2", .idle); ExternalVault.save(kept, "b", id)
 
         await rows()
 

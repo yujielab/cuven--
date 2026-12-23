@@ -103,6 +103,8 @@ struct CloudHealth: Codable, Equatable, Sendable {
     var state: String
     /// 从什么时候起（毫秒）
     var since: Int64?
+    /// 主要的那条地址不通，云端试过还通的是哪一条（地址的散列，ExternalPath.hash）
+    var line: String?
 }
 
 struct CloudNews: Codable, Equatable, Sendable {
@@ -137,6 +139,8 @@ struct CloudServer: Codable, Equatable, Sendable {
     var news: [CloudNews]?
     /// 分享用的那个登录，服务器不认了（只有拿回来的有）
     var relogin: Bool?
+    /// 刚拿这个令牌问过，服务器认（只有交上去时写）：云端说过不认的，再用它查
+    var proved: Bool?
 
     init(_ s: ExternalServer, _ secret: ExternalSecret, updated: Int64 = 0) {
         kind = s.kind.rawValue; name = s.name; username = s.username; password = secret.password; token = secret.token
@@ -155,10 +159,17 @@ struct CloudServer: Codable, Equatable, Sendable {
     /// 内容变没变就比它：时间不算
     var mark: String {
         var c = self
-        c.updated = nil
+        (c.updated, c.proved) = (nil, nil)
         let e = JSONEncoder()
         e.outputFormatting = [.sortedKeys]
         return ((try? e.encode(c)).map { ExternalPath.hash(String(decoding: $0, as: UTF8.self)) }) ?? ""
+    }
+
+    /// 除了登录换来的那几项（令牌、用户编号、版本）是什么样子
+    var bare: String {
+        var c = self
+        (c.token, c.userId, c.version) = (nil, nil, nil)
+        return c.mark
     }
 
     /// 云端连不上的：家里的地址、直接写 IP 的、证书没有人认的
@@ -179,7 +190,7 @@ struct CloudServer: Codable, Equatable, Sendable {
 }
 
 struct CloudServers: Decodable, Sendable {
-    struct Consent: Decodable, Sendable { var at: Int64 }
+    struct Consent: Decodable, Sendable { var at: Int64; var version: Int? }
     /// 一台看不懂的不耽误别的
     private struct One: Decodable {
         var server: CloudServer?
@@ -187,6 +198,8 @@ struct CloudServers: Decodable, Sendable {
     }
 
     var consent: Int64?
+    /// 同意的是哪一版说明
+    var terms: Int?
     var withdrawn: Int64?
     var servers: [CloudServer]
     var removed: [String: Int64]
@@ -194,7 +207,8 @@ struct CloudServers: Decodable, Sendable {
     private enum Keys: String, CodingKey { case consent, withdrawn, servers, removed }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
-        consent = try c.decodeIfPresent(Consent.self, forKey: .consent)?.at
+        let agreed = try c.decodeIfPresent(Consent.self, forKey: .consent)
+        (consent, terms) = (agreed?.at, agreed?.version)
         withdrawn = try c.decodeIfPresent(Int64.self, forKey: .withdrawn)
         servers = try c.decode([One].self, forKey: .servers).compactMap(\.server)
         removed = try c.decodeIfPresent([String: Int64].self, forKey: .removed) ?? [:]

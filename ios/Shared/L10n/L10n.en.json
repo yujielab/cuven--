@@ -1134,6 +1134,7 @@
   "服务器地址": "Server Address",
   "服务器拒绝了 Cuven Max Cloud 的访问，无法分享。": "The server refused access to Cuven Max Cloud, so this title can’t be shared.",
   "服务器拒绝了此账户登录。账户可能已停用、被暂时锁定，或不允许在此设备上使用。": "The server declined this sign-in. The account may be disabled, temporarily locked, or not allowed on this device.",
+  "服务器拒绝了访问": "The server refused access",
   "服务器拒绝了连接。它可能只允许指定的 App，请联系服务器的管理员。": "The server refused the connection. It may only allow certain apps. Contact the server’s administrator.",
   "服务器提供的线路": "Addresses from the Server",
   "服务器暂时不可用。请稍后再试。": "The server is temporarily unavailable. Try again later.",
