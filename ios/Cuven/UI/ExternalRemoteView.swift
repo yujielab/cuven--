@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 // 「在其他设备上播放」（长按菜单里的一项）：挑一台开着 Emby / Jellyfin 的设备，放起来以后这一页就是遥控器。
-// 有哪些设备、怎么跟它说话在 External/ExternalRemote.swift，这里只有样子。收起这一页，那边照放
+// 有哪些设备、怎么跟它说话在 External/ExternalStore+Remote.swift，这里只有样子。收起这一页，那边照放
 
 /// 菜单里的那一项：在那台服务器上见过能遥控的设备才有
 struct RemoteMenuItem: View {

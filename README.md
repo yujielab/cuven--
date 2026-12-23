@@ -212,7 +212,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   这一季还没播完、播出的都有了的，剧集页分集那一排最后一张写「第 6 集 · 12 月 26 日播出」；日期不知道的、三个月以外的不写，也不说缺哪几集。
 - **自己会说**（`ExternalStore+Live.swift`、`UI/ExternalLiveView.swift`）：那台服务器的页、上面某一部的详情页、有它的「继续观看」开着时，和它连一条 WebSocket。电视上看到哪儿、看完、收藏了，这里马上跟着变；库变了攒十秒重读一次最新的，一分钟最多一次。
   去后台就关，一次打开只试一回，连不上就和以前一样。仿 Emby 接口的、朋友分享来的、Plex 不连。Jellyfin 的令牌放在请求头里（12 起不认地址里的），Emby 只认地址里的；都不写进日志。
-- **手机挑片，电视放**（`EmbyClient+Remote.swift`、`ExternalRemote.swift`、`UI/ExternalRemoteView.swift`）：同一个账户在电视上开着 Emby / Jellyfin 的，长按影片、分集「在其他设备上播放」，从看到的那儿放起来，手机这一页就是遥控器：暂停、跳、停，「在此设备上继续」把它接回手机。
+- **手机挑片，电视放**（`EmbyClient+Remote.swift`、`ExternalStore+Remote.swift`、`UI/ExternalRemoteView.swift`）：同一个账户在电视上开着 Emby / Jellyfin 的，长按影片、分集「在其他设备上播放」，从看到的那儿放起来，手机这一页就是遥控器：暂停、跳、停，「在此设备上继续」把它接回手机。
   平时没有这一项：打开那台服务器的页面时顺便问一句有没有这样的设备（十分钟里最多一次），见过才出现，三十天没再见到就收起来。只列这个账户自己的设备；遥控的那一页开着时三秒问一次，收起来就不问。
   反过来，这台也能被点名（`ExternalStore+Summon.swift`）：iPad 上开着 Cuven Max 主页的，手机上能叫它放、当它的遥控器，Emby / Jellyfin 自己的 App 也行。只听这个账户自己说的，正一起看着的不听。
 - **几处都有的**（`ExternalStore+Twin.swift`）：按同一个 TMDB 编号认，只看这台设备上已经知道的，不去搜。
