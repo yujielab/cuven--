@@ -51,8 +51,8 @@ extension ExternalPlayback {
         let source = o.stream.source
         do {
             let list = try await ExternalStore.shared.media(s) { try await $0.chapters(of: item, source: source) }
-            // 会话 2 的 setChapters(_:) 合进来以后打开：章节写进给系统播放器的列表
-            // setChapters(list)
+            // 写进给系统播放器的列表
+            setChapters(list, for: path)
             return list
         } catch {
             Perf.log("external: no chapters (\(ExternalStore.plain(error).code))")

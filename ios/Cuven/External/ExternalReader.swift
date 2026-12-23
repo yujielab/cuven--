@@ -153,7 +153,7 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
     /// 从头走一遍（不是记着的直链）：别人的主机不给，当成断了一下，再要一次；连着 3 回才算真的不行
     private func fetch(_ u: URL, _ range: Range<Int64>) async throws -> (ExternalBody, Int64?) {
         do { return try await attempt(u, range, headers: headers) } catch let e as Refused {
-            lock.lock(); refusals += 1; let many = refusals >= 3; lock.unlock()
+            let many = lock.withLock { () -> Bool in refusals += 1; return refusals >= 3 }
             throw many ? ExternalError.server(e.code) : ExternalError.unreachable
         }
     }

@@ -1566,7 +1566,7 @@ enum Offline {
         same(s.subtitles.map(\.ext), ["sup"], "4.8 说成文字的 .sup：照编码名认")
         same(s.sounds, [ExternalStreamSound(index: 1, lang: "en", name: "TrueHD 7.1", channels: 8), ExternalStreamSound(index: 3, lang: "zh", name: nil, channels: 6)], "文件里有哪几条音轨")
         same([EmbyClient.hearing("English SDH"), EmbyClient.hearing(".en.cc"), EmbyClient.hearing("Success"), EmbyClient.hearing(nil)], [true, true, false, false], "给听障的人看的")
-        same(EmbyClient.sound(in: s.transcode), 1, "转码的那一份里是哪一条")
+        same(EmbyClient.sound(in: (try? await s.master()) ?? nil), 1, "转码的那一份里是哪一条")
         f.forget()
         var u = try? await c.converted(s, sound: 3, at: 61.5)
         let b = f.asks.first?.body ?? [:]
