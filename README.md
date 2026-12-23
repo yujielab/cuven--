@@ -85,7 +85,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.49 | stream.cuven.online 上线的还是 v25.48（v25.49 只多了外接影片的在线字幕接口，还没上线；Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.49 | stream.cuven.online 上线的就是 v25.49（2026-12-23；Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -96,7 +96,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js`、iOS、Windows；后端 security.cuven.us `/v1/pair/*` |
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
 | 账户与同步 | v1 | security.cuven.us（不在本仓库）；旧的 check.cuven.us 已下线（只摘了域名） |
-| 一起看 `watch/` | v3（迁移标签 v3：房间 + 收件箱 + 「Cuven Max Cloud」的保管处） | 上线的还是 v2，v3 还没上线（没上线时 App 里「Cuven Max Cloud」那几样不出声，别的照旧）。watch.cuven.us，Worker `cuven-watch`（2026-12-18 上线，同日加 @ 邀请），用 `watch/deploy.py` 发布；@ 邀请要账户服务的用户名和 `/v1/watch/invite`（同日上线） |
+| 一起看 `watch/` | v3（迁移标签 v3：房间 + 收件箱 + 「Cuven Max Cloud」的保管处） | 上线的就是 v3（2026-12-23）。watch.cuven.us，Worker `cuven-watch`（2026-12-18 上线，同日加 @ 邀请），用 `watch/deploy.py` 发布；@ 邀请要账户服务的用户名和 `/v1/watch/invite`（同日上线） |
 
 ## iOS App「Cuven max」（`ios/`）
 
@@ -506,7 +506,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **v25.36**（独立复核查出、同一天补上）：整个团队的令牌认得出来了（Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字）；
   存号的那份读不出来、写不进去就报错，不再当成「一个号都没有」写回去（改之前那一份另存 `lib-accounts.prev.json`）；
   删 `/auto` 里的，哪个号没答上来就不删；以前送达过的号被停了、授权没了，不挡着新片和还原；片子从 `/auto` 挪走以后，老路径照 id 放得出来。
-- **v25.49**（还没上线）：App「Cuven Smart Library」里的影片也有在线字幕。文件在用户自己那边，这边读不到：App 报 TMDB / IMDb 编号、季和集、文件指纹、片长、帧率、片源种类，
+- **v25.49**：App「Cuven Smart Library」里的影片也有在线字幕。文件在用户自己那边，这边读不到：App 报 TMDB / IMDb 编号、季和集、文件指纹、片长、帧率、片源种类，
   这边照原来那一套去找、挑、下载、清洗、认繁简、记调用。`GET /api/subs/ext` 是有哪几条（`warm=1` 只查目录，不花下载额度），`/api/subs/ext/vtt` 是整份 WebVTT；
   POST 上来这个文件自己的字幕每句的时刻（没有字）就拿它对齐，当场算、不存。文件的那份目录还没查好时，先照着按编号查的那份列。不收服务器地址、文件名、片名，调用记录里写的是编号。
   测试：`node tests/subs-ext.mjs`（52 项）。
