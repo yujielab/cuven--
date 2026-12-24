@@ -53,6 +53,46 @@
   addEventListener('resize', () => { clearTimeout(again); again = setTimeout(measure, 60); });
   measure();
 
+  // ── 技术那章的窗：鼠标（手指）当作头和眼睛。画面在玻璃后面跟着走，字幕浮在前面反着走；盯着人，景就虚，盯着景，人就虚
+  for (const el of calm.matches ? [] : $$('[data-lens]')) {
+    const view = $('.lens-view', el), WHO = [.29, .57], MOON = [.665, .345];
+    let raf = 0, held = 0, t0 = 0, box = null, look = '';
+    const now = { hx: 0, hy: 0, gx: .3, gy: .6 }, to = { ...now }, last = {};
+    /** 图上的位置换成框里的位置：框比图窄的时候两边裁掉了一些（见 .lens-pic img 的 object-position），图又比框大一圈（inset:-7%） */
+    const at = ([x, y]) => { const f = Math.min(1, box.width / box.height / (16 / 9)); return [((x - (1 - f) * .45) / f - .5) * 1.14 + .5, (y - .5) * 1.14 + .5]; };
+    const frame = t => {
+      raf = requestAnimationFrame(frame);
+      t0 ||= t;
+      const s = (t - t0) / 1000;
+      if (t > held) {
+        const [gx, gy] = at(Math.floor(s / 3.8) % 2 ? MOON : WHO);
+        to.gx = gx + Math.sin(s * 1.9) * .008; to.gy = gy + Math.cos(s * 2.3) * .01;
+        to.hx = Math.sin(s * .62) * .9; to.hy = Math.cos(s * .47) * .55;
+      }
+      for (const k in now) {
+        now[k] += (to[k] - now[k]) * (k[0] === 'g' ? .11 : .07);
+        const v = Math.round(now[k] * 1000) / 1000;
+        if (last[k] !== v) el.style.setProperty('--' + k, last[k] = v);
+      }
+      const [wx, wy] = at(WHO), which = Math.abs(now.gx - wx) < .13 && Math.abs(now.gy - wy) < .27 ? 'who' : 'far';
+      if (which !== look) el.dataset.look = look = which;
+    };
+    const move = e => {
+      box = view.getBoundingClientRect();
+      to.gx = clamp((e.clientX - box.left) / box.width); to.gy = clamp((e.clientY - box.top) / box.height);
+      to.hx = to.gx * 2 - 1; to.hy = to.gy * 2 - 1;
+      held = performance.now() + (e.pointerType === 'mouse' ? 1e9 : 1600);
+    };
+    view.addEventListener('pointermove', move, { passive: true });
+    view.addEventListener('pointerdown', move, { passive: true });
+    for (const k of ['pointerleave', 'pointercancel']) view.addEventListener(k, () => { held = Math.min(held, performance.now() + 900); });
+    new IntersectionObserver(l => {
+      cancelAnimationFrame(raf); raf = 0;
+      if (l.at(-1).isIntersecting) { box = view.getBoundingClientRect(); raf = requestAnimationFrame(frame); }
+      el.classList.toggle('live', !!raf);
+    }, { threshold: .2 }).observe(view);
+  }
+
   // ── 视频：快到了才下载，看得见才放，放完停在最后一帧
   const RING = '<svg viewBox="0 0 44 44" aria-hidden="true"><circle class="track" cx="22" cy="22" r="19"/><circle class="ring" cx="22" cy="22" r="19" pathLength="100"/><path class="i-pause" d="M16.5 15h3.6v14h-3.6zM23.9 15h3.6v14h-3.6z"/><path class="i-play" d="M18 14.6l12 7.4-12 7.4z"/><path class="i-again" d="M28.6 18.2A8 8 0 1 0 30 22M29.2 13.6v4.9h-4.9"/></svg>';
   const SAY = { playing: '暂停', paused: '播放', ended: '重新播放' };
