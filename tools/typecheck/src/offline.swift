@@ -32,7 +32,7 @@ struct Memo: Codable { var film = "", season = "", episodes: [String] = [], titl
             guard let own = ExternalImageTrust.http(for: u) else { return Data("tmdb".utf8) }
             return try? await own.send(URLRequest(url: u), limit: 8 << 20).0
         }
-        if step == "off" {
+        if step.hasSuffix("off") {
             NetworkAuto.shared.offline = true
             NetworkAuto.shared.currentPath = NetworkPath(online: false, kind: .other, expensive: false, constrained: false)
         }
@@ -41,6 +41,9 @@ struct Memo: Codable { var film = "", season = "", episodes: [String] = [], titl
             case "add": try await add(env)
             case "pin": await pin()
             case "off": await off()
+            case "own": try own()
+            case "ownup": await ownUp()
+            case "ownoff": await ownOff()
             default: await back()
             }
         } catch { T.ok(false, "出错", error) }
@@ -145,6 +148,46 @@ struct Memo: Codable { var film = "", season = "", episodes: [String] = [], titl
         store.mark(m.episodes[0], series: m.season, watched: true)
         // 服务器还在名单里、只是连不上：不当成没有了
         T.ok(Precache.shared.items.values.allSatisfy { $0.gone != true }, "下载的不标成「服务器上没有了」")
+    }
+
+    // MARK: 只有片库、没有自己服务器的人：下载好一部，缓存被清掉了
+
+    static let film = Video(name: "下载好的.2160p.mkv", path: "/ram/下载好的.2160p.mkv", added: "2026-12-01T00:00:00Z")
+
+    @MainActor static func own() throws {
+        let i = item(film.path, nil), dir = OfflineCard.root.appendingPathComponent("cards", isDirectory: true)
+        var c = OfflineCard(key: i.id)
+        (c.film, c.meta) = (film, Meta(id: 1, title: "下载好的", year: "2026", poster: "/p1.jpg", type: "movie"))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONEncoder().encode(c).write(to: dir.appendingPathComponent(i.id + ".json"))
+        try FileManager.default.createDirectory(at: PrecacheFiles.dir(i.id), withIntermediateDirectories: true)
+        try JSONEncoder().encode([i]).write(to: PrecacheFiles.root.appendingPathComponent("index.json"))
+        T.ok(OfflineKit.shared.films.count == 1, "存着一部", OfflineKit.shared.films)
+    }
+
+    /// 有网时打开：资料问回来以前一直是占位，不先闪一下只有那一部的主页，也不先把头图定下来
+    @MainActor static func ownUp() async {
+        let model = AppModel()
+        model.start()
+        var early: [String] = []
+        T.ok(await T.wait(15) {
+            let n = model.movies.count
+            if n == 1 { early.append("只有一部") }
+            if model.heroResolved, n < 3 { early.append("头图先定了") }
+            return n == 3
+        }, "三部都来了", model.movies.count)
+        T.ok(early.isEmpty, "来齐以前一直是占位", Set(early))
+        T.ok(await T.wait(15) { model.heroResolved }, "来齐以后才挑头图")
+        DiskCache.clear()
+    }
+
+    /// 没有网时打开：垫上下载好的那一部，片名、海报都在
+    @MainActor static func ownOff() async {
+        let model = AppModel()
+        model.start()
+        T.ok(await T.wait(15) { model.movies.count == 1 }, "下载好的那一部在主页上", model.movies.count)
+        T.ok(model.title(film) == "下载好的" && model.phase == .ready, "片名也在，不说无法载入", model.title(film))
+        T.ok(await T.wait(15) { model.heroResolved }, "头图的位置不一直占着")
     }
 
     /// 连回来：标过的补上去，清单重新读

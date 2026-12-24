@@ -192,7 +192,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   - **不留东西**：文件一建好就从目录里除名，关播放器、换片、闪退，系统都会把地方收回去。写不进去、手机快满了就整个丢掉，照旧从内存里放。
   - MP4 / MOV 也从这里出，不再每次要一截就开一条连接；TS、AVI、光盘镜像读的也是这一份。
 - **片头、片尾、分集**（`UI/Player/PlayerSkip.swift`、`EmbyClient+Chapters.swift`、`ExternalParts.swift`）：服务器有标记的，播放器右下出「跳过片头」「跳过前情提要」「跳过广告」「跳过片尾」「下一集」；前情提要和片头挨着的一次跳过两截，片尾的下集预告算片尾；有章节的出章节菜单。
-  「播放」里的「自动跳过片头」（默认关）开着时，自己放到片头、前情提要就跳过去，右下出五秒「返回片头」（`ExternalAutoSkip.swift`）；一起看里、小窗里不跳，人自己拖进去的不跳，回来看过的那一集不再跳。
+  「播放」里的「自动跳过片头」（默认关；没加过 Emby、Jellyfin、Plex 的不列，片库的影片没有标记）开着时，自己放到片头、前情提要就跳过去，右下出五秒「返回片头」（`ExternalAutoSkip.swift`）；一起看里、小窗里不跳，人自己拖进去的不跳，回来看过的那一集不再跳。
   一季放完接服务器上的下一季。分成 CD1 / CD2 的影片接着放，进度按整部算（服务器是按文件记的：放完 CD1 就说整部看过了，本机不听它的）。
 - **字幕**（用户要求 2026-12-23「emby 的字幕依然由 Cuven 代取 为用户提供字幕清洗」）：菜单里的先后和片库的影片一样：片子自带的 → Cuven 在线找来的中文「简体中文-(智能)」→
   文件旁边的（找到了在线的，就只当备用）→ 找来的别的语言。都清洗过（`Remux/SubtitleClean.swift`，和 Worker 的 `subClean` 同一套，改一边另一边也要改）；蓝光、DVD 的图形字幕（片子里的、旁边的 .sup）在本机认成文字（`Engine/EngineCaptions.swift`）。
@@ -251,7 +251,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **解码库**（`ios/Vendor/CuvenVx/build.sh`）：另一份精简的 FFmpeg（7.1.6，拆容器、解画面、去隔行），做法一样（`CUVENVX=YES`）。它读的是用户服务器上随便什么文件，要跟着 FFmpeg 的安全更新走，
   所以和上面那份分开；两份都只露自己的几个函数，名字不会撞。没编出来时，TS、AVI 这些和以前一样请服务器转码，WebDAV 的不收进片库。
 - 测试：`tests/external.mjs`（带上 `CUVENTX_LIB`、`CUVENVX_LIB` 就连两个库一起查）、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；登录（密码、代码）、权限、换线路在 `tests/login.mjs`；服务器的页面（榜单、补封面和字标、几排、记着的排序）在 `tests/browse.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`，小组件、链接在 `tests/ios/links.mjs`，云端那一半（几台设备互相叫、好几台一起恢复、线路跟着改）在 `tests/ios/cloud.mjs`；记住音轨字幕的规矩在 `tests/ios/tracks.mjs`，双语字幕单独查加 `EXTERNAL_ONLY=duet`，断断续续的线路加 `EXTERNAL_ONLY=ahead`（卡几回、开几条连接、每段内容、磁盘满、关了留不留东西），留着文件头的加 `EXTERNAL_ONLY=heads`。
-  Plex 在 `tests/plex.mjs`（假的 plex.tv 和 Plex 服务器在 `tests/plex/server.mjs`，故意严；步骤在 `tools/typecheck/src/plex.swift`）；文件夹当片库在 `tests/folder.mjs`（和放在 WebDAV 上的一段不差、拔硬盘、书签坏了、又大又深、怪名字、共享卡死；带上 `APP=<MAIN=folder 编出来的 app>` 连片库那一层一起查）；没有网时的那一套连着真的服务器走一遍在 `tests/offline.mjs`（先 `MAIN=offline bash tools/typecheck/check.sh`），规矩在 `tests/ios/kit.mjs`；追剧在 `tests/follow.mjs`（步骤在 `tools/typecheck/src/follow.swift`），哪一集算刚到的、哪天播的规矩在 `tests/ios/follow.mjs`；实时更新、处处已看、换另一份、遥控电视（一台真的登录着的假电视）在 `tests/live.mjs`（要一台 Emby 和一台 Jellyfin；Linux 上 libcurl 要带 WebSocket 支持）。
+  Plex 在 `tests/plex.mjs`（假的 plex.tv 和 Plex 服务器在 `tests/plex/server.mjs`，故意严；步骤在 `tools/typecheck/src/plex.swift`）；文件夹当片库在 `tests/folder.mjs`（和放在 WebDAV 上的一段不差、拔硬盘、书签坏了、又大又深、怪名字、共享卡死；带上 `APP=<MAIN=folder 编出来的 app>` 连片库那一层一起查）；没有网时的那一套连着真的服务器走一遍在 `tests/offline.mjs`（先 `MAIN=offline bash tools/typecheck/check.sh`；不写 `BASE` 的只走「只有片库的人」那一段，片库服务是假的），规矩在 `tests/ios/kit.mjs`；追剧在 `tests/follow.mjs`（步骤在 `tools/typecheck/src/follow.swift`），哪一集算刚到的、哪天播的规矩在 `tests/ios/follow.mjs`；实时更新、处处已看、换另一份、遥控电视（一台真的登录着的假电视）在 `tests/live.mjs`（要一台 Emby 和一台 Jellyfin；Linux 上 libcurl 要带 WebSocket 支持）。
 
 ### 界面语言（中文 / 英文，`Shared/L10n.swift`）
 

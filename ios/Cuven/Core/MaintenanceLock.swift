@@ -76,6 +76,9 @@ final class MaintenanceLock {
         return nil
     }
 
+    /// 正盖着：快捷指令、别的设备来叫放片的不听，不然底下出着声、停不掉
+    var isUp: Bool { overlay != nil }
+
     /// App 启动时调一次（CuvenApp.init）
     func start() {
         guard !started, !DemoData.enabled else { return }

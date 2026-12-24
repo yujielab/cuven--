@@ -171,6 +171,16 @@ final class PassPro {
         return (APIClient.base, false)
     }
 
+    /// 现在用的入口通不通。还没点播放、先备着时问：App 刚打开、信号还没醒的那几秒常常不通，不是入口的错，不记坏
+    func answers() async -> Bool {
+        let h = host
+        if DemoData.enabled || h == Self.directHost || isBad(h) { return true }
+        if let ok = okAt[h], Date().timeIntervalSince(ok) < 300 { return true }
+        guard await EdgeProbe.pingAll([h], timeout: 2.5)[h] != nil else { return false }
+        okAt[h] = Date()
+        return true
+    }
+
     /// 播放中入口出错：这个入口 10 分钟内不用、不参加优选，马上换上一轮排名里次优的（没有就是普通线路），
     /// 1 分钟后再从别的入口里重新选（播放器开着就等它关了）。base：出错的那一项用的 mediaBase().base；nil = 现在用的这个
     func markDown(base: String? = nil) {

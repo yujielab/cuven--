@@ -658,14 +658,14 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     /// 自己的另一台设备叫这台放（ExternalStore+Summon）。正一起看着、出着错的提示时不听
     func summoned(_ e: WatchEntry, model: AppModel) {
-        guard !WatchParty.shared.inRoom, !gaveUp, whenActive == nil, !(UIApplication.topViewController() is UIAlertController) else { return }
+        guard !MaintenanceLock.shared.isUp, !WatchParty.shared.inRoom, !gaveUp, whenActive == nil, !(UIApplication.topViewController() is UIAlertController) else { return }
         plog("asked to play by another device")
         resume(e, model: model)
     }
 
     /// 自己的另一台设备当遥控器：只认那台服务器上的、正在放的这一部
     func obey(_ o: EmbyClient.RemoteOrder, from server: String) {
-        guard let req = current, ExternalPath.server(of: req.path) == server, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
+        guard let req = current, ExternalPath.server(of: req.path) == server, !MaintenanceLock.shared.isUp, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
         plog("remote: \(o)")
         switch o {
         case .pause: p.pause()
@@ -1293,7 +1293,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         guard !DemoData.enabled, !isOpen, !WatchParty.shared.inRoom, NetworkAuto.shared.currentPath?.online != false else { return }
         if ExternalPath.isExternal(path) { return await ExternalPlayback.shared.ready(path, name: name) }
         if let have = nextPrefetch, have.path == path, Date().timeIntervalSince(have.at) < 240 { return }
-        guard let got = await Self.prefetch(path), !Task.isCancelled, !isOpen else { return }
+        // 入口这会儿不通的不备：真点播放时再问，该换的那时换
+        guard await PassPro.shared.answers(), let got = await Self.prefetch(path), !Task.isCancelled, !isOpen else { return }
         nextPrefetch = got
     }
 
