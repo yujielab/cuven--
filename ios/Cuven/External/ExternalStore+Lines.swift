@@ -185,14 +185,45 @@ extension ExternalStore {
 
 /// 图片管线（不在主线程上）问：这个地址是不是用户自己的服务器，是的话走哪个出口；取不到的歇多久
 enum ExternalImageTrust {
+    /// login：用户自己在这台服务器的登录（请求头），取图要登录的才用得上
+    typealias Door = (base: String, http: ExternalHTTP, login: [String: String])
+
     private static let lock = NSLock()
-    private nonisolated(unsafe) static var list: [(origin: String, http: ExternalHTTP)] = []
+    private nonisolated(unsafe) static var list: [(origin: String, http: ExternalHTTP, login: [String: String])] = []
     /// 没有这张图的（按地址）、让等一等的（按主机）：到什么时候为止不再要。只记在内存里
     private nonisolated(unsafe) static var resting: [String: Date] = [:]
+    /// 取图要登录的几台；带着登录去要也不给的，到什么时候为止不再带着试
+    private nonisolated(unsafe) static var locked: Set<String> = []
+    private nonisolated(unsafe) static var shut: [String: Date] = [:]
 
-    static func set(_ l: [(base: String, http: ExternalHTTP)]) {
-        let now = l.compactMap { b in URL(string: b.base).flatMap(origin).map { (origin: $0, http: b.http) } }
-        lock.lock(); list = now; if now.isEmpty { resting = [:] }; lock.unlock()
+    static func set(_ l: [Door]) {
+        let now = l.compactMap { b in URL(string: b.base).flatMap(origin).map { (origin: $0, http: b.http, login: b.login) } }
+        lock.lock()
+        // 登录可能换了：以前不给的再试一次
+        (list, shut) = (now, [:])
+        locked.formIntersection(now.map(\.origin))
+        if now.isEmpty { resting = [:] }
+        lock.unlock()
+    }
+
+    /// 取一张图。原版的 Emby、Jellyfin 不用登录就给；有的服务端要（空手去要回 401、403）：带上用户自己的登录再要一次，以后这台都直接带着。
+    /// 登录只写在请求头里，只发给这台服务器：不进网址，不进缓存，跳到别的主机时 ExternalHTTP 会去掉
+    static func fetch(_ url: URL, limit: Int) async -> (Data, HTTPURLResponse)? {
+        guard let o = origin(url), !isResting(url),
+              let (http, login, held, barred) = lock.withLock({ list.first { $0.origin == o }.map { ($0.http, $0.login, locked.contains(o), (shut[o] ?? .distantPast) > Date()) } }) else { return nil }
+        func ask(_ signed: Bool) async -> (Data, HTTPURLResponse)? {
+            var r = URLRequest(url: url)
+            if signed { for (k, v) in login { r.setValue(v, forHTTPHeaderField: k) } }
+            return try? await http.send(r, limit: limit)
+        }
+        func refused(_ r: HTTPURLResponse) -> Bool { r.statusCode == 401 || r.statusCode == 403 }
+        guard var got = await ask(held) else { return nil }
+        if !held, !barred, !login.isEmpty, refused(got.1), let again = await ask(true) {
+            got = again
+            lock.withLock { if refused(again.1) { shut[o] = Date().addingTimeInterval(600) } else if (200..<300).contains(again.1.statusCode) { locked.insert(o) } }
+        }
+        note(url, got.1)
+        return got
     }
 
     static func http(for url: URL) -> ExternalHTTP? {

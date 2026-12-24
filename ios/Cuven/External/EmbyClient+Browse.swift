@@ -616,7 +616,7 @@ extension EmbyClient {
 
     // MARK: 零碎
 
-    /// 图不用登录就能取，地址里不放令牌。要多宽的由用的地方改（ExternalImages.sized）
+    /// 图多半不用登录就能取，要登录的由取图的那头带上（ExternalImageTrust.fetch）：地址里不放令牌。要多宽的由用的地方改（ExternalImages.sized）
     func image(_ id: String, _ type: String, _ tag: String?, _ width: Int) -> String? {
         tag.map { "\(base)/Items/\(Self.escape(id))/Images/\(type)?tag=\(Self.escape($0))&maxWidth=\(width)&quality=90" }
     }

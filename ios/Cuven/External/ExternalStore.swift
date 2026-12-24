@@ -509,7 +509,7 @@ final class ExternalStore {
             fresh.userId = r.userId
             fresh.token = r.token
             fresh.policy = r.policy
-            if s.kind == .plex { trustImages() }          // 取图也用这个令牌
+            trustImages()          // 取图也用这个令牌
             return fresh
         }
         logins[s.id] = job
@@ -1027,14 +1027,16 @@ final class ExternalStore {
 
     /// 外接服务器上的海报：交给认得它、认得它证书的出口。每条线路都认：换线路以前画上的还写着原来的地址
     private func trustImages() {
-        var now: [String: ExternalHTTP] = [:], list: [(base: String, http: ExternalHTTP)] = []
+        var now: [String: ExternalHTTP] = [:], list: [ExternalImageTrust.Door] = []
         for (s, l) in servers.filter({ $0.kind != .folder }).flatMap({ s in s.routes.map { (s, $0) } }) {
             // Plex 的图要带令牌才给：换了令牌的重开一个
-            let token = s.kind == .plex ? secret(s.id).token : nil, key = "\(l.base) \(l.trusted ?? "") \(token.map(ExternalPath.hash) ?? "")"
+            let own = s.kind.isMediaServer ? secret(s.id).token : nil, token = s.kind == .plex ? own : nil, key = "\(l.base) \(l.trusted ?? "") \(token.map(ExternalPath.hash) ?? "")"
             let h = now[key] ?? pictures[key] ?? ExternalHTTP(base: l.base, login: nil, trusted: l.trusted)
             if s.kind == .plex, h.plex == nil { h.plex = PlexBridge(base: l.base, machine: s.serverId, user: s.userId, own: PlexIdentity.headers(Self.device, token: token)) }
             now[key] = h
-            list.append((l.base, h))
+            // Emby、Jellyfin 平时空着手要图，不给的才带上（ExternalImageTrust.fetch）
+            let login = s.kind == .plex || own?.isEmpty != false ? [:] : EmbyClient(kind: s.kind, base: l.base, transport: h, device: Self.device, userId: s.userId, token: own).headers
+            list.append((l.base, h, login))
         }
         for (k, h) in pictures where now[k] == nil { h.shutdown() }
         pictures = now
