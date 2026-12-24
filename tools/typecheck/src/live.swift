@@ -248,6 +248,14 @@ import Observation
         _ = await T.wait(10) { !rc.isStarting }
         try? await store.media(store.server(a.id)!) { c in if let s = try await c.screens().first { try await c.tell(.stop, on: s.id) } }
         ok(await T.wait(8) { rc.current == nil }, "那边停了，这边跟着", rc.current as Any)
+        // 遥控着的时候那台服务器移除了、要重新登录了：不再装作还在遥控
+        if let s = rc.screens?.first { await rc.start(on: s, at: 0) }
+        _ = await T.wait(10) { !rc.isStarting }
+        let held = rc.current != nil
+        store.status[a.id] = .failed(.signIn)
+        ok(await T.wait(5) { rc.current == nil && rc.problem == .notFound } && held, "服务器用不了了：遥控也停", [rc.current as Any, rc.problem as Any])
+        store.status[a.id] = .idle
+        try? await store.media(store.server(a.id)!) { c in if let s = try await c.screens().first { try await c.tell(.stop, on: s.id) } }
         // 叫了没动静的
         rc.patience = 1
         await rc.start(on: ExternalScreen(id: "nobody", name: "x", app: nil), at: 0)
@@ -267,7 +275,23 @@ import Observation
         _ = await order("?ItemIds=\(film)&PlayCommand=PlayNext")
         for q in ["/Pause", "/Unpause", "/Seek?SeekPositionTicks=90000000", "/Stop"] { _ = await order(q) }
         ok(await T.wait(6) { me.orders == ["pause", "resume", "seek(9.0)", "stop"] } && me.summons.count == 2, "暂停、接着放、跳、停；「排在下一个」的不理", [me.orders, me.summons.count] as [Any])
+        // 正一起看着、整屏锁着：不放，看到哪儿了也不能照它说的改
+        me.isSummonable = false
+        play.absorb([WatchEntry(path: path(quiet), name: "Dune.mkv", title: "沙丘", subtitle: nil, artwork: nil, position: 1200, duration: 9000, updated: Date(timeIntervalSinceNow: -86400))], dropping: [])
+        _ = await order("?ItemIds=\(quiet)&StartPositionTicks=0&PlayCommand=PlayNow"); await T.rest(1.5)
+        ok(me.summons.count == 2 && play.entry(path(quiet))?.position == 1200, "不听的时候：进度不动", play.entry(path(quiet)) as Any)
+        play.absorb([], dropping: [path(quiet)])
+        me.isSummonable = true
         told = await box("off")
+
+        // ── 页面开着时重新登录、换账户 ──
+        store.add(store.server(a.id)!, secret: store.secret(a.id))
+        ok(await T.wait(8) { live.isListening(a.id) }, "页面开着重新登录：接着听")
+        let mine = store.user!
+        store.signedIn("someone else")
+        ok(!live.isListening(a.id), "换了人：关掉")
+        store.signedIn(mine)
+        ok(await T.wait(8) { live.isListening(a.id) }, "又是自己：页面没动过也接着听")
 
         // ── 移除 ──
         live.hold(b.id)

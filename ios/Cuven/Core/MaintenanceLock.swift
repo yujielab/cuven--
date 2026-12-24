@@ -76,6 +76,9 @@ final class MaintenanceLock {
         return nil
     }
 
+    /// 整屏盖着：底下不能自己放起来（别的设备点名、快捷指令）
+    var isUp: Bool { overlay != nil }
+
     /// App 启动时调一次（CuvenApp.init）
     func start() {
         guard !started, !DemoData.enabled else { return }

@@ -656,9 +656,14 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
     }
 
-    /// 自己的另一台设备叫这台放（ExternalStore+Summon）。正一起看着、出着错的提示时不听
+    /// 这会儿听不听别的设备叫它放。正一起看着、出着错的提示时不听；整屏锁着（MaintenanceLock）时也不听：片子会在底下出声
+    var isSummonable: Bool {
+        !MaintenanceLock.shared.isUp && !WatchParty.shared.inRoom && !gaveUp && whenActive == nil && !(UIApplication.topViewController() is UIAlertController)
+    }
+
+    /// 自己的另一台设备叫这台放（ExternalStore+Summon）
     func summoned(_ e: WatchEntry, model: AppModel) {
-        guard !WatchParty.shared.inRoom, !gaveUp, whenActive == nil, !(UIApplication.topViewController() is UIAlertController) else { return }
+        guard isSummonable else { return }
         plog("asked to play by another device")
         resume(e, model: model)
         // 手上放着的就是这一部：换上之前会把现在的位置再记一遍，盖掉叫它去的那一处。分成几段的由 spread 定
@@ -668,7 +673,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 自己的另一台设备当遥控器：只认那台服务器上的、正在放（正要放）的这一部。
     /// 片源还没挂上时手上的是上一部，正在重新接时手上的那个马上要换掉：都不去动它，记下来等接上了照办
     func obey(_ o: EmbyClient.RemoteOrder, from server: String) {
-        guard let path = beganPath, ExternalPath.server(of: path) == server, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
+        guard let path = beganPath, ExternalPath.server(of: path) == server, !MaintenanceLock.shared.isUp, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
         plog("remote: \(o)")
         let attached = observedItem != nil && current?.path == path, fresh = attached && p.currentItem?.status == .unknown
         func go(_ on: Bool) {

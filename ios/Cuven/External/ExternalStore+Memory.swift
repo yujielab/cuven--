@@ -135,14 +135,15 @@ final class ServerMemory {
     // MARK: 扔
 
     func forget(_ id: String) {
-        let mark = "/\(id)/"
-        asking = asking.filter { !$0.key.contains(mark) }
-        if pages.contains(where: { $0.key.contains(mark) }) {
-            pages = pages.filter { !$0.key.contains(mark) }
+        // 只删这个 Cuven 账户的：这台设备上别的账户也加着同一台的，留着它的
+        let mark = "\(ExternalPath.hash(store.user ?? ""))/\(id)/"
+        asking = asking.filter { !$0.key.hasPrefix(mark) }
+        if pages.contains(where: { $0.key.hasPrefix(mark) }) {
+            pages = pages.filter { !$0.key.hasPrefix(mark) }
             DiskCache.save(pages, Self.file)
         }
-        if choices.contains(where: { $0.key.contains(mark) }) {
-            choices = choices.filter { !$0.key.contains(mark) }
+        if choices.contains(where: { $0.key.hasPrefix(mark) }) {
+            choices = choices.filter { !$0.key.hasPrefix(mark) }
             saveChoices()
         }
     }

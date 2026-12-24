@@ -646,6 +646,8 @@ final class Precache {
             let listed = ExternalPath.server(of: it.path).map { servers.contains($0) } ?? false
             guard let lost = listed ? gone(it.path, it.series) : true else { continue }
             if (it.gone == true) != lost { items[it.id]?.gone = lost ? true : nil }
+            // 是服务器移除了、换了人，不是一季下完了：不发「整季好了」那一条
+            if !listed, it.batch != nil { items[it.id]?.batch = nil }
             guard lost, !it.isWhole else { continue }
             if it.bytes <= 0, !listed || !Self.running(it.phase) {
                 remove(it.id)

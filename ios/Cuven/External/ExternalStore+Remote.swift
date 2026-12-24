@@ -112,7 +112,8 @@ final class ExternalRemote {
         } catch {
             let e = ExternalStore.plain(error)
             guard !Task.isCancelled, e != .cancelled else { return }
-            // 遥控着的偶尔问不到，下一次再说
+            // 遥控着的偶尔问不到，下一次再说。那台服务器已经移除了、要重新登录的，再问也问不到
+            if ExternalScreens.server(server) == nil { (current, isStarting) = (nil, false) }
             if current == nil { (screens, problem) = (screens ?? [], e) }
         }
     }

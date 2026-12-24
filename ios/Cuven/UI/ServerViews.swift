@@ -68,7 +68,7 @@ private struct ServerProblem: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 40)
-        .sheet(item: $signingIn, onDismiss: { if !ExternalStore.shared.needsHand(server) { retry() } }) { ExternalServerSheet(mode: .signIn($0)) }
+        .sheet(item: $signingIn, onDismiss: { if !ExternalStore.shared.needsHand(server) { retry() } }) { ServerSheet(mode: .signIn($0)) }
     }
 }
 

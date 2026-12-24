@@ -97,6 +97,13 @@ final class Gate: FolderGate, @unchecked Sendable {
         ok(saved.contains(id) && !saved.contains(top.path) && !saved.contains(top.path.replacingOccurrences(of: "/", with: "\\/")), "存着的名单里没有路径，也没有书签")
         let again = try await add(d)
         ok(again == id && store.servers.count == 1, "同一个再加一次还是一条")
+        // 退回老版本：它不认得文件夹、Plex，名单里有一条看不懂就整份读不出来
+        struct Old: Decodable { enum Kind: String, Decodable { case webdav, emby, jellyfin }; var id: String, kind: Kind }
+        func old() -> [Old]? { UserDefaults.standard.data(forKey: "cuven.external.servers.u1").flatMap { try? JSONDecoder().decode([Old].self, from: $0) } }
+        store.servers.append(ExternalServer(id: "nas00000", kind: .webdav, name: "NAS", base: "http://127.0.0.1:9/dav", username: "")); store.save()
+        ok(old()?.map(\.id) == ["nas00000"] && ExternalStore.stored("u1") == store.servers, "老版本还读得出别的几台，这一版读回来先后不变", (old() as Any, ExternalStore.stored("u1").map(\.id)))
+        store.servers.removeLast(); store.save()
+        ok(old() == nil && ExternalStore.stored("u1") == store.servers, "只剩文件夹也读得回来")
         _ = await T.wait(5) { store.status[id] == .idle }
 
         // ── 和云端、分享、下载都没有关系 ──

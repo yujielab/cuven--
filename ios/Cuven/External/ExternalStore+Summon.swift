@@ -5,7 +5,7 @@ import Foundation
 extension ExternalStore {
     /// 服务器说：放这一个条目，从 position 起
     func summoned(_ s: ExternalServer, _ item: String, at position: Double) async {
-        guard ready, let model, let uid = user, let r = try? await media(s, { try await $0.marks(of: [item]) }).list.first(where: { $0.item == item }) else { return }
+        guard ready, let model, let uid = user, PlayerCoordinator.shared.isSummonable, let r = try? await media(s, { try await $0.marks(of: [item]) }).list.first(where: { $0.item == item }) else { return }
         // 清单里还没有的先收进来：片名、是哪一季的都从那儿来
         let c = catalogs[s.id] ?? ExternalCatalog(), lacks = r.movie ? c.movie(item) == nil ? item : nil : r.show.flatMap { c.show($0) == nil ? $0 : nil }
         if let lacks {
@@ -13,7 +13,8 @@ extension ExternalStore {
             for t in found { catalogs[s.id, default: ExternalCatalog()].put(t, now: 0) }
         }
         _ = grow(s.id, [r])
-        guard user == uid, server(s.id) != nil, let cat = catalogs[s.id],
+        // 不听的话进度也不能动：等着的这会儿里可能开始一起看了
+        guard user == uid, PlayerCoordinator.shared.isSummonable, server(s.id) != nil, let cat = catalogs[s.id],
               var e = Self.entry(r, s.id, cat, model.playback.entries.values.filter { ExternalPath.server(of: $0.path) == s.id }) else { return }
         (e.position, e.updated, e.queued) = (max(0, position), Date(), nil)
         model.playback.absorb([e], dropping: [])
