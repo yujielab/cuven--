@@ -86,14 +86,14 @@ struct LibraryView: View {
                 }
                 .scrollIndicators(.hidden)
                 .ignoresSafeArea(edges: [.top, .horizontal])
-                .background(Color.black)
+                .pageGround()
                 .settledRefreshable {
                     await model.refreshAll(pulled: true)
                     // 下拉刷新以后重新按上映日期排（人就在最上面，不会跳）
                     joined = []
                 }
             }
-            .background(Color.black)
+            .pageGround()
             .toolbar(.hidden, for: .navigationBar)
             // 挂在导航栈的根内容上：推进详情页时根内容才算「不在屏上」，预告片跟着停
             .onAppear { trailer.setVisible(true) }

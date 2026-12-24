@@ -41,7 +41,7 @@ private struct ServerFrame<Content: View>: View {
             .ignoresSafeArea(edges: .horizontal)
             .modifier(ServerRefresh(action: refresh))
         }
-        .background(Theme.bg)
+        .pageGround()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.large)
     }

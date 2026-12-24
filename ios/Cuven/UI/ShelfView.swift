@@ -65,7 +65,7 @@ struct ShelfView: View {
             // 整页铺满（连同侧边那一列），网格留在安全区里
             .ignoresSafeArea(edges: .horizontal)
         }
-        .background(Theme.bg)
+        .pageGround()
         .background { if isDownloads { DownloadsWatch(value: $picks) } }
         .modifier(DropDownloadQuestion(entry: $dropping))
         .navigationTitle(shelf.title)

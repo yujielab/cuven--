@@ -217,7 +217,7 @@ struct SearchView: View {
                                 prompt: L("电影、剧集、年份"))
                     .searchFocused($searchFocused)
             }
-            .background(Theme.bg)
+            .pageGround()
             .navigationTitle(L("搜索"))
             // C13：顶层页用大标题，往上滚收成小标题
             .navigationBarTitleDisplayMode(.large)
@@ -273,7 +273,7 @@ private struct SearchContent: View {
         .scrollDismissesKeyboard(.immediately)
         // 整页铺满（连同侧边那一列）
         .ignoresSafeArea(edges: .horizontal)
-        .background(Theme.bg)
+        .pageGround()
         .task(id: "\(attempt)|\(q)") { await search.run(q, model) }
         // 搜着的时候片库才读好、又更新了：补进结果
         .onChange(of: model.titleKey) { _, _ in Task { await search.refresh(model) } }

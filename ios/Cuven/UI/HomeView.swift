@@ -50,12 +50,12 @@ struct HomeView: View {
                 }
                 .scrollIndicators(.hidden)
                 .modifier(OfflineWatch(gate: offline, edge: fullHeight * 0.5))
-                .background(Theme.bg)
+                .pageGround()
                 // 头图从屏幕最上沿、连同侧边那一列一起铺满（F6、S19）
                 .ignoresSafeArea(edges: [.top, .horizontal])
                 .settledRefreshable { await model.refreshAll(pulled: true) }
             }
-            .background(Theme.bg)
+            .pageGround()
             .toolbar(.hidden, for: .navigationBar)
         }
         .sheet(isPresented: $pairScanning) { PairScanSheet().environment(account).environment(\.colorScheme, .light) }

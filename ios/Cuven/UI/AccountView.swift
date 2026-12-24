@@ -1176,6 +1176,7 @@ struct AccountBackdrop: View {
                 .init(color: .black.opacity(0.45), location: 0.42),
                 .init(color: .black.opacity(0), location: 0.78),
             ], startPoint: .top, endPoint: .bottom)
+            Seal().allowsHitTesting(false)
         }
         .accessibilityHidden(true)
     }

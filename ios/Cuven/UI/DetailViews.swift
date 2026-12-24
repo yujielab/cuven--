@@ -35,7 +35,7 @@ struct YearView: View {
             // 整页铺满（连同侧边那一列），网格留在安全区里
             .ignoresSafeArea(edges: .horizontal)
         }
-        .background(Theme.bg)
+        .pageGround()
         .onAppear { if feed == nil { feed = ExternalMore.shared.feed(years: [year]) } }
         .navigationTitle(Text(verbatim: L("\(year) 年")))
         .navigationBarTitleDisplayMode(.large)

@@ -1037,7 +1037,7 @@ struct ShortsHomeView: View {
             .onChange(of: Self.sideColumn(ins), initial: true) { _, v in column = v }
             }
         }
-        .background(Color.black)
+        .pageGround()
         // 场景感知（用户要求）：进短剧，自己画的导航胶囊滑出去、淡掉；离开再回来
         .hidesNavChrome()
         .duoHidesTabBar()

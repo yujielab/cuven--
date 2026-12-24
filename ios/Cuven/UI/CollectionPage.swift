@@ -114,7 +114,7 @@ struct CollectionScaffold<Content: View>: View {
             // 一翻过去整页（头部连同那一列大卡）都要重算一遍，滑过大标题那一下会顿
             .modifier(CollectionBarTitle(title: title, threshold: bottom))
         }
-        .background(Color.black)
+        .pageGround()
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
     }

@@ -1463,12 +1463,13 @@ struct DetailScaffold<Episodes: View>: View {
                     VStack(spacing: 0) {
                         Color.clear.frame(height: heroH)
                         LinearGradient(colors: [palette.base, palette.deep], startPoint: .top, endPoint: .bottom)
+                            .overlay { Seal().allowsHitTesting(false).accessibilityHidden(true) }
                             .frame(height: max(600, fullH * 1.4))
                     }
                 }
             }
             .scrollIndicators(.hidden)
-            .background(palette.deep)
+            .pageGround(palette.deep)
             // 画面铺到状态栏、导航栏和侧边那一列底下（F6）；字和按钮还在安全区里（F7）
             .ignoresSafeArea(edges: [.top, .horizontal])
             // 字标粒子转场的进度（用户要求：跟着滚动走，停下就停在这一帧，往回滚原路倒回去）：
