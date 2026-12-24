@@ -112,16 +112,26 @@
     }, { threshold: .2 }).observe(view);
   }
 
-  // ── 开场：合着的手机掀开、立起来，只放一次；放不了（低电量模式不许自动播放）、不是从头看的，直接用静帧
+  // ── 开场：合着的手机掀开、亮起来，只放一次；放完换成静帧（同一个画面，更清楚）。
+  //    不是从头看的、浏览器不让自动放（低电量模式）、网慢等不来的：合着的淡掉，露出静帧
   const opening = $('.opening');
   if (opening) {
-    const done = () => $('.device img.sharp').decode().catch(() => {}).then(() => opening.remove());
-    if (scrollY > 40 || calm.matches || save) done();
+    const sharp = $('.device img.sharp'), gone = () => { opening.previousElementSibling.remove(); opening.remove(); };
+    let over = false;
+    const done = fade => {
+      if (over) return;
+      over = true;
+      removeEventListener('scroll', moved);
+      sharp.decode().catch(() => {}).then(() => { if (!fade) return gone(); opening.classList.add('off'); setTimeout(gone, 700); });
+    };
+    const moved = () => { if (scrollY > 40) done(true); };
+    if (scrollY > 40 || calm.matches || save || opening.ended) done(!opening.ended);
     else {
-      opening.addEventListener('ended', done, { once: true });
-      $('source:last-of-type', opening).addEventListener('error', done, { once: true });
-      opening.play().catch(done);
-      setTimeout(() => { if (!opening.currentTime) done(); }, 5000);
+      addEventListener('scroll', moved, { passive: true });
+      opening.addEventListener('ended', () => done(), { once: true });
+      $('source:last-of-type', opening).addEventListener('error', () => done(true), { once: true });
+      opening.play().catch(() => done(true));
+      setTimeout(() => { if (!opening.currentTime) done(true); }, 4000);
     }
   }
 
@@ -129,6 +139,14 @@
   const RING = '<svg viewBox="0 0 44 44" aria-hidden="true"><circle class="track" cx="22" cy="22" r="19"/><circle class="ring" cx="22" cy="22" r="19" pathLength="100"/><path class="i-pause" d="M16.5 15h3.6v14h-3.6zM23.9 15h3.6v14h-3.6z"/><path class="i-play" d="M18 14.6l12 7.4-12 7.4z"/><path class="i-again" d="M28.6 18.2A8 8 0 1 0 30 22M29.2 13.6v4.9h-4.9"/></svg>';
   const SAY = { playing: '暂停', paused: '播放', ended: '重新播放' };
   const clips = new Map();
+  /** 第一帧真的画出来了才撤掉封面：系统说“放了”的时候画面常常还没来，早撤一步就闪一下黑 */
+  const bare = c => {
+    let late = 0;
+    const off = () => { clearTimeout(late); if (!c.v.paused || c.v.ended) c.box.classList.add('on'); };
+    if (!c.v.requestVideoFrameCallback) return off();
+    c.v.requestVideoFrameCallback(off);
+    late = setTimeout(off, 1500);
+  };
   /** 有的片子横着、竖着各拍了一版（data-tall）：放它的那一格是竖的，就放竖的那一版。文件名后面多一个 -t */
   for (const v of $$('video.clip')) {
     const box = v.parentElement, c = { v, box, seen: 0, by: false, get name() { return v.dataset.clip + ('tall' in v.dataset && box.clientHeight > box.clientWidth * .95 ? '-t' : ''); } };
@@ -143,7 +161,7 @@
     const what = (box.closest('figure')?.querySelector('b') ?? box.closest('.portal,.tech-side')?.querySelector('h2,h3') ?? $('.tech-mid h3')).textContent;
     const is = s => { c.ctl.dataset.is = s; c.ctl.setAttribute('aria-label', `${SAY[s]}：${what}`); };
     is('paused');
-    c.go = () => { load(c); if (v.ended) v.currentTime = 0; v.play().then(() => box.classList.add('on'), () => { is('paused'); c.ctl.classList.add('ready'); }); };
+    c.go = () => { load(c); if (v.ended) v.currentTime = 0; v.play().then(() => bare(c), () => { is('paused'); c.ctl.classList.add('ready'); }); };
     c.ctl.addEventListener('click', () => { c.by = true; if (v.paused || v.ended) { c.stop = false; c.go(); } else { c.stop = true; v.pause(); } });
     v.addEventListener('playing', () => { is('playing'); ring(c); if (v.src.endsWith('-x.mp4')) $('.glow-say').hidden = false; });
     v.addEventListener('pause', () => is(v.ended ? 'ended' : 'paused'));

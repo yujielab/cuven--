@@ -19,6 +19,7 @@ const SAFE = {
   'x-content-type-options': 'nosniff',
   'tdm-reservation': '1',
   'tdm-policy': 'https://www.cuven.us/#rights',
+  'x-robots-tag': 'noai, noimageai',
   'referrer-policy': 'strict-origin-when-cross-origin',
   // cloudflareinsights：Cloudflare 自带的访问统计（域名设置里开着，自己插进页面的）
   'content-security-policy': "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",

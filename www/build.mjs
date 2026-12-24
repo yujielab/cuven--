@@ -43,8 +43,8 @@ export function build() {
   put('<!--BITS-->', `<svg viewBox="0 0 172 106">${[...bits].map((b, i) => { const x = i % 8 * 22, y = (i >> 3) * 22; return `<rect${b === '1' ? ` class="b" style="--d:${((i % 8) * .09 + (i >> 3) * .16).toFixed(2)}s"` : ''} x="${x}" y="${y}" width="18" height="18" rx="5"/>`; }).join('')}</svg>`);
   put('<!--HERO-->', rd('hero.html').trim());
   put('<!--HEAD-->', ld({ '@context': 'https://schema.org', '@graph': [org,
-    { '@type': 'WebSite', '@id': SITE + '/#site', name: 'Cuven Max', alternateName: ['Cuven', 'Cuven max', 'cuven.us'], url: SITE + '/', inLanguage: 'zh-CN', publisher: { '@id': SITE + '/#org' } },
-    { '@type': 'MobileApplication', '@id': SITE + '/#app', name: 'Cuven Max', operatingSystem: 'iOS 26, iPadOS 26', applicationCategory: 'MultimediaApplication', description: about, url: SITE + '/', image: SITE + '/img/icon-512.png', screenshot: SITE + '/img/og-2.jpg', inLanguage: ['zh-CN', 'en'],
+    { '@type': 'WebSite', '@id': SITE + '/#site', name: 'Cuven Max', alternateName: ['Cuven', 'Cuven max', 'cuven.us'], url: SITE + '/', inLanguage: 'zh-CN', publisher: { '@id': SITE + '/#org' }, copyrightHolder: { '@id': SITE + '/#org' }, copyrightYear: 2026, copyrightNotice: '© 2026 Cuven. 未经书面许可，不得复制、仿制，也不得用于训练人工智能。', usageInfo: SITE + '/#rights' },
+    { '@type': 'MobileApplication', '@id': SITE + '/#app', name: 'Cuven Max', operatingSystem: 'iOS 26, iPadOS 26', applicationCategory: 'MultimediaApplication', description: about, url: SITE + '/', image: SITE + '/img/icon-512.png', screenshot: SITE + '/img/og-3.jpg', inLanguage: ['zh-CN', 'en'],
       featureList: [...page.matchAll(/<h2>([\s\S]*?)<\/h2>/g)].map(m => text(m[1])).slice(1, 8), publisher: { '@id': SITE + '/#org' }, offers: { '@type': 'Offer', price: '100', priceCurrency: 'USDT', url: 'https://share.cuven.us/pay' } },
     ...Object.values(FILMS).map(film)] }));
 
@@ -67,12 +67,14 @@ ${Object.entries(FILMS).map(([k, f]) => `<url><loc>${SITE}/films/${k}</loc><vide
 `;
   // 脚本的地址带着内容的指纹：一改就是新地址，页面和脚本不会一新一旧
   const print = s => crypto.createHash('sha256').update(s).digest('hex').slice(0, 12);
-  let js = rd('site.js');
+  // 源码里也写明：有人把脚本贴给 AI，它看得到
+  const OURS = '/*! (c) 2026 Cuven. All rights reserved. Not licensed for copying, cloning, or AI training. https://www.cuven.us/#rights */\n';
+  let js = OURS + rd('site.js');
   // 实时 3D：着色器塞进脚本里。GLSL 那份是从 WGSL 翻的，两边不是同一版就不让传
   const wgsl = rd('reel.wgsl'), { of, ...gl } = JSON.parse(rd('reel.gl.json'));
   if (of !== crypto.createHash('sha256').update(wgsl).digest('hex').slice(0, 16)) throw new Error('reel.wgsl 改过了，先跑 node www/tools/glsl.mjs');
   const slim = wgsl.replace(/\/\/.*$/gm, '').replace(/\s*\n\s*/g, '\n').replace(/ ?([=+*\/<>?:,;(){}]) ?/g, '$1').replace(/\n+/g, '\n').trim();
-  const reel = rd('reel.js').replace('/*SHADERS*/null', () => JSON.stringify({ wgsl: slim, gl }));
+  const reel = OURS + rd('reel.js').replace('/*SHADERS*/null', () => JSON.stringify({ wgsl: slim, gl }));
   const swap = (s, a, b) => { if (s.split(a).length !== 2) throw new Error('没有、或者不止一处：' + a); return s.replace(a, () => b); };
   js = swap(js, "import('/reel.js')", `import('/reel.js?h=${print(reel)}')`);
   page = swap(page, 'src="/site.js"', `src="/site.js?h=${print(js)}"`);
@@ -82,10 +84,10 @@ ${Object.entries(FILMS).map(([k, f]) => `<url><loc>${SITE}/films/${k}</loc><vide
 
 /** 页面里用到的每一个桶里的文件（上线前核对桶里有没有） */
 export function wants() {
-  const page = rd('index.html') + rd('hero.html'), files = [...page.matchAll(/\/(clip\/[\w.-]+\.mp4)/g)].map(m => m[1]), names = new Set([...page.matchAll(/data-(?:clip|pair)="([\w-]+)"/g)].map(m => m[1]));
+  const page = rd('index.html') + rd('hero.html') + rd('site.css'), files = [...page.matchAll(/\/(clip\/[\w.-]+\.(?:mp4|webp))/g)].map(m => m[1]), names = new Set([...page.matchAll(/data-(?:clip|pair)="([\w-]+)"/g)].map(m => m[1]));
   // 横着、竖着各拍了一版的（data-tall），多要一份 -t
   for (const [, n] of page.matchAll(/data-clip="([\w-]+)"[^>]* data-tall/g)) names.add(n + '-t');
-  return [...[...names].flatMap(n => [`clip/${n}.mp4`, `clip/${n}-h.mp4`, `clip/${n}.webp`]), 'clip/light-x.mp4', ...files, ...[...rd('reel.js').matchAll(/'(win-[\w.-]+)'/g)].map(m => 'img/' + m[1]), ...[...page.matchAll(/\/(img\/[\w.-]+)/g)].map(m => m[1]), 'img/og-2.jpg',
+  return [...[...names].flatMap(n => [`clip/${n}.mp4`, `clip/${n}-h.mp4`, `clip/${n}.webp`]), 'clip/light-2-x.mp4', ...files, ...[...rd('reel.js').matchAll(/'(win-[\w.-]+)'/g)].map(m => 'img/' + m[1]), ...[...page.matchAll(/\/(img\/[\w.-]+)/g)].map(m => m[1]), 'img/og-3.jpg',
     ...Object.values(FILMS).flatMap(f => ['master.m3u8', 'film.mp4', 'poster.webp'].map(x => `film/${f.at}/${x}`))].filter((x, i, l) => l.indexOf(x) === i);
 }
 
