@@ -20,8 +20,8 @@ struct ExternalFilm: Sendable {
     /// 放不了的抛 unsupported。files：WebDAV 的文件；index：MKV 的索引从哪儿来（本机可能存着）；
     /// online：Cuven 在线找字幕的；decodes(是不是 AV1, 是不是只有杜比视界一种画面)：这台设备解不了就抛
     /// disc：光盘镜像里的正片在哪儿（本机可能存着）；known：放过的 MKV，索引在本机：不再读文件头。真去读时发现文件换过了，叫 changed(多大)；
-    /// heads：MP4 的文件头，看过一遍的存在本机
-    static func open(_ path: String, _ stream: ExternalStream, files: Bool, http: ExternalHTTP, transcoding: Bool, online: ExternalOnline? = nil,
+    /// heads：MP4 的文件头，看过一遍的存在本机；gloss：是综艺，没有中文字幕的要翻
+    static func open(_ path: String, _ stream: ExternalStream, files: Bool, http: ExternalHTTP, transcoding: Bool, online: ExternalOnline? = nil, gloss: ExternalGloss.Setup? = nil,
                      known: RemuxIndex? = nil, heads: RemuxHeads? = nil, changed: @escaping @Sendable (Int64) -> Void = { _ in },
                      disc look: (ExternalFileReader) async throws -> ExternalDisc = { try await ExternalDisc.open($0) },
                      index: (ExternalFileReader) async throws -> RemuxIndex, decodes: (Bool, Bool) throws -> Void) async throws -> ExternalFilm {
@@ -50,7 +50,7 @@ struct ExternalFilm: Sendable {
             let reel = ExternalReel(path: path, file: file, film: film, sidecars: sidecars, transcoding: transcoding,
                                     audioName: { ExternalTrackName.audio($0) },
                                     subtitleName: { ExternalTrackName.subtitle($0.name, lang: $0.lang, forced: $0.forced) },
-                                    chapters: stream.chapters.isEmpty ? disc?.chapters.map { ExternalChapter(kind: .chapter, start: $0) } ?? [] : stream.chapters)
+                                    chapters: stream.chapters.isEmpty ? disc?.chapters.map { ExternalChapter(kind: .chapter, start: $0) } ?? [] : stream.chapters, gloss: gloss)
             return ExternalFilm(reel: reel, entry: "master.m3u8", isHLS: true,
                                 video: Video(codecs: v.codecs, range: v.range, width: v.width, height: v.height, dvProfile: v.isDolbyVision ? v.dvProfile : nil))
         }
@@ -74,6 +74,12 @@ struct ExternalFilm: Sendable {
                 try await hears(mp4.audioPlayable)
                 let inside = mp4.tracks.filter { ["sbtl", "subt", "clcp"].contains($0.kind) }.map { $0.lang ?? "und" }
                 let beside = ExternalSubtitles.add(await found, from: online, to: await subtitles, inside: inside)
+                // 没有中文字幕的综艺：翻成中文的那条要一段一段地给，MP4 原样放做不到，改由引擎拆成分段放（画面只换封装）。拆不成的照旧
+                if let gloss, inside.isEmpty, mp4.dvProfile == nil, Engine.isAvailable, ExternalGloss.pick(nil, beside: beside, spoken: gloss.show.spoken) != nil,
+                   let engine = try? await Engine.open(file, name: "film.mp4") {
+                    if engine.speed >= 1.5, let film = try? await segmented(.engine(engine), engine.index, await subtitles, await found), film.reel.gloss != nil { return film }
+                    engine.close()
+                }
                 let texts = await ExternalSubtitles.texts(beside, beside: mp4, http: http, since: began)
                 if !texts.isEmpty { mp4 = try await RemuxMP4.inspect(notes, texts: texts) }
                 if notes.isNew, disc == nil { heads?.save(notes.head) }

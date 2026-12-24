@@ -29,6 +29,8 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     private var subtitles: [ExternalReel.Sidecar] { texts.list }
     /// 两种语言并成的那条
     private let duet: ExternalDuet?
+    /// 没有中文字幕的综艺，翻成中文的那条
+    let gloss: ExternalGloss?
     private let duration: Double?
     private let isList: Bool
 
@@ -58,17 +60,22 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
 
     /// single：主列表里只留第一档（原样转出来的那一档）。后面几档是给放不了 HDR 的设备的，带宽写得和第一档一样；
     /// 播放器要是挑中了它们，服务器得把整部重新编码一遍
-    /// texts：换音轨时接着用原来那一份取好的字幕
+    /// texts、glossed：换音轨时接着用原来那一份取好的字幕、翻好的
     init(http: ExternalHTTP, master: URL, headers: [String: String], token: String, single: Bool, subtitles: [ExternalReel.Sidecar] = [], duration: Double? = nil,
-         chapters: [ExternalChapter] = [], sounds: [ExternalStreamSound] = [], sound: Int? = nil, list: Bool = false, texts: SidecarTexts? = nil) {
+         chapters: [ExternalChapter] = [], sounds: [ExternalStreamSound] = [], sound: Int? = nil, list: Bool = false, texts: SidecarTexts? = nil,
+         gloss setup: ExternalGloss.Setup? = nil, glossed: ExternalGloss? = nil) {
         self.http = http
         self.master = master
         self.headers = headers
         self.single = single
         self.texts = texts ?? SidecarTexts(subtitles, http: http, duration: duration ?? 0)
-        let beside = self.texts.list
-        duet = ExternalDuet(nil, beside: beside, shown: ExternalReel.shown(ExternalReel.listed(beside), own: 0),
-                            spoken: sounds.sorted { ($0.index == sound ? -1 : $0.index) < ($1.index == sound ? -1 : $1.index) }.compactMap(\.lang))
+        let beside = self.texts.list, all = self.texts
+        let spoken = sounds.sorted { ($0.index == sound ? -1 : $0.index) < ($1.index == sound ? -1 : $1.index) }.compactMap(\.lang)
+        gloss = glossed ?? setup.flatMap { s in
+            guard case .beside(let j)? = ExternalGloss.pick(nil, beside: beside, spoken: s.show.spoken, sounds: spoken) else { return nil }
+            return ExternalGloss.make(GlossWritten(beside[j].lang, all, j), s, "x" + beside[j].lang)
+        }
+        duet = ExternalDuet(nil, beside: beside, shown: ExternalReel.shown(ExternalReel.listed(beside), own: 0), spoken: spoken)
         self.duration = duration
         self.chapters = chapters
         self.sounds = sounds
@@ -84,7 +91,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     }
 
     func close() async {
-        if sync({ closed = true; return !lent }) { texts.close() }
+        if sync({ closed = true; return !lent }) { texts.close(); gloss?.close() }
     }
 
     /// 取好的字幕，换音轨时交给下一份接着用：这一份关掉时不停它
@@ -122,7 +129,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     private func sync<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
 
     func respond(_ rel: String, query: String?, _ reply: ReelReply) async {
-        if rel.hasPrefix("x") || duet != nil && rel.hasPrefix("d0") { return await text(rel, reply) }
+        if rel.hasPrefix("x") || duet != nil && rel.hasPrefix("d0") || gloss != nil && rel.hasPrefix("z0") { return await text(rel, reply) }
         if rel.hasPrefix("y") { return await other(rel, reply) }
         if rel == ExternalChapters.file {
             do { return try await ExternalReel.send(ExternalChapters.json(sync { chapters }, duration: duration), "application/json", reply) } catch { return reply.abort() }
@@ -173,7 +180,10 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
                 }
                 if rel != "master.m3u8" { text = fragments.list(text, at: body.url ?? url) } else if single { text = Self.first(text) }
                 text = rewrite(text, at: body.url ?? url)
-                if rel == "master.m3u8" { text = ExternalReel.starting(add(text), query) }
+                if rel == "master.m3u8" {
+                    gloss?.warm(at: ExternalReel.start(query) ?? 0)
+                    text = ExternalReel.starting(add(text), query)
+                }
                 if text.contains("#EXTINF") { note(text) }
                 let out = Data(text.utf8)
                 began = true
@@ -281,12 +291,17 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         let voices = sounds.count > 1 && sounds.contains { $0.index == sound }
         let keeps = subtitles.isEmpty || (isList && text.contains("TYPE=SUBTITLES"))
         var list = ExternalReel.listed(subtitles)
-        if !keeps, let i = ExternalReel.shown(list, own: 0) {
+        if !keeps, gloss == nil, let i = ExternalReel.shown(list, own: 0) {
             list[i].isDefault = true
             // 先去取着：等播放器来要时多半已经有了
             if !subtitles[i].isPicture { texts.start(i) }
         }
         if !keeps, let duet { list.insert(duet.listed, at: duet.slot(own: 0)) }
+        if !keeps, gloss != nil {
+            var z = ExternalGloss.listed
+            z.isDefault = true
+            list.insert(z, at: 0)
+        }
         guard !keeps || voices else { return ExternalChapters.mark(text, chapters) }
         var out: [String] = [], added = false
         for line in text.components(separatedBy: "\n") {
@@ -352,9 +367,9 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         return nil
     }
 
-    /// x0.m3u8、x0/12.vtt；d0 是两种语言并成的那条
+    /// x0.m3u8、x0/12.vtt；d0 是两种语言并成的那条，z0 是翻成中文的那条
     private func text(_ rel: String, _ reply: ReelReply) async {
-        let parts = rel.dropFirst().split(separator: "/").map(String.init), both = rel.hasPrefix("d")
+        let parts = rel.dropFirst().split(separator: "/").map(String.init), kind = rel.prefix(1), both = kind != "x"
         guard let j = parts.first.flatMap({ Int($0.replacingOccurrences(of: ".m3u8", with: "")) }), subtitles.indices.contains(j) else { return await refuse(404, reply) }
         do {
             if parts.count == 1 {
@@ -363,12 +378,13 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
                 if end <= 0, !both, case .cues(let c)? = await texts.got(j, within: 10) { end = c.map(\.end).max().map { $0 + 60 } ?? 0 }
                 if end <= 0 { end = 6 * 3600 }
                 let n = max(1, Int((end / Self.step).rounded(.up)))
-                let list = (0..<n).map { k in "#EXTINF:\(String(format: "%.3f", min(Self.step, max(0.1, end - Double(k) * Self.step)))),\n\(both ? "d" : "x")\(j)/\(k).vtt" }
+                let list = (0..<n).map { k in "#EXTINF:\(String(format: "%.3f", min(Self.step, max(0.1, end - Double(k) * Self.step)))),\n\(kind)\(j)/\(k).vtt" }
                 let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:\(Int(Self.step))\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n" + list.joined(separator: "\n") + "\n#EXT-X-ENDLIST\n"
                 return try await ExternalReel.send(Data(out.utf8), "application/vnd.apple.mpegurl", reply)
             }
             guard parts.count == 2, let k = Int(parts[1].replacingOccurrences(of: ".vtt", with: "")), k >= 0 else { return await refuse(404, reply) }
-            let from = Double(k) * Self.step, (list, at) = both ? await ready(from, from + Self.step) : await ready(j, from, from + Self.step)
+            let from = Double(k) * Self.step, to = from + Self.step
+            let (list, at) = kind == "z" ? (await gloss?.cues(from: from, to: to) ?? [], await tick(Date().addingTimeInterval(5))) : both ? await ready(from, to) : await ready(j, from, to)
             try await ExternalReel.send(RemuxSubtitles.vtt(list.filter { $0.start < from + Self.step && $0.end > from }, clock: at), "text/vtt", reply)
         } catch { reply.abort() }
     }

@@ -298,8 +298,10 @@ actor ExternalReel: ReelService {
     private nonisolated let texts: SidecarTexts
     /// 两种语言并成的那条
     private nonisolated let duet: ExternalDuet?
-    /// 并那一条时读过的句子
-    private nonisolated let said = RemuxSubtitles.Book()
+    /// 没有中文字幕的综艺，翻成中文的那条
+    nonisolated let gloss: ExternalGloss?
+    /// 并那一条、翻那一条时读过的句子
+    private nonisolated let said: RemuxSubtitles.Book
     /// 默认开着的是旁边那几条里的哪一条
     private nonisolated let first: Int?
     /// 能不能在本机把 DTS / TrueHD 转成 AC-3
@@ -336,10 +338,14 @@ actor ExternalReel: ReelService {
     }
 
     init(path: String, file: ExternalFileReader, film: Film, sidecars: [Sidecar], transcoding: Bool,
-         audioName: (RemuxIndex.Audio) -> String, subtitleName: (RemuxIndex.Subtitle) -> String, chapters: [ExternalChapter] = [], head: RemuxHead? = nil) {
+         audioName: (RemuxIndex.Audio) -> String, subtitleName: (RemuxIndex.Subtitle) -> String, chapters: [ExternalChapter] = [], head: RemuxHead? = nil,
+         gloss setup: ExternalGloss.Setup? = nil) {
         self.chapters = chapters
         self.head = head
-        texts = SidecarTexts(sidecars, http: file.http, duration: film.index?.duration ?? 0)
+        let texts = SidecarTexts(sidecars, http: file.http, duration: film.index?.duration ?? 0)
+        self.texts = texts
+        let said = RemuxSubtitles.Book()
+        self.said = said
         self.path = path
         self.file = file
         self.film = film
@@ -351,18 +357,36 @@ actor ExternalReel: ReelService {
                                        hearingImpaired: s.hearingImpaired, isDefault: false, picture: s.format == .picture)
             }
             subs += Self.listed(sidecars)
-            let shown = Self.shown(subs, own: index.subs.count)
-            if let shown { subs[shown].isDefault = true }
             // 能放的几条音轨，默认的在前
             let main = RemuxPlaylist.defaultAudio(index, transcoding: transcoding), sounds = index.audio.enumerated().filter { !$0.element.commentary }.sorted { ($0.offset == main ? -1 : $0.offset) < ($1.offset == main ? -1 : $1.offset) }
-            duet = ExternalDuet(index, beside: sidecars, shown: shown, spoken: sounds.map(\.element.lang))
+            let spoken = sounds.map(\.element.lang)
+            gloss = setup.flatMap { s in
+                switch ExternalGloss.pick(index, beside: sidecars, spoken: s.show.spoken, sounds: spoken) {
+                case .inside(let i)?:
+                    return ExternalGloss.make(GlossWritten(lang: index.subs[i].lang) { _ in ExternalDuet.times(index, i).map(\.start) } read: {
+                        try await RemuxSubtitles.cues(index, sub: i, from: $0, to: $1, file, book: said) ?? []
+                    } near: { RemuxSubtitles.span(index, sub: i, from: $0, to: $1).map(file.holds) ?? false }, s, "s\(i)")
+                case .beside(let j)?: return ExternalGloss.make(GlossWritten(sidecars[j].lang, texts, j), s, "x" + sidecars[j].lang)
+                case nil: return nil
+                }
+            }
+            // 有翻的那条，就是一条中文都没有：默认开着的是它
+            let shown = gloss == nil ? Self.shown(subs, own: index.subs.count) : nil
+            if let shown { subs[shown].isDefault = true }
+            duet = ExternalDuet(index, beside: sidecars, shown: shown, spoken: spoken)
             if let duet { subs.insert(duet.listed, at: duet.slot(own: index.subs.count)) }
+            if gloss != nil {
+                var z = ExternalGloss.listed
+                z.isDefault = true
+                subs.insert(z, at: 0)
+            }
             first = shown.flatMap { $0 >= index.subs.count ? $0 - index.subs.count : nil }
             master = RemuxPlaylist.master(index, transcoding: transcoding, audioName: audioName, subtitles: subs)
         } else {
             master = ""
             first = nil
             duet = nil
+            gloss = nil
         }
     }
 
@@ -386,6 +410,7 @@ actor ExternalReel: ReelService {
         shelfOrder = []
         (blocks, pictures, captions) = ([:], [], [:])
         texts.close()
+        gloss?.close()
         encoding?.cancel()
         let open = feeds
         feeds = []
@@ -425,7 +450,7 @@ actor ExternalReel: ReelService {
         return list.replacingCharacters(in: r, with: list[r] + "\n#EXT-X-START:TIME-OFFSET=" + RemuxMath.fixed3(t))
     }
 
-    private static func start(_ query: String?) -> Double? {
+    static func start(_ query: String?) -> Double? {
         query.flatMap { URLComponents(string: "?" + $0)?.queryItems?.first { $0.name == "t" }?.value }.flatMap(Double.init).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
 
@@ -446,6 +471,8 @@ actor ExternalReel: ReelService {
         let reply = ReelOnce(to)
         do {
             guard !closed else { throw ExternalError.notFound }
+            // 从哪儿放起，那几分钟的先翻着
+            if rel == "master.m3u8", !reply.headOnly { gloss?.warm(at: Self.start(query) ?? 0) }
             if rel == "master.m3u8", !reply.headOnly, let index = film.index, let t = Self.start(query), let k = Self.segment(index, at: t), k > 0 {
                 if case .remux = film, !passes.contains(where: { $0.segment == k && !$0.failed }) { _ = begin(index, k, wants(index, k, video: true)) }
                 return try await Self.send(Data(Self.starting(try playlist("master", index), query).utf8), Self.m3u8, reply)
@@ -517,6 +544,10 @@ actor ExternalReel: ReelService {
         case "d":
             guard let duet, track == 0 else { throw ExternalError.notFound }
             try await Self.send(try await both(duet, index, k), "text/vtt", reply)
+        case "z":
+            guard let gloss, track == 0 else { throw ExternalError.notFound }
+            let (from, to) = RemuxSubtitles.window(index, k)
+            try await Self.send(RemuxSubtitles.vtt(await gloss.cues(from: from, to: to)), "text/vtt", reply)
         default:
             throw ExternalError.notFound
         }
@@ -535,7 +566,7 @@ actor ExternalReel: ReelService {
             guard index.audio.indices.contains(i) else { throw ExternalError.notFound }
             if name.first == "t" { activeRaw[i] = Date() }
             return RemuxPlaylist.audio(index, i, transcoding: transcoding)
-        case "s" where index.subs.indices.contains(i), "x" where sidecars.indices.contains(i), "d" where duet != nil && i == 0:
+        case "s" where index.subs.indices.contains(i), "x" where sidecars.indices.contains(i), "d" where duet != nil && i == 0, "z" where gloss != nil && i == 0:
             let dir = name
             return RemuxPlaylist.subtitles(index, transcoding: transcoding) { "\(dir)/\($0).vtt" }
         default:

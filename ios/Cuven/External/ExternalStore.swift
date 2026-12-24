@@ -155,6 +155,7 @@ final class ExternalStore {
         user = nil
         Self.owner = ""
         DiskCache.remove(ExternalShelf.file)
+        DiskCache.remove(Self.glossFolder)
         model?.setShelf(ExternalShelf())
     }
 

@@ -19,6 +19,7 @@ import { Dav } from './external/dav.mjs';
 import { WORDS, sup } from './external/caption.mjs';
 import * as Disc from './external/disc.mjs';
 import { ahead } from './external/ahead.mjs';
+import { gloss } from './external/gloss.mjs';
 
 const MAC = process.platform === 'darwin', LIB = process.env.CUVENTX_LIB && path.resolve(process.env.CUVENTX_LIB), VX = process.env.CUVENVX_LIB && path.resolve(process.env.CUVENVX_LIB);
 const HERE = path.dirname(fileURLToPath(import.meta.url)), EXT = path.join(HERE, '../ios/Cuven/External');
@@ -37,7 +38,7 @@ async function build() {
   if (process.env.EXTERNAL_BIN) return;
   const list = d => fs.readdirSync(d).filter(f => f.endsWith('.swift')).map(f => path.join(d, f));
   // 只有 App 里才有的那几个不编：界面、存储、系统的播放器。写回应的那个（ExternalRoute）要 Network 框架，Mac 上才有
-  const sources = [...list(EXT).filter(f => !(MAC ? /(External(Playback|Parts|More|Share|Gift|Shelf|Store(\+\w+)?|Browse|Cloud\w*|Pages|Pool\w*)|EmbyClient\+(State|Share))\.swift$/ : /(External(Playback|Parts|More|Share|Gift|Route|Shelf|Store(\+\w+)?|Browse|Cloud\w*|Pages|Pool\w*)|EmbyClient\+(State|Share))\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')), ...list(path.join(HERE, 'external')), path.join(EXT, '../Core/TitleText.swift')];
+  const sources = [...list(EXT).filter(f => !(MAC ? /(External(Playback|Parts|More|Share|Gift|SeenFilms|Shelf|Store(\+\w+)?|Browse|Cloud\w*|Pages|Pool\w*)|EmbyClient\+(State|Share))\.swift$/ : /(External(Playback|Parts|More|Share|Gift|SeenFilms|Route|Shelf|Store(\+\w+)?|Browse|Cloud\w*|Pages|Pool\w*)|EmbyClient\+(State|Share))\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')), ...list(path.join(HERE, 'external')), path.join(EXT, '../Core/TitleText.swift')];
   const r = await sh(swiftc, ['-swift-version', '5', '-Onone', '-module-name', 'external', '-module-cache-path', at('mc'), '-o', bin, ...sources,
     ...LIB ? ['-I', path.join(HERE, '../ios/Vendor/CuvenTx/include'), '-L', LIB, '-lCuvenTx', '-lm'] : [],
     ...VX ? ['-I', path.join(HERE, '../ios/Vendor/CuvenVx/include'), '-L', VX, '-lCuvenVx', '-lm', ...MAC ? [] : ['-lpthread']] : []], 300_000);
@@ -1300,9 +1301,10 @@ async function duet() {
   app.end(); dav.close();
 }
 
-const reading = () => ahead({ App, ok, sh, at, get, VX });
+const reading = () => ahead({ App, ok, sh, at, get, VX }), glossed = () => gloss({ App, Dav, ok, sh, at, get, cues, media_, srt, VX });
 if (process.env.EXTERNAL_ONLY === 'ahead') { await part(reading); finish(); }
 if (process.env.EXTERNAL_ONLY === 'duet') { await part(duet); finish(); }
+if (process.env.EXTERNAL_ONLY === 'gloss') { await part(glossed); finish(); }
 if (process.env.EXTERNAL_ONLY === 'heads') { await part(heads); finish(); }
 if (process.env.EXTERNAL_ONLY === 'tracks') { await part(tracks); finish(); }
 if (process.env.EXTERNAL_ONLY === 'online') { await part(online); finish(); }
@@ -1314,6 +1316,7 @@ if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await part(kept);
   await part(tracks);
   await part(duet);
+  await part(glossed);
   await part(heads);
   await part(reading);
   if (LIB) await part(sound);

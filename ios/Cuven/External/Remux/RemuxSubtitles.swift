@@ -8,6 +8,16 @@ struct RemuxCue: Codable, Equatable, Sendable {
     var text: String
     /// 接在时间后面的位置设置，空 = 没有
     var settings = ""
+
+    /// WebVTT 的写法换成纯文字
+    static func plain(_ text: String) -> String {
+        var out = "", tag = false
+        for ch in text {
+            if tag { tag = ch != ">" } else if ch == "<" { tag = true } else { out.append(ch) }
+        }
+        for (a, b) in [("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " "), ("&lrm;", ""), ("&rlm;", ""), ("&amp;", "&")] { out = out.replacingOccurrences(of: a, with: b) }
+        return out
+    }
 }
 
 /// 从视频分段里顺手留下来的一个字幕块（原样，单位和簇里的时间一样）
@@ -71,6 +81,19 @@ enum RemuxSubtitles {
         }
         book?.note(i, new)
         return SubtitleClean.clean(picks.flatMap { known[$0.at] ?? new[$0.at] ?? [] }, duration: index.duration, partial: true)
+    }
+
+    /// 从 from 到 to 开始的几句，在文件里从哪儿到哪儿（多半不超过）。一句都没有、说不出来的是 nil
+    static func span(_ index: RemuxIndex, sub i: Int, from: Double, to: Double) -> Range<Int64>? {
+        let p = index.subs[i].positions
+        var a = Int.max, b = 0
+        for n in stride(from: 0, to: p.count - 3, by: 4) where p[n + 3] >= 0 {
+            let t = index.seconds(p[n])
+            guard t >= from - 0.001, t < to else { continue }
+            a = min(a, index.segmentStart + p[n + 2])
+            b = max(b, index.segmentStart + p[n + 2] + 12 + p[n + 3] + 16384)
+        }
+        return a < b ? Int64(a)..<Int64(b) : nil
     }
 
     /// 从 RemuxSegment 留下来的块

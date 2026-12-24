@@ -50,6 +50,10 @@ struct CloudDataSheet: View {
             Purpose(title: L("快速添加"), kinds: [
                 Kind(icon: "square.grid.2x2.fill", title: L("与同一台服务器的用户共享"), lines: [L("影片编号"), L("影片名称和年份")]),
             ]),
+            // 用户要求 2026-12-24：没有中文字幕的综艺翻成中文（ExternalGloss、captions/worker.js）
+            Purpose(title: L("翻译综艺字幕"), kinds: [
+                Kind(icon: "captions.bubble.fill", title: L("没有中文字幕的综艺"), lines: [L("字幕文字，由 DeepL 和 Gemma 翻译"), L("节目编号"), L("译文不与你的账户关联")]),
+            ]),
             Purpose(title: L("一起看和分享"), kinds: [
                 Kind(icon: "film.stack.fill", title: L("分享的影片"), lines: [L("影片名称、简介和海报"), L("文件名、格式和大小"), L("字幕名称"), L("分享有效期")]),
                 Kind(icon: "key.fill", title: L("登录凭证"), lines: [L("分享专用的登录令牌")]),

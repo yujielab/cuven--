@@ -209,6 +209,9 @@ final class ExternalCloud {
         _ = await ask()
     }
 
+    /// 问过了，不愿意（或者后来关掉了）：和服务器有关的什么都不交
+    var isDeclined: Bool { !agreed && state.declined }
+
     private var isUnasked: Bool { agreed ? terms < Self.version && (state.passed ?? 0) < Self.version : !state.declined }
 
     /// 要交东西给云端之前（分享）：它记下同意了没有。刚点「同意」的那一下可能还在路上；again：它说没记着，再告诉它一次
@@ -1129,18 +1132,22 @@ enum ExternalCloudAPI {
         return URLSession(configuration: c)
     }()
 
-    /// 状态码（0 = 没连上）和回来的字节。换了账户的不发：手上是上一个人的东西
     static func send(_ user: String, _ method: String, _ path: String, _ body: Data?) async -> (Int, Data) {
-        guard !DemoData.enabled, !Hardening.blocksNetwork, let url = URL(string: Backend.watchBase + path) else { return (0, Data()) }
+        // 分享、交影片列表时云端要先连过去验一遍，慢的服务器得等一等
+        await reach(Backend.watchBase, user, method, path, body, seconds: method == "POST" && path == "/v1/shares" || method != "GET" && path.hasPrefix("/v1/pool/") ? 45 : 20)
+    }
+
+    /// 带着登录去问 base 那个服务，最多等 seconds 秒。回状态码（0 = 没连上）和回来的字节。换了账户的不发：手上是上一个人的东西
+    static func reach(_ base: String, _ user: String, _ method: String, _ path: String, _ body: Data?, seconds: Double) async -> (Int, Data) {
+        guard !DemoData.enabled, !Hardening.blocksNetwork, let url = URL(string: base + path) else { return (0, Data()) }
         for force in [false, true] {
             guard case .success(let token) = await TokenBroker.shared.token(force: force), TokenBroker.stored()?.userId == user else { return (0, Data()) }
-            // 分享、交影片列表时云端要先连过去验一遍，慢的服务器得等一等
-            var r = URLRequest(url: url, timeoutInterval: method == "POST" && path == "/v1/shares" || method != "GET" && path.hasPrefix("/v1/pool/") ? 45 : 20)
+            var r = URLRequest(url: url, timeoutInterval: seconds)
             r.httpMethod = method
             r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             r.setValue("application/json", forHTTPHeaderField: "Accept")
             // 改了什么，云端去叫别的设备来拿（CloudNudge），不叫这一台
-            r.setValue(device, forHTTPHeaderField: "X-Watch-Device")
+            if base == Backend.watchBase { r.setValue(device, forHTTPHeaderField: "X-Watch-Device") }
             if let body {
                 r.httpBody = body
                 r.setValue("application/json", forHTTPHeaderField: "Content-Type")

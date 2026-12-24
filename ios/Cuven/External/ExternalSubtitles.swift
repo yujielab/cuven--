@@ -113,13 +113,6 @@ enum ExternalSubtitles {
         return l == "zh" || l.hasSuffix("hans") ? 1 : l.hasPrefix("zh") || l.hasPrefix("yue") ? 2 : l.hasPrefix("en") ? 3 : 4
     }
 
-    /// WebVTT 的写法换成纯文字：文件里的字幕轨不认标签
-    private static func plain(_ c: RemuxCue) -> RemuxMP4.Text.Line {
-        var out = "", tag = false
-        for ch in c.text {
-            if tag { tag = ch != ">" } else if ch == "<" { tag = true } else { out.append(ch) }
-        }
-        for (a, b) in [("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " "), ("&lrm;", ""), ("&rlm;", ""), ("&amp;", "&")] { out = out.replacingOccurrences(of: a, with: b) }
-        return RemuxMP4.Text.Line(start: c.start, end: c.end, text: out)
-    }
+    /// 文件里的字幕轨不认标签
+    private static func plain(_ c: RemuxCue) -> RemuxMP4.Text.Line { .init(start: c.start, end: c.end, text: RemuxCue.plain(c.text)) }
 }

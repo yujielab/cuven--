@@ -31,6 +31,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | `pairing/` | 光学配对（Cuven 粒子码 CPC）：规范、Python 参考实现、训练与模型；后端在 security.cuven.us | [pairing/README.md](pairing/README.md) |
 | `vps/pass-pro/` | Cuven Pass Pro 加速节点：在 VPS 上一条命令装好 nginx 反向代理和分段缓存 | [vps/pass-pro/README.md](vps/pass-pro/README.md) |
 | `watch/` | 「一起看」房间服务（watch.cuven.us，Worker `cuven-watch`）：每个房间一个 Durable Object，同步播放、等缓冲、聊天、邀请落地页；「Cuven Max Cloud」：保管、监控用户授权的外接服务器，影片可以分享（一起看或单独发链接），由它转给没有那台服务器的人 | [watch/README.md](watch/README.md) |
+| `captions/` | 字幕翻译（captions.cuven.us，Worker `cuven-captions`）：没有中文字幕的综艺，把别的语言的字幕翻成简体中文；DeepL 直译，再由 Gemma 4 读懂、定稿 | [captions/README.md](captions/README.md) |
 | `tools/tv-deploy/` | 把 `web/` 的三个文件打进一个小 Worker，发布到 tv.cuven.us | 本文「部署」 |
 | `tools/typecheck/` | 在 Linux 上把 App 的片库、外接服务器、下载、云端同步那部分真的编一遍（苹果的框架用替身），半分钟；推送之前先过这个 | 本文「测试」 |
 | `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`、`web-play.mjs`、`web-pages.mjs`）、App 逻辑测试（`ios.mjs`、`watch-sim.mjs`）、App 外接影片库的测试（`external.mjs`、`emby.mjs`、`login.mjs`、`browse.mjs`、`webdav.mjs`、`remux*.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
@@ -97,6 +98,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
 | 账户与同步 | v1 | security.cuven.us（不在本仓库）；旧的 check.cuven.us 已下线（只摘了域名） |
 | 一起看 `watch/` | v4（迁移标签 v4：房间 + 收件箱 + 「Cuven Max Cloud」的保管处 + 快速添加的影片列表） | 上线的就是 v4（2026-12-23）。watch.cuven.us，Worker `cuven-watch`（2026-12-18 上线，同日加 @ 邀请），用 `watch/deploy.py` 发布；@ 邀请要账户服务的用户名和 `/v1/watch/invite`（同日上线） |
+| 字幕翻译 `captions/` | v1 | 还没上线。captions.cuven.us，Worker `cuven-captions` |
 
 ## iOS App「Cuven max」（`ios/`）
 
@@ -135,7 +137,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 ### Cuven Smart Library（外接影片库，`ios/Cuven/External/`）
 
 用户要求（2026-12-22）：「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。App 直接连用户自己的服务器，不经过片库服务，也不经过加速线路；
-没同意「Cuven Max Cloud」（见下面）时，服务器的地址、文件夹、文件名一概不发出去，要 Cuven 的服务帮忙的只有这几件：认片（发整理过的片名、年份或 TMDB 编号）、找在线字幕（见下面「字幕」）；认出了是哪一部的，再问 Apple TV 上的画面（TMDB 编号和 TMDB 上的片名、年份）、这部剧还能请求哪几季（只发 TMDB 编号）。
+没同意「Cuven Max Cloud」（见下面）时，服务器的地址、文件夹、文件名一概不发出去，要 Cuven 的服务帮忙的只有这几件：认片（发整理过的片名、年份或 TMDB 编号）、找在线字幕（见下面「字幕」）、把没有中文字幕的综艺翻成中文（见下面「综艺没有中文字幕」，不愿意接 Cuven Max Cloud 的不翻）；认出了是哪一部的，再问 Apple TV 上的画面（TMDB 编号和 TMDB 上的片名、年份）、这部剧还能请求哪几季（只发 TMDB 编号）。
 
 - **加一台**（`UI/ExternalServersView.swift`、`ExternalConnect.swift`）：填地址（没写协议、端口的自己试）→ 登录（WebDAV 是 Basic / Digest）→
   挑媒体库或文件夹（不挑 = 全部）。服务器证书是自签的，把指纹给人看过、点了信任才连；换了证书会再问。登录被拒的（密码不对、不让这台设备登录、被防火墙拦下）分开说，密码不对的不反复去试。加好一台直接打开它的页面（「数据分享」那张单子没问过的先问；一次加几台 Plex 的停在名单上）。加好、头一次打开它的页面时问一次有没有 Cuvee 协议的入口（`/cuvee/ws`，不登录），有就弹一张说明（`UI/ServerNotice.swift`）；没有的过三十天再问。
@@ -212,6 +214,10 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   文件旁边的（找到了在线的，就只当备用）→ 找来的别的语言。都清洗过（`Remux/SubtitleClean.swift`，和 Worker 的 `subClean` 同一套，改一边另一边也要改）；蓝光、DVD 的图形字幕（片子里的、旁边的 .sup）在本机认成文字（`Engine/EngineCaptions.swift`）。
   在线的由片库服务去找、对时间（`ExternalOnline.swift` 问 `/api/subs/ext`）。发过去的只有：TMDB / IMDb 编号、季和集、文件指纹（大小和头尾各 64 KB 加起来的一个数）、片长、帧率、片源种类（蓝光、网络版这类通用的词）、
   文件自己的字幕每句是什么时候（没有字）。打开影片时最多等列表 3 秒；下载的影片下完时也存一份。片库服务还没有这个接口时，和没有在线字幕一样。
+- **综艺没有中文字幕**（用户要求 2026-12-24「仅在综艺片并且没有中文字幕时生效」「直接从英文或其他语言字幕直接→中文」；`ExternalGloss.swift`，服务见 [captions/README.md](captions/README.md)）：菜单最前面多一条「简体中文-(智能)」，默认开着。
+  拿来翻的先找片子自带的、旁边的，再找在线找来的；同一处里先要节目自己的语言，再要英文。类型里有真人秀、脱口秀的才算综艺，节目本来就说中文的、文件名里写着「中字」这类（字幕多半压在画面上）的不算；电影和别的剧集不翻。
+  32 句一批，先回直译再回定稿，播放到哪儿就从那儿往后几分钟的先翻着；播放器要那一段时有定稿放定稿，没有就放直译，再没有放原文，不拖住画面。翻好的存在本机，再看、没有网都不用再问。
+  发过去的只有这几句话、是什么语言、节目的 TMDB 编号。片子自带的字幕，提前读的只用往前多存的那一截里已经有的，最多另读一批，不多占用户服务器的连接。旁边有字幕的 MP4 改由引擎拆成分段放（翻好一段给一段）。
 - **两种语言一起看**（`ExternalDuet.swift`）：影片有中文、又有原声（没有就英文）的文字字幕时，菜单里多一条「简体中文 + English」，排在它那条中文后面（系统的字幕菜单只按语言起名字，写的是「多语种」）；想一直看的，「我的」的「语言」里「首选字幕」选「双语」，没有双语的影片照样是平常的中文字幕。不翻译：两条现成的字幕在本机并起来，中文在上、原文在下，时间照中文的；选了才去取、才并，不耽误开播。取过的句子记着，先读中文再读原文，向服务器要的次数和两条分开看差不多。
   已经是双语的、图形的、对得上不到六成的不列；取来以后才知道对不上的只给中文。系统的菜单只按语言起名字，所以标成 `mul`。
   片库的影片也有这一条，由片库服务并（Stream v25.51，见「Stream Worker」）：App 要主列表时带上 `duo=1` 它才列。下载好的影片没网时不列（只存了一条字幕），选过双语的落回那条中文。

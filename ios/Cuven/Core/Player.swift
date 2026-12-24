@@ -270,6 +270,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         var external = false
         var converted = false
         var lan = false
+        /// 有翻成中文的那条字幕（ExternalGloss）
+        var glossed = false
     }
 
     /// 在后台 / 画中画盖在别的 App 上时出的错：回到前台再说
@@ -1116,6 +1118,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         s.external = true
         s.precached = r.local
         s.converted = r.converted
+        s.glossed = r.glossed
         // 刚才在这条线路上卡过，一打开就请服务器压小了的：起播要等它转，画面也低一档，说一声
         if PlayerLoadingOverlay.shared.isShowing, beganPath == req.path, ExternalPlayback.shared.isEased(req.path) { PlayerLoadingOverlay.shared.setNotice(Self.lighter) }
         // 取的这会儿关掉了的（beganPath 没了）：不开那个监听
@@ -1314,6 +1317,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 从本机代理放（预先缓存）：缓冲交给系统——下好的那截从本机读，不费流量
         let proxied = url.host == "127.0.0.1"
         item.preferredForwardBufferDuration = s.precached ? 0 : NetworkSpeed.ahead()
+        // 边放边翻字幕的：播放器要过的那一段改不了了，让它晚些来要，等得到定稿。片子照样往前存着（ExternalAhead），断一会儿网不怕
+        if s.glossed, !s.converted, TrackPrefs.subtitle != .off { item.preferredForwardBufferDuration = 25 }
         // 账户页「首选音轨 / 首选字幕」：和播放器读播放列表同时进行，通常赶在首帧之前挑好并选上（「自动」也选：
         // 字幕打开服务器标成默认的那条、音轨是片源默认的那条，不交给系统按手机语言挑；TrackPrefs.swift）。
         // 「自然」带上这一集的原声语种
