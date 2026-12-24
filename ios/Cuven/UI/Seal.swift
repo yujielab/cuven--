@@ -23,7 +23,7 @@ final class SealView: UIView {
             guard down != oldValue else { return }
             grounds = down.map {
                 var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-                UIColor($0).getRed(&r, &g, &b, &a)
+                UIColor($0).getRed(&r, green: &g, blue: &b, alpha: &a)
                 return (r, g, b)
             }
             laid = .zero
