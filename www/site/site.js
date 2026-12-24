@@ -10,7 +10,7 @@
 
   // ── 随滚动走的几处：位置只在版面变了的时候量一次，滚动时只算数
   const bar = $('#bar'), scenes = $$('[data-scene]').map(el => ({ el, kind: el.dataset.scene, last: {} }));
-  const darks = $$('[data-dark]').map(el => ({ el })), parts = $$('.bar-links a[href^="#"]').map(a => ({ a, el: $(a.hash) }));
+  const darks = $$('[data-dark],.portal').map(el => ({ el, wide: el.classList.contains('portal') })), parts = $$('.bar-links a[href^="#"]').map(a => ({ a, el: $(a.hash) }));
   // 浏览器认得滚动时间线的话，开场的淡出、标题的浮动写在 CSS 里，这里不管
   const native = CSS.supports('animation-timeline: scroll()');
   let vh = innerHeight, nav = 52, tick = 0;
@@ -43,7 +43,7 @@
       }
     }
     bar.classList.toggle('off', y > 4);
-    bar.classList.toggle('dark', darks.some(d => d.top <= y + nav && d.top + d.h > y + nav / 2));
+    bar.classList.toggle('dark', darks.some(d => !(d.wide && phone.matches) && d.top <= y + nav && d.top + d.h > y + nav / 2));
     let now = null;
     for (const p of parts) if (p.top <= y + vh * .45) now = p;
     for (const p of parts) if ((p === now) !== p.a.hasAttribute('aria-current')) p === now ? p.a.setAttribute('aria-current', 'true') : p.a.removeAttribute('aria-current');
@@ -175,6 +175,10 @@
   }, { rootMargin: '300% 100%' });
   for (const v of clips.keys()) { near.observe(v); watch.observe(v); far.observe(v); }
   document.addEventListener('visibilitychange', () => { for (const c of clips.values()) if (document.hidden) { if (!c.v.paused) { c.v.pause(); c.back = true; } } else if (c.back && !theater.open) { c.back = false; c.go(); } });
+
+  // ── 自己画的卡片：看得见才动
+  const arts = new IntersectionObserver(l => { for (const e of l) e.target.classList.toggle('on', e.isIntersecting && !calm.matches); }, { threshold: .35 });
+  for (const e of $$('.art')) arts.observe(e);
 
   // ── 横滑的卡片：两颗箭头，一次一张
   for (const g of $$('[data-gallery]')) {

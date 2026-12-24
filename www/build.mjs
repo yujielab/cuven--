@@ -38,6 +38,9 @@ export function build() {
   page = page.replace(/(<ol class="notes">)[\s\S]*?(<\/ol>)/, (_, a, b) => a + order.map((k, i) => `<li id="n${i + 1}">${notes.get(k)}</li>`).join('') + b);
   put('/*CSS*/', css);
   put('<!--MARK-->', mark);
+  // 「5 字节」：真的摆出 40 个比特（随手挑的一个编号）
+  const bits = [0x1b, 0x5e, 0xc7, 0x32, 0xad].map(x => x.toString(2).padStart(8, '0')).join('');
+  put('<!--BITS-->', `<svg viewBox="0 0 172 106">${[...bits].map((b, i) => { const x = i % 8 * 22, y = (i >> 3) * 22; return `<rect${b === '1' ? ` class="b" style="--d:${((i % 8) * .09 + (i >> 3) * .16).toFixed(2)}s"` : ''} x="${x}" y="${y}" width="18" height="18" rx="5"/>`; }).join('')}</svg>`);
   put('<!--HERO-->', rd('hero.html').trim());
   put('<!--HEAD-->', ld({ '@context': 'https://schema.org', '@graph': [org,
     { '@type': 'WebSite', '@id': SITE + '/#site', name: 'Cuven Max', alternateName: ['Cuven', 'Cuven max', 'cuven.us'], url: SITE + '/', inLanguage: 'zh-CN', publisher: { '@id': SITE + '/#org' } },
