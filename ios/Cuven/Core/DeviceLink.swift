@@ -104,9 +104,16 @@ final class DeviceLink {
     // MARK: 哪几部能送过去
 
     /// 菜单里要不要有这一项：有别的设备开着，或者最近一起开着过
-    func offers(_ path: String) -> Bool {
-        (!devices.isEmpty || Date().timeIntervalSince1970 - met < Self.lasting) && carries(path)
+    func offers(_ path: String) -> Bool { isMet && carries(path) }
+
+    /// 一季的海报：送的是接着该看的那一集。还不知道有哪几季的整部剧不行
+    func offers(season path: String) -> Bool {
+        guard isMet, !DemoData.enabled, !path.isEmpty, ExternalPath.isExternal(path) else { return isMet && !DemoData.enabled && !path.isEmpty }
+        guard let t = ExternalPath.tv(path), t.season != nil else { return false }
+        return ExternalStore.shared.server(t.server)?.kind.joinsCloud ?? ExternalShare.shared.isGift(path)
     }
+
+    private var isMet: Bool { !devices.isEmpty || Date().timeIntervalSince1970 - met < Self.lasting }
 
     /// 片库里的都行；自己服务器上的，那种服务器和 Cuven Max Cloud 有往来才行；朋友分享来的也行。
     /// 要放的是一部片、一集：一季、整部剧的不行，分成几段的、预告片不行

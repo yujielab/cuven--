@@ -48,8 +48,9 @@ export default ({ read, code, cut, ok, swift }) => {
     ok(phone.offers(dune) && phone.offers(mine7) && phone.offers("ext:dddddddd/x"), "片库里的、自己服务器上的都能送过去")
     ok(!phone.offers("ext:cccccccc/1") && !phone.offers("ext:aaaaaaaa/tv/9/1") && !phone.offers("ext:aaaaaaaa/split") && !phone.offers("ext:aaaaaaaa/extra") && !phone.offers("ext:eeeeeeee/1") && !phone.offers(""), "Plex、一季、分成几段的、花絮、不认识的服务器：没有")
     ok(phone.offers("ext:ffffffff/gift"), "朋友分享来的也行")
+    ok(phone.offers(season: "/tv/剧/S1") && phone.offers(season: "ext:aaaaaaaa/tv/9/1") && !phone.offers(season: "ext:aaaaaaaa/tv/9") && !phone.offers(season: "ext:cccccccc/tv/9/1"), "一季的海报也有：片库的、自己服务器上的；还不知道有哪几季的、Plex 的没有")
     phone.lost(); ok(phone.devices.isEmpty && phone.offers(dune), "它走了：菜单里还留着，点开教人怎么让它出现")
-    phone.clear(); ok(!phone.offers(dune), "换了人：不留")
+    phone.clear(); ok(!phone.offers(dune) && !phone.offers(season: "/tv/剧/S1"), "换了人：不留")
     air.meet()
 
     // ── 叫 iPad 放片库里的一部，当遥控器 ──

@@ -357,7 +357,7 @@ final class Sink: ReelReply, @unchecked Sendable {
         // 叫了没动静的
         rc.patience = 1
         await rc.start(on: ExternalScreen(id: "nobody", name: "x", app: nil), at: 0)
-        ok(await T.wait(8) { rc.current == nil && (rc.isSilent || rc.problem != nil) }, "没有动静：说一声", [rc.isSilent, rc.problem as Any])
+        ok(await T.wait(8) { rc.current == nil && (rc.trouble?.kind == .silent || rc.problem != nil) }, "没有动静：说一声", [rc.trouble as Any, rc.problem as Any])
         eyes.cancel()
 
         // ── 反过来：别的设备叫这台放 ──

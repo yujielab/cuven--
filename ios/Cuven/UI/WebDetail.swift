@@ -781,12 +781,19 @@ struct SeriesDetailView: View {
         return m?.year.map { String($0.prefix(4)) }
     }
 
+    /// 一季接着该看的那一集，不用点开这一页（长按海报「在其他设备上播放」）。没问到是 nil
+    static func upcoming(_ s: Series, _ model: AppModel) async -> EpisodeFile? {
+        guard let list = try? await APIClient.shared.episodes(seriesPath: s.path) else { return nil }
+        let files = list.sorted { ($0.ep ?? Int.max, $0.name) < ($1.ep ?? Int.max, $1.name) }
+        return nextUp(files: files, playback: model.playback, seriesPath: s.path).flatMap { up in files.first { $0.path == up.path } }
+    }
+
     /// 网页版 tvNextEp：没看过是第 1 集；看过就接着下一集（这一集没看完就还是这一集）；看到最后一集是「重看」
     fileprivate static func nextUp(files: [EpisodeFile], playback: PlaybackStore, seriesPath: String) -> SeriesNextUp? {
         guard let first = files.first else { return nil }
         let pick: (EpisodeFile, String)
         // 能接着放：本机记的，或者在别处看到一半的（外接的）
-        func partial(_ f: EpisodeFile) -> Bool { playback.mark(f, of: seriesPath).map { $0.position > 30 && $0.fraction < 0.95 } ?? false }
+        func partial(_ f: EpisodeFile) -> Bool { playback.half(f, of: seriesPath) != nil }
         if let (i, last) = playback.latest(files, of: seriesPath) {
             let f = files[i]
             // 排上了还没放过的、只看了几秒的：写「播放」
@@ -857,7 +864,7 @@ struct SeriesDetailView: View {
         guard let f = next?.file, ExternalRemote.offers(f.path) else { return nil }
         let title = current.displayTitle(model.seriesMetas[current.path]) + " · " + Self.badge(f)
         return {
-            ExternalRemoteHost.show(f.path, title: title, series: current.path, episode: f.ep, from: model.playback.resumePosition(f.path)) {
+            ExternalRemoteHost.show(f.path, title: title, series: current.path, episode: f.ep, from: model.playback.half(f, of: current.path)) {
                 if let i = files.firstIndex(of: f) { play(index: i) }
             }
         }
@@ -1196,7 +1203,7 @@ private struct SeriesEpisodeCard: View {
         if partial {
             Button(L("从头播放"), systemImage: "arrow.counterclockwise", action: restart)
         }
-        RemoteMenuItem(path: file.path, title: series.displayTitle(model.seriesMetas[series.path]) + " · " + SeriesDetailView.badge(file), series: series.path, episode: file.ep, play: play)
+        RemoteMenuItem(path: file.path, title: series.displayTitle(model.seriesMetas[series.path]) + " · " + SeriesDetailView.badge(file), series: series.path, episode: file.ep, at: model.playback.half(file, of: series.path), play: play)
         if ExternalStore.shared.canMark(file.path) {
             if !done { Button(L("标为已看"), systemImage: "checkmark.circle") { mark(true) } }
             if done || partial { Button(L("标为未看"), systemImage: "circle") { mark(false) } }

@@ -13,19 +13,51 @@ struct RemoteMenuItem: View {
     /// 哪一季的第几集
     var series: String? = nil
     var episode: Int? = nil
+    /// 看到哪儿了；没写的照这台记着的
+    var at: Double? = nil
     /// 在这台设备上放（「在此设备上继续」用）
     let play: () -> Void
 
     var body: some View {
         if ExternalRemote.offers(path) {
             Button(L("在其他设备上播放"), systemImage: Self.symbol(path)) {
-                ExternalRemoteHost.show(path, title: title, series: series, episode: episode, from: model.playback.resumePosition(path), here: play)
+                ExternalRemoteHost.show(path, title: title, series: series, episode: episode, from: at ?? model.playback.resumePosition(path), here: play)
             }
         }
     }
 
     /// 送得到自己别的设备上的画 iPhone 和 iPad，只有电视能放的画电视
     static func symbol(_ path: String) -> String { DeviceLink.shared.offers(path) ? "ipad.and.iphone" : "tv" }
+}
+
+/// 一季的海报上的那一项：接着该看的那一集。是哪一集，点了才去问分集。「继续观看」那张卡已经有正看着的那一集，不再出一项
+struct RemoteSeasonMenuItem: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.listsContinue) private var listed
+    let series: Series
+
+    var body: some View {
+        if !listed, DeviceLink.shared.offers(season: series.path) {
+            Button(L("在其他设备上播放"), systemImage: "ipad.and.iphone") { Task { await open() } }
+        }
+    }
+
+    private func open() async {
+        let model = self.model, season = series.path
+        guard let f = await SeriesDetailView.upcoming(series, model) else {
+            let a = UIAlertController(title: L("无法播放"), message: L("无法载入剧集。请稍后再试。"), preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: L("好"), style: .default))
+            UIApplication.topViewController()?.present(a, animated: true)
+            return
+        }
+        ExternalRemoteHost.show(f.path, title: series.displayTitle(model.seriesMetas[season]) + " · " + SeriesDetailView.badge(f), series: season, episode: f.ep,
+                                from: model.playback.half(f, of: season)) { [weak model] in
+            Task {
+                guard let model, let e = await DeviceLink.shared.entry(f.path, series: season, episode: f.ep, at: nil, length: nil) else { return }
+                PlayerCoordinator.shared.summoned(e, model: model)
+            }
+        }
+    }
 }
 
 struct ExternalRemoteSheet: View {

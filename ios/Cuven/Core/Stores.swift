@@ -165,6 +165,11 @@ final class PlaybackStore {
                           updated: at.map { Date(timeIntervalSince1970: $0) } ?? .distantPast, seriesPath: series, episode: f.ep)
     }
 
+    /// 一集看到一半的，看到第几秒（本机记的、服务器上记的，用新的）；没看过、看完了的是 nil
+    func half(_ f: EpisodeFile, of series: String) -> Double? {
+        mark(f, of: series).flatMap { $0.position > 30 && $0.fraction < 0.95 ? $0.position : nil }
+    }
+
     /// 这一季最近看的是哪一集（第几个文件、看到哪儿）
     func latest(_ files: [EpisodeFile], of series: String) -> (index: Int, entry: WatchEntry)? {
         var best = lastEpisode(of: series).flatMap { e in

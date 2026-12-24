@@ -269,6 +269,7 @@ struct SeriesMenuItems: View {
     var detail: Route? = nil
 
     var body: some View {
+        RemoteSeasonMenuItem(series: series)
         if let detail { DetailMenuButton(route: detail) }
         WatchlistMenuButton(key: series.path, kind: .series)
         ServerMenuItems(path: series.path)

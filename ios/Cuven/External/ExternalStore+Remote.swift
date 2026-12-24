@@ -191,7 +191,7 @@ final class ExternalRemote {
             guard current == nil else { return }
             there = there ?? []
             // 有自己别的设备可以挑：那台服务器连不连得上不要紧
-            problem = screens?.isEmpty == false ? nil : e
+            problem = isLinked && !DeviceLink.shared.devices.isEmpty ? nil : e
         }
     }
 
