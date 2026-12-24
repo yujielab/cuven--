@@ -801,10 +801,6 @@ final class AppModel {
         if let s = r.series { ownSeries = s }
         if let sm = r.seriesMetas { seriesPair.zh = sm }
         if let sm = r.seriesMetasEn { seriesPair.en = sm }
-        // 清过缓存的：下载好的那几部，资料照旁边存着的那一份（没有网也看得到）
-        for c in OfflineKit.shared.cards.values {
-            if let v = c.film, let m = c.meta, !v.isExternal, metaPair.pick(v.name, english: english) == nil { metaPair.put(m, for: v.name) }
-        }
         englishLoaded = english
         videos = mergedVideos()
         series = mergedSeries()
@@ -999,8 +995,18 @@ final class AppModel {
         } catch {
             if ownVideos.isEmpty, !isPadded, !libraryFetched {
                 isPadded = true
+                // 资料也照旁边存着的那一份。取到以前不放：片库随后就到的，会先闪一下只有这几部片的主页，头图也只从它们里挑
+                let english = ContentLanguage.current != nil, films = OfflineKit.shared.films
+                for c in OfflineKit.shared.cards.values {
+                    if let v = c.film, let m = c.meta, !v.isExternal, metaPair.pick(v.name, english: english) == nil { metaPair.put(m, for: v.name) }
+                }
                 videos = mergedVideos()
+                if !films.isEmpty {
+                    metas = mergedMetas(english: english)
+                    metaReady = metaReady || !metas.isEmpty
+                }
                 dataVersion &+= 1
+                if !films.isEmpty { Task { await self.resolveHeroes() } }
             }
             if videos.isEmpty { phase = .failed(FriendlyError.message(error)) } else if phase == .loading { phase = .ready }
             freezeFresh()   // 没连上：就按上次存下的片库算

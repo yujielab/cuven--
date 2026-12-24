@@ -519,13 +519,16 @@ struct AccountView: View {
                     .accessibilityHint(L("一集播完后自动播放下一集"))
                     .tint(.green)
             }
-            AccountDivider()
-            AccountRow(icon: "forward", title: L("自动跳过片头"), subtitle: L("自动跳过片头和前情提要")) {
-                Toggle(L("自动跳过片头"), isOn: $autoSkipIntro)
-                    .labelsHidden()
-                    .accessibilityHint(L("自动跳过片头和前情提要"))
-                    .tint(.green)
-                    .accessibilityIdentifier("account-skip-intro")
+            // 片头的标记是用户自己的服务器给的，片库的影片没有：没加过这样的服务器，开了也没有用，不列
+            if ExternalStore.shared.servers.contains(where: { $0.kind.isMediaServer }) {
+                AccountDivider()
+                AccountRow(icon: "forward", title: L("自动跳过片头"), subtitle: L("自动跳过片头和前情提要")) {
+                    Toggle(L("自动跳过片头"), isOn: $autoSkipIntro)
+                        .labelsHidden()
+                        .accessibilityHint(L("自动跳过片头和前情提要"))
+                        .tint(.green)
+                        .accessibilityIdentifier("account-skip-intro")
+                }
             }
             AccountDivider()
             // 流畅插帧（用户要求「自研管线和思路，最大化利用插帧」；「仅系统插帧」是先做的那一版，留着对比）：整行是一颗系统弹出菜单

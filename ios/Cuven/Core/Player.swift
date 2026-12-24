@@ -1319,7 +1319,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         guard !DemoData.enabled, !isOpen, !WatchParty.shared.inRoom, NetworkAuto.shared.currentPath?.online != false else { return }
         if ExternalPath.isExternal(path) { return await ExternalPlayback.shared.ready(path, name: name) }
         if let have = nextPrefetch, have.path == path, Date().timeIntervalSince(have.at) < 240 { return }
-        guard let got = await Self.prefetch(path), !Task.isCancelled, !isOpen else { return }
+        // 入口这会儿不通的不备：真点播放时再问，该换的那时换
+        guard await PassPro.shared.answers(), let got = await Self.prefetch(path), !Task.isCancelled, !isOpen else { return }
         nextPrefetch = got
     }
 

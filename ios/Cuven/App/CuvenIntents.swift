@@ -31,6 +31,7 @@ struct CuvenShortcuts: AppShortcutsProvider {
 extension AppModel {
     /// 接着放「继续观看」的头一部（没有网时是放得了的头一部）。没有的就停在主页
     func resumeFirst() {
+        guard !MaintenanceLock.shared.isUp else { return }
         let all = continueWatching, kept = NetworkAuto.shared.offline ? all.first { ExternalStore.shared.playsOffline($0.path) } : nil
         guard let e = kept ?? all.first else { return }
         PlayerCoordinator.shared.resume(e, model: self)

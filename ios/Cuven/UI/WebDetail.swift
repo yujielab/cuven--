@@ -981,8 +981,11 @@ struct SeriesDetailView: View {
         async let facts: Void = model.ensureSeriesMeta(now)
         do {
             let list = try await APIClient.shared.episodes(seriesPath: now.path)
+            guard !Task.isCancelled, current.path == now.path else { return }
             files = list.sorted { ($0.ep ?? Int.max, $0.name) < ($1.ep ?? Int.max, $1.name) }
         } catch {
+            // 换到别的季了：新的那一季正在取，不去说这一季没取成
+            guard !Task.isCancelled, current.path == now.path else { return }
             failed = L("无法载入剧集。\(FriendlyError.message(error))")
         }
         loading = false
