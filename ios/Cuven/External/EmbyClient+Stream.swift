@@ -63,7 +63,7 @@ extension EmbyClient {
         out.entry = key.first
         (out.tracks, out.picked) = (Self.tracks(s), picked)
         if can, converted == nil { out.convert = ExternalConversion { try await conversion(item, source, Self.limit($0)) } }
-        (out.hdr, out.rate) = (Self.isHDR(s), s.rate)
+        (out.range, out.rate) = (s.streams.first { $0.type == "Video" }?.range, s.rate)
         // 直链写在回应里的，过期了只能再问一次
         if !mine, join(s.direct) == url { out.renew = { join(try await pick(try await playback(item, source, first, quiet ? Self.noText : [:]), item, source).direct) } }
         return out
@@ -104,13 +104,6 @@ extension EmbyClient {
 
     /// 一秒最多多少 bit（ExternalEase）
     static func limit(_ cap: Int?) -> [String: Any] { cap.map { ["MaxStreamingBitrate": $0] } ?? [:] }
-
-    /// 画面是不是 HDR。服务器没写范围的（老的 Emby、没探过的）不知道
-    private static func isHDR(_ s: EmbySource) -> Bool? {
-        guard let r = s.streams.first(where: { $0.type == "Video" })?.range else { return nil }
-        if ["hdr", "hlg", "dovi", "dolby", "hyperloggamma"].contains(where: { r.contains($0) }) { return true }
-        return r.contains("sdr") ? false : nil
-    }
 
     private func hls(_ s: EmbySource) -> URL? { s.transcode.flatMap { $0.lowercased().contains(".m3u8") ? join($0) : nil } }
 
@@ -340,6 +333,11 @@ extension EmbyClient {
             if event == .stopped, let used { _ = try? await self.call("DELETE", "/Videos/ActiveEncodings", [("deviceId", self.device.id), ("playSessionId", used)], timeout: 15) }
             return wrong
         }.value
+    }
+
+    /// 要来的那一份转码不放了：叫服务器别转了
+    func quit(_ master: URL) async {
+        if let used = Self.session(master) { _ = try? await call("DELETE", "/Videos/ActiveEncodings", [("deviceId", device.id), ("playSessionId", used)], timeout: 15) }
     }
 
     /// 转码那一份自己的会话编号写在它的地址里

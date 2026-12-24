@@ -111,6 +111,8 @@ final class ExternalPlayback {
     private var granted: (path: String, cap: Int, master: URL, at: Date)?
     /// 答应了、可是转得比放得还慢的服务器：这次打开 App 不再请它压
     private var weak: Set<String> = []
+    /// 哪台服务器把哪种 HDR 压成普通画面，颜色对不对（ExternalShade 看过的）。杜比视界和 HDR10 它走的不是一条路，各记各的
+    private var shades: [String: Bool] = [:]
 
     private init() { Task.detached(priority: .utility) { ExternalAhead.sweep() } }
 
@@ -379,29 +381,51 @@ final class ExternalPlayback {
 
     /// 正在放的这一部，一秒只来得了 pace 个字节：请那台服务器压小一点。答应了是 true，播放器从头重开，拿到的就是那一份；
     /// 不让压、压了也没用、压完颜色不对的是 false，接着放原来的
-    func ease(_ path: String, pace: Double) async -> Bool {
+    func ease(_ path: String, pace: Double, at position: Double = 0) async -> Bool {
+        let job = Task<Bool, Error> { await asked(path, pace, position) }
+        if let done = try? await ExternalStore.first(job, within: 25) { return done }
+        // 它一直不回话：播放器等着的这会儿看门狗停着，断了也没人去接，不能一直等
+        job.cancel()
+        return false
+    }
+
+    private func asked(_ path: String, _ pace: Double, _ position: Double) async -> Bool {
         guard let id = ExternalPath.server(of: path), let server = ExternalStore.shared.server(id), let s = sessions.filter({ $0.path == path }).max(by: { $0.used < $1.used }) else { return false }
         slow = (id, server.base, ExternalStore.shared.trips.net, pace, Date())
-        guard let cap = cap(path, s.opened.stream) else { return false }
+        let f = s.opened.stream, key = Self.shade(id, f)
+        guard let cap = cap(path, f, looked: false), f.hdr == false || shades[key] != false else { return false }
         // 本来就在转码的，慢的是它转得慢：线路没量出来，别的片子不照这个压
         if (s.reel as? ExternalRelay)?.isLate == true { slow = nil }
         // 早早备好的下一集是照原画开的：到时候重新开
         for o in sessions where o !== s && o !== reporting && ExternalPath.server(of: o.path) == id { end(o) }
-        guard let master = (try? await s.opened.stream.convert?.eased(cap)) ?? nil else {
+        guard let master = (try? await f.convert?.eased(cap)) ?? nil else {
             // 它不肯的，别的片子也不一打开就问：真卡了再说
             slow = nil
             return false
         }
-        guard sessions.contains(where: { $0 === s }) else { return false }
+        if f.hdr != false, shades[key] == nil {
+            let plain = await ExternalShade.look(master, s.opened.http, f.access, at: position)
+            if let plain { shades[key] = plain }
+            guard plain == true, !Task.isCancelled else {
+                Perf.log("external: the smaller stream keeps the original's colour tags, not used")
+                // 刚才看的时候它已经转起来了
+                if let c = s.client { Task { await c.quit(master) } }
+                return false
+            }
+        }
+        guard !Task.isCancelled, sessions.contains(where: { $0 === s }) else { return false }
         granted = (path, cap, master, Date())
         return true
     }
 
-    /// 这一份要请服务器压到多少；放得动的、压不了的是 nil。朋友分享来的走的是云端，不在这儿管
-    private func cap(_ path: String, _ f: ExternalStream) -> Int? {
+    private static func shade(_ id: String, _ f: ExternalStream) -> String { id + "|" + (f.range ?? "") }
+
+    /// 这一份要请服务器压到多少；放得动的、压不了的是 nil。朋友分享来的走的是云端，不在这儿管。
+    /// looked：HDR 的要看过它压出来颜色对才算
+    private func cap(_ path: String, _ f: ExternalStream, looked: Bool = true) -> Int? {
         guard ExternalEase.isOn, f.convert != nil, let slow, !weak.contains(slow.server), ExternalPath.server(of: path) == slow.server, let server = ExternalStore.shared.server(slow.server), server.kind.isMediaServer,
               server.base == slow.base, ExternalStore.shared.trips.net == slow.net, Date().timeIntervalSince(slow.at) < 7200, !ExternalShare.shared.isBorrowed(path),
-              ExternalEase.keepsColor(server.kind, hdr: f.hdr), let need = f.need else { return nil }
+              !looked || f.hdr == false || shades[Self.shade(slow.server, f)] == true, let need = f.need else { return nil }
         return ExternalEase.cap(need: need, pace: slow.pace)
     }
 

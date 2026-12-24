@@ -2321,7 +2321,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 self.turn(to: found, from: req, at: at)
                 return
             }
-            let agreed = await ExternalPlayback.shared.ease(req.path, pace: pace)
+            let agreed = await ExternalPlayback.shared.ease(req.path, pace: pace, at: self.capturePosition() ?? self.startPosition(req) ?? 0)
             guard gen == self.reloadGen else { return }
             guard agreed else {
                 plog("nothing lighter to play")

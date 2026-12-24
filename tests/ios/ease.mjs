@@ -125,7 +125,7 @@ struct ExternalTwin { struct Found { var twin: ExternalTwin }; var path: String 
     func hasReserve(_ path: String) -> Bool { reserve }
     func isLate(_ path: String) -> Bool { late }
     func isEased(_ path: String) -> Bool { small }
-    func ease(_ path: String, pace: Double) async -> Bool { paces.append(pace); return agrees }
+    func ease(_ path: String, pace: Double, at: Double) async -> Bool { paces.append(pace); return agrees }
     func uneased(_ path: String, late l: Bool = false) { dropped += 1; weary = l ? 1 : 0; late = false }
 }
 @MainActor final class WatchParty { enum Phase { case none, watching }; static let shared = WatchParty(); var phase = Phase.none; func holdForSystem() {} }

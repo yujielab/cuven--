@@ -567,8 +567,8 @@ struct ExternalStream: Sendable {
     var convert: ExternalConversion?
     /// 网速撑不住，请它压到一秒这么多 bit 以内的（ExternalEase）。换音轨时照旧
     var cap: Int?
-    /// 画面是不是 HDR、一秒多少 bit（服务器说的）；没说的是 nil
-    var hdr: Bool?
+    /// 画面的动态范围（EmbyTrack.range 的写法）、一秒多少 bit，服务器说的；没说的是 nil
+    var range: String?
     var rate: Int64?
     /// 外挂的、或服务器能给出文字的字幕
     var subtitles: [ExternalStreamSubtitle] = []

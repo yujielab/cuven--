@@ -55,13 +55,16 @@ enum ExternalEase {
             return pace
         }
     }
-
-    /// 压过以后颜色还对不对。HDR 的画面压成普通的，要先换算颜色：Jellyfin、Plex 装好就会；Emby 的要主人另外开，
-    /// 没开的压出来颜色是错的，又问不出来它开没开，所以不压
-    static func keepsColor(_ kind: ExternalKind, hdr: Bool?) -> Bool { kind != .emby || hdr == false }
 }
 
 extension ExternalStream {
+    /// 画面是不是 HDR。服务器没写范围的（老的 Emby、没探过的）不知道
+    var hdr: Bool? {
+        guard let range else { return nil }
+        if ["hdr", "hlg", "dovi", "dolby", "hyperloggamma"].contains(where: { range.contains($0) }) { return true }
+        return range.contains("sdr") ? false : nil
+    }
+
     /// 平均一秒要几个字节。压过的照说好的算；有的（远端的文件）服务器不说多大，照它说的码率
     var need: Double? {
         if let cap { return Double(cap) / 8 }

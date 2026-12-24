@@ -91,6 +91,11 @@ export function plexServer(L, S, account) {
     }
     if (/^\/library\/metadata\/\d+\/(thumb|art|clearLogo)\/\d+$/.test(p)) { r.writeHead(200, { ...base, 'content-type': 'image/jpeg' }); return r.end('raw ' + p); }
 
+    // 转出来的一段：头里的参数集写着 BT.709（ExternalShade 看的就是它）
+    const made = /^\/video\/:\/transcode\/universal\/session\/1\/base\/(index\.m3u8|header|\d+\.m4s)$/.exec(p)?.[1];
+    if (made) return r.writeHead(200, base), r.end(made === 'index.m3u8' ? '#EXTM3U\n#EXT-X-MAP:URI="header"\n#EXTINF:30,\n00000.m4s\n#EXTINF:30,\n00001.m4s\n#EXT-X-ENDLIST\n'
+      : made === 'header' ? Buffer.concat([Buffer.from('avcC'), Buffer.from('01640028ffe1001c67640028acd9405005bb016a020202800000030080000019078c18cb01000468ef8fcb', 'hex')]) : Buffer.alloc(64));
+    if (p === '/video/:/transcode/universal/start.m3u8') return sessions.get(a.get('X-Plex-Session-Identifier'))?.hls ? (r.writeHead(200, base), r.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nsession/1/base/index.m3u8\n')) : end(400);
     if (!/json/.test(h.accept ?? '')) { r.writeHead(200, { 'content-type': 'text/xml' }); return r.end('<?xml version="1.0"?><MediaContainer size="0"/>'); }
     // 列表：照 X-Plex-Container-* 切
     const page = (l, { key = 'Metadata', more = {} } = {}) => {
@@ -155,7 +160,6 @@ export function plexServer(L, S, account) {
       const how = direct ? 'directplay' : 'transcode';
       return end(200, { MediaContainer: { size: 1, generalDecisionCode: direct ? 1000 : can ? 1001 : 2000, directPlayDecisionCode: direct ? 1000 : 3000, transcodeDecisionCode: direct ? undefined : can ? 1001 : 2000, Metadata: [{ ...i, Media: [{ ...v, selected: true, Part: [{ ...f, decision: how, selected: true }] }] }] } });
     }
-    if (p === '/video/:/transcode/universal/start.m3u8') return sessions.get(a.get('X-Plex-Session-Identifier'))?.hls ? (r.writeHead(200, base), r.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nsession/1/base/index.m3u8\n')) : end(400);
     // 改的
     const writes = m => S.old ? q.method === 'GET' : q.method === m;
     if (writes('POST') && p === '/:/timeline') {

@@ -58,6 +58,13 @@ final class Sink: ReelReply, @unchecked Sendable {
     }
     static func text(_ rel: String) async -> String { String(data: await get(rel), encoding: .utf8) ?? "" }
 
+    /// 头（fMP4 的）
+    static func head() async -> Data {
+        let m = await text("master.m3u8"), v = m.split(separator: "\n").last { !$0.hasPrefix("#") }.map(String.init) ?? ""
+        guard let u = await text(v).components(separatedBy: "#EXT-X-MAP:URI=\"").dropFirst().first?.prefix(while: { $0 != "\"" }) else { return Data() }
+        return await get(u.hasPrefix("/") ? String(u) : "/e//" + v.dropFirst(4).prefix { $0 != "?" }.split(separator: "/").dropLast().joined(separator: "/") + "/" + u)
+    }
+
     /// 照主列表放头几秒：写的码率，真的一秒多少 bit
     static func play() async -> (said: Int, real: Double) {
         let m = await text("master.m3u8"), said = m.components(separatedBy: "BANDWIDTH=").dropFirst().compactMap { Int($0.prefix { $0.isNumber }) }.max() ?? 0
@@ -116,7 +123,6 @@ final class Sink: ReelReply, @unchecked Sendable {
         T.ok(ExternalEase.cap(need: 7.5e6, pace: 4e6) == 20_000_000 && ExternalEase.cap(need: 7.5e6, pace: 1e6) == 6_000_000 && ExternalEase.cap(need: 7.5e6, pace: 1e4) == 1_000_000, "压到这个网速的七成半以内；再慢也有一档")
         T.ok(ExternalEase.cap(need: 1e6, pace: 2e6) == nil && ExternalEase.cap(need: 1e6, pace: 1.1e6) == 5_000_000 && ExternalEase.cap(need: 1.5e5, pace: 1e5) == nil, "放得动的不压；少不了三成的不压")
         T.ok(ExternalEase.pace(need: 100, played: 60, took: 80) == 75 && ExternalEase.pace(need: 100, played: 90, took: 80) == 95 && ExternalEase.pace(need: 100, played: -20, took: 80) == 50 && ExternalEase.pace(need: 100, played: 60, took: 80, jumped: true) == 50, "一秒来了多少")
-        T.ok(!ExternalEase.keepsColor(.emby, hdr: true) && !ExternalEase.keepsColor(.emby, hdr: nil) && ExternalEase.keepsColor(.emby, hdr: false) && ExternalEase.keepsColor(.jellyfin, hdr: true) && ExternalEase.keepsColor(.plex, hdr: true), "Emby 上的 HDR 不压")
         T.ok(([.server(429), .refused, .limited, .forbidden, .signIn, .denied, .blocked, .challenged, .unsupported("av1"), .cancelled, .untrusted("x"), .localNetworkDenied] as [ExternalError]).allSatisfy { !ExternalTwin.helps($0) } && !ExternalTwin.helps(nil), "服务器不让的不换")
     }
 
@@ -279,10 +285,22 @@ final class Sink: ReelReply, @unchecked Sendable {
         }
         ok(await still.ease(big, pace: 2_000_000 / 8 * 0.6), "还是卡：再压一档")
         ok(await open(big) == 1_000_000, "一兆", still.opened(big)?.stream.cap as Any)
-        // 这条线路上的下一部，一打开就是压过的；Emby 上的 HDR 不压
+        // 这条线路上的下一部，一打开就是压过的
         ok(await open(next) != nil, "下一部不用再卡一遍")
-        ok(await open(hdr) == nil || ka != .emby, "Emby 上的 HDR 照原画放：压出来的颜色不对")
-        ok(still.opened(hdr)?.stream.hdr == true && still.opened(big)?.stream.hdr != true, "服务器说的 HDR 认得")
+        // HDR 的先看它真给的画面标着什么颜色：测试用的 Jellyfin 会换算，这台 Emby 没开（压出来还标着 PQ）
+        ok(await open(hdr) == nil && still.opened(hdr)?.stream.hdr == true && still.opened(big)?.stream.hdr != true, "HDR：没看过它压出来什么样，先照原画放", still.opened(hdr)?.stream.range as Any)
+        _ = await set("")
+        let fair = await still.ease(hdr, pace: (still.need(hdr) ?? 1) * 0.5, at: 8)
+        ok(fair == (ka == .jellyfin), "颜色换算过的才用")
+        await T.rest(1)
+        let after = await set("")
+        let looked = after.lastIndex { $0.contains("/hls") }, quit = after.lastIndex { $0.contains("ActiveEncodings") }
+        ok(looked != nil && (fair || quit ?? -1 > looked!), "只看了一眼；不用的叫它停下", after.suffix(6))
+        ok((await open(hdr) != nil) == fair, "用的换过去，不用的还是原画")
+        if fair { let x = await Sink.play(), tagged = ExternalShade.isPlain(await Sink.head()); ok(x.real > 100_000 && tagged, "放得出来，画面标着普通颜色", x) }
+        _ = await set("")
+        let twice = await still.ease(hdr, pace: (still.need(hdr) ?? 1) * 0.4, at: 8), asks = await set("")
+        ok(twice == fair && !asks.contains { $0.contains("/hls") }, "看过的不用再看，不白叫它转", asks)
         UserDefaults.standard.set(false, forKey: ExternalEase.key)
         ok(await open(next) == nil, "设置里关了：原画")
         UserDefaults.standard.removeObject(forKey: ExternalEase.key)
