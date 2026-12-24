@@ -354,6 +354,7 @@ ${cut(sg, 'enum SignatureExpiry {')}`]);
     pip.inPiP = true; pip.loadToken = 7; pip.beganPath = "新点的"; pip.current = .init(path: "小窗里的"); pip.player = .init(currentItem: 1)
     pip.cancelLoading()
     ok(pip.loadToken == 8 && !pip.closed, "画中画里点了取消：正在准备的那一部作废，过几秒不会自己放起来")
+    ok(pip.beganAs == (nil, nil) && pip.turnNumber == 7, "说给别的设备听的也是小窗里这一部，不是取消了的那一集；遥控取消了的那一部的，管不到它")
     ok(pip.beganPath == "小窗里的" && pip.observed == 1 && pip.startedPlaying && TrackMemory.shared.keys == ["小窗里的"], "小窗里还是原来那一部，按得动；选过的音轨字幕也照它的")
     ok(PlayerSkip.shared.path == "小窗里的" && pip.trackWatch.on == nil, "「跳过片头」跟回小窗里这一部")
     (pip.aside, pip.external) = (("小窗里的", true, "它的片源", true, true, 9), false)
@@ -381,7 +382,8 @@ static func plog(_ s: String) {}
     let trackWatch = Watch()
     var aside: (path: String, external: Bool, source: String?, convert: Bool, bypass: Bool, picks: Int?)?
     var source: String?, serverConvert = false, bypassPrecache = false
-    struct Req { var path: String }
+    struct Req { var path: String; var seriesPath: String? = nil; var episode: Int? = nil }
+    var turnNumber = 6, beganAs: (series: String?, episode: Int?) = ("新点的那部剧", 4)
     var tapAt: Date, startedPlaying: Bool, closed = false, inPiP = false, controller: VC?, loadToken = 0
     var player: AV?, current: Req?, beganPath: String?, trackPicks: Int? = 1, observed: Int?, external = false
     func observe(_ i: Int) { observed = i }

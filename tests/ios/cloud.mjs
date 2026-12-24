@@ -470,7 +470,7 @@ struct RequestStatus { ${cut(code('Cuven/Core/Requests.swift'), 'static func key
 final class UserDefaults { nonisolated(unsafe) static var standard = UserDefaults(); var all: [String: Any] = [:]
     func data(forKey k: String) -> Data? { all[k] as? Data }; func string(forKey k: String) -> String? { all[k] as? String }; func object(forKey k: String) -> Any? { all[k] }
     func set(_ v: Any?, forKey k: String) { all[k] = v }; func removeObject(forKey k: String) { all[k] = nil } }
-@MainActor enum Keychain { static func get(account: String) -> Data? { Phone.now.keys[account] }; static func set(_ d: Data, account: String) -> Bool { Phone.now.keys[account] = d; return true }; static func delete(account: String) { Phone.now.keys[account] = nil } }
+enum Keychain { static func get(account: String) -> Data? { MainActor.assumeIsolated { Phone.now.keys[account] } }; static func set(_ d: Data, account: String) -> Bool { MainActor.assumeIsolated { Phone.now.keys[account] = d }; return true }; static func delete(account: String) { MainActor.assumeIsolated { Phone.now.keys[account] = nil } } }
 @MainActor enum ExternalVault { static func load(_ u: String, _ id: String) -> ExternalSecret? { Phone.now.secrets[u + id] }; static func save(_ s: ExternalSecret, _ u: String, _ id: String) { Phone.now.secrets[u + id] = s } }
 enum DiskCache { static func load<T>(_ t: T.Type, _ n: String) -> T? { nil } }
 @MainActor enum Prompt { static var answer = true, asked = 0 }

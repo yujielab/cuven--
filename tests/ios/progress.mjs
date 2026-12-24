@@ -228,7 +228,7 @@ ${cut(st, 'func replaced(_ req: PlayRequest)')}
   const res = cut(pl, 'private func resolve(_ req: PlayRequest');
   ok(/r\.status == 404, r\.info\?\.error == "moved" \{[\s\S]{0,260}throw PlayError\.removed/.test(res) && res.indexOf('error == "moved"') < res.indexOf('if isMKV { return await hlsSource'),
     '服务器说文件不在片库里了：不当成网络不好去重试');
-  ok(/case \.removed = e \{ replace\(req\); return true \}/.test(cut(pl, 'private func alertIfPermanent(')) && /self\.play\(now, model: model\)\s*self\.resumeOverride = position/.test(cut(pl, 'private func replace(')),
+  ok(/case \.removed = e \{ replace\(req\); return true \}/.test(cut(pl, 'private func alertIfPermanent(')) && /self\.play\(now, model: model\)\s*\(self\.resumeOverride, self\.turnNumber\) = \(position, turn\)/.test(cut(pl, 'private func replace(')),
     '换成了哪一份就接着放哪一份，位置照旧');
 
   // 自己服务器上的那一份打不开，换到别处去放：没开播的才换，原来那几套恢复照旧（怎么挑在 tests/live.mjs）

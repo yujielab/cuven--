@@ -45,8 +45,8 @@ struct RemoteSeasonMenuItem: View {
     private func open() async {
         let model = self.model, card = series, listed = self.listed
         let found = (try? await ExternalStore.first(Task { await Self.upcoming(card, only: listed, model) }, within: 8)) ?? nil
-        // 等着的这会儿里人已经在看别的了：不盖上去
-        guard PlayerCoordinator.shared.onScreen == nil else { return }
+        // 等着的这会儿里人已经在看（正在打开）别的了：不盖上去。小窗里放着的不算
+        guard PlayerCoordinator.shared.isInPictureInPicture || PlayerCoordinator.shared.showing == nil else { return }
         guard let (s, f) = found else {
             let a = UIAlertController(title: L("无法播放"), message: L("无法载入剧集。请稍后再试。"), preferredStyle: .alert)
             a.addAction(UIAlertAction(title: L("好"), style: .default))
@@ -62,14 +62,15 @@ struct RemoteSeasonMenuItem: View {
         }
     }
 
-    /// 海报上的是最新那一季，人可能还看着前面的：几季（几处的同一季）里找最近看过的那一季，看完了的接下一季。
+    /// 海报上的是最新那一季，人可能还看着前面的：几季（几处的同一季）里找最近看过的那一季，看完了的接下一季（特别篇不接；
+    /// 片库里没写第几季的当第 1 季）。
     /// only：「继续观看」里一张卡就是一季，照它的来
     private static func upcoming(_ card: Series, only: Bool, _ model: AppModel) async -> (Series, EpisodeFile)? {
         let key = model.showKey(card), all = only ? [card] : model.series.filter { model.showKey($0) == key }.flatMap { model.sources(of: $0) }
             .filter { DeviceLink.shared.offers(season: $0.path) }.sorted { $0.seasonSlot < $1.seasonSlot }
         var s = all.compactMap { x in model.playback.lastEpisode(of: x.path).map { (season: x, at: $0.updated) } }.max { $0.at < $1.at }?.season ?? card
         var f = await SeriesDetailView.upcoming(s, model)
-        if let e = model.playback.lastEpisode(of: s.path), e.path == f?.path, e.fraction >= 0.9, let next = all.first(where: { $0.seasonSlot > s.seasonSlot }) {
+        if let e = model.playback.lastEpisode(of: s.path), e.path == f?.path, e.fraction >= 0.9, let next = all.first(where: { $0.seasonSlot < .max && $0.seasonSlot > max(1, s.seasonSlot) }) {
             (s, f) = (next, await SeriesDetailView.upcoming(next, model))
         }
         return f.map { (s, $0) }

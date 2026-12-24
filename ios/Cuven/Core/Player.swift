@@ -505,7 +505,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             loadToken += 1
             stopRecovery()
             if let item = player?.currentItem, let cur = current {
-                beganPath = cur.path
+                // 又是另一次播放了：遥控刚才那一部的，管不到小窗里这一部
+                if beganPath != cur.path { turnNumber += 1 }
+                (beganPath, beganAs) = (cur.path, (cur.seriesPath, cur.episode))
                 startedPlaying = true
                 trackPicks = nil                     // 音轨、字幕照人选的，不再对一遍
                 TrackMemory.shared.begin(trackKeys(cur))
@@ -1668,7 +1670,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         guard let p = player, let item = p.currentItem, ObjectIdentifier(item) == id else { return }
         // 落到的地方差一点点也算没动过（见 saveProgress）
         if let r = current, p.currentTime().seconds.isFinite { savedAt = (r.path, p.currentTime().seconds) }
-        if hold, p.rate == 0 { recovered(held: true) } else { p.play() }
+        // 跳着的这会儿里被别的设备叫停了的（carry）：也停在那儿
+        if hold || pausedAt == .distantPast, p.rate == 0 { recovered(held: true) } else { p.play() }
     }
 
     /// 播到一半断了（网络断、片源出错）：和状态 failed 一样处理（同一个 item 只处理一次）
