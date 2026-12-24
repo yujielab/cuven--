@@ -272,7 +272,7 @@ html:not(.gl) .made{display:none}
 .why .blue{background:linear-gradient(150deg,#0a2bff,#0b7bff);color:#fff;--mute:rgba(255,255,255,.84)}
 .why .blue b{color:#fff}
 .why .back{grid-column:1/-1;align-items:center;justify-content:center;gap:30px;min-height:0;padding:92px 40px 88px;background:radial-gradient(120% 150% at 50% 118%,#0b5cff,#0a2bb8 34%,#050b24 68%,#000);color:#fff;--mute:rgba(255,255,255,.8);text-align:center}
-.why .back strong{width:100%}
+.why .back strong,.why .back>p{width:100%}
 .why .back strong small:only-child{display:block;font-size:64px;line-height:84px;color:#fff}
 .why .back p{max-width:660px;font-size:17px;line-height:31px;text-wrap:balance}
 .why .back b{color:#fff}
