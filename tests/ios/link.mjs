@@ -192,6 +192,15 @@ export default ({ read, code, cut, ok, swift }) => {
     air.deaf = true; await rest(30); await r.stop(); await rest(40); air.deaf = false; air.meet(); ok(await till { tv.showing == nil }, "按的停也是"); await off()
     await on(dune, 100); r.silence = (5, 5); air.deaf = true; await rest(100); ok((await r.handOver())?.path == dune && tv.showing != nil, "点了「在此设备上继续」：手机先放"); await rest(40); air.deaf = false; air.meet(); ok(await till { tv.showing == nil }, "它一回来就停：不会两台一起放"); await off()
 
+    // 叫它放的那一句没送到：它一回来就补说。那边的人正看着别的，不把别的当成这一部
+    tv.show("/ram/别的.mkv"); (r, eyes) = sheet(dune); await rest(40); r.silence = (5, 5); air.deaf = true; await r.start(on: onPad, at: 100); await rest(60); air.deaf = false; pad.heard(["t": "cast", "from": "phone", "do": "ask", "k": 100_000]); await rest(20); ok(r.isStarting && r.current?.playing?.title == "沙丘", "它说的是自己在放的：不算")
+    var calls = tv.summons.count; air.meet(); ok(await till { tv.showing?.path == dune }, "补说了一遍：放的是这一部"); tv.showing?.isStarting = false; ok(await till { !r.isStarting && r.current != nil }, "遥控得动"); same(tv.summons.count - calls, 1, "只放一次"); await off()
+    // 它听到了，回话却没到：补说的那一遍不重新打开
+    (r, eyes) = sheet(dune); await rest(40); calls = tv.summons.count; await r.start(on: onPad, at: 100); air.phoneUp = false; _ = await till { tv.showing != nil }; tv.showing?.isStarting = false; tv.showing?.at = 130; phone.lost(); await rest(40); air.phoneUp = true; air.meet()
+    ok(await till { !r.isStarting && Int(r.position(at: Date())) >= 130 }, "一连上就知道它已经放着了"); same(tv.summons.count - calls, 1, "没有从头再打开一遍"); await off()
+    // 没等到、说了没有动静以后：它回来了也不忽然放起来
+    (r, eyes) = sheet(dune); await rest(40); calls = tv.summons.count; air.deaf = true; await r.start(on: onPad, at: 100); ok(await till { r.trouble?.kind == .silent }, "一直没有动静：说一声"); air.deaf = false; air.meet(); await rest(120); same(tv.summons.count - calls, 0, "那以后不再补说"); await off()
+
     // ── 手机锁着的那会儿 iPad 接着放、关了：从真的停着的那一处接 ──
     await on(dune, nil); tv.showing?.at = 60; _ = await till { Int(r.position(at: Date())) >= 60 }; phone.lost(); air.phoneUp = false; tv.showing = nil; air.padUp = false; await rest(60)
     for m in [mine, theirs] { m.playback.entries[dune] = entry(dune, 4800) }; air.phoneUp = true; phone.found([]); ok(await till { r.current == nil }, "解锁时它已经不在了"); air.padUp = true; air.meet()

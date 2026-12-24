@@ -115,7 +115,8 @@ final class ExternalRemote {
     @ObservationIgnored private var parted: (id: String, turn: Int)?
     @ObservationIgnored private var answered = Date.distantPast
     @ObservationIgnored private var word = DeviceLink.Word()
-    /// 这一次叫它放的，放起来过没有（放起来以后再「正在打开」，是它自己接下一集）
+    /// 这一次叫它放的：那一句它回了没有；放起来过没有（放起来以后再「正在打开」，是它自己接下一集）
+    @ObservationIgnored private var isTaken = false
     @ObservationIgnored private var ran = false
     /// 正问着能不能把这一部交给云端
     @ObservationIgnored private var isAsking = false
@@ -275,11 +276,13 @@ final class ExternalRemote {
         if let now = current {
             // 叫它做这一下以前说的不算
             guard now.isOwn, now.id == id, w.reply >= asked else { return }
-            c = now
+            // 还没回「放」那一句，先回了后面的：那一句没送到，说的是它自己在放的
+            guard isTaken || w.reply == asked else { return }
+            (isTaken, c) = (true, now)
         } else {
             // 点开时它正放着的就是这一部，或者刚才断开的那一次还放着：直接当遥控器
             guard !touched, !isAsking, isOn, w.path == path || parted.map({ $0.id == id && $0.turn == w.turn }) == true, let s = screens?.first(where: { $0.isOwn && $0.id == id }) else { return }
-            (touched, turn, asked, c) = (true, nil, w.reply, s)
+            (touched, isTaken, turn, asked, c) = (true, true, nil, w.reply, s)
         }
         (answered, isBehind) = (Date(), false)
         // 那边的人已经换了别的看
@@ -325,6 +328,7 @@ final class ExternalRemote {
 
     private func drop(_ why: Trouble.Kind?) {
         let gone = current
+        DeviceLink.shared.forget()
         trouble = why.map { Trouble(kind: $0, name: gone?.name ?? "") }
         // 断开的不知道它后来放没放：按它最后说的那一处
         if !isStarting, let p = gone?.playing { leave(at: why == .lost ? p.position : reached) }
@@ -380,7 +384,7 @@ final class ExternalRemote {
         if let t = at, let length, length > 0, t / length >= 0.95 { at = 0 }
         var now = s
         now.playing = .init(item: s.isOwn ? path : item, title: title, show: nil, position: at ?? 0, length: s.isOwn ? length.flatMap { $0 > 0 ? $0 : nil } : nil, isPaused: false)
-        (touched, ran, turn, parted, trouble, problem, isBehind) = (true, false, nil, nil, nil, nil, false)
+        (touched, isTaken, ran, turn, parted, trouble, problem, isBehind) = (true, false, false, nil, nil, nil, nil, false)
         if s.isOwn {
             guard let k = DeviceLink.shared.say("play", to: s.id, path: path, series: film.series, episode: film.episode, at: at, length: length) else {
                 trouble = Trouble(kind: .lost, name: s.name)

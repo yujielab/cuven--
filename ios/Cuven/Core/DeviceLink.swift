@@ -68,13 +68,14 @@ final class DeviceLink {
     @ObservationIgnored var pause = 0.35
     @ObservationIgnored var doze = 5.0
     @ObservationIgnored private var count = 0
-    /// 最近吩咐的那一句（停着、接着放、停下来），还没听到它回话的：可能没送到（这台刚解锁还没连上；那台刚断了，还没人发现），
-    /// 名单再来时补说，半分钟以内的才算。跳到哪儿不补：那边可能已经是下一集了
+    /// 最近吩咐的那一句（放、停着、接着放、停下来），还没听到它回话的：可能没送到（这台刚解锁还没连上；那台刚断了，还没人发现），
+    /// 名单再来时补说，半分钟以内的才算；叫它放的只等十秒，再晚就说没有动静了。跳到哪儿不补：那边可能已经是下一集了
     @ObservationIgnored private var order: (words: [String: Any], at: Date)?
     @ObservationIgnored var keeps = 30.0
-    /// 别的设备叫这台放的，正在找；放起来的是第几次播放
+    /// 别的设备叫这台放的，正在找；放起来的是第几次播放；最近是谁的哪一句
     @ObservationIgnored private var opening: Word?
     @ObservationIgnored private var sent: Int?
+    @ObservationIgnored private var call: (from: String, k: Int, path: String, at: Date)?
     @ObservationIgnored private var job: Task<Void, Never>?
     @ObservationIgnored private var awake: Task<Void, Never>?
 
@@ -99,7 +100,7 @@ final class DeviceLink {
         if old != isOutdated { isOutdated = old }
         // 没送到的补说，再问它现在怎么样
         if let o = order, now.contains(where: { $0.id == o.words["to"] as? String }) {
-            if Date().timeIntervalSince(o.at) < keeps { _ = send(o.words) } else { order = nil }
+            if Date().timeIntervalSince(o.at) < (o.words["do"] as? String == "play" ? keeps / 3 : keeps) { _ = send(o.words) } else { order = nil }
         }
         remote?.ask(again: true)
         let t = Date().timeIntervalSince1970
@@ -121,7 +122,7 @@ final class DeviceLink {
     func clear() {
         lost()
         job?.cancel()
-        (job, opening, sent, met, order) = (nil, nil, nil, 0, nil)
+        (job, opening, sent, call, met, order) = (nil, nil, nil, nil, 0, nil)
         UserDefaults.standard.removeObject(forKey: Self.metKey)
     }
 
@@ -173,7 +174,10 @@ final class DeviceLink {
         o["at"] = at.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         o["len"] = length.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         switch what {
-        case "play": order = nil            // 重新叫它放：前面没送到的「停」不算了
+        case "play":
+            // 重新叫它放：前面没送到的「停」不算了
+            order = send(o) ? (o, Date()) : nil
+            return order == nil ? nil : count
         case "pause", "resume", "stop":
             order = (o, Date())
             if !send(o) { reconnect() }
@@ -182,6 +186,9 @@ final class DeviceLink {
         }
         return send(o) ? count : nil
     }
+
+    /// 叫它放的那一句不等了：它再连上时不补说，不然没人等着的时候忽然放起来
+    func forget() { if order?.words["do"] as? String == "play" { order = nil } }
 
     // MARK: 听
 
@@ -193,8 +200,8 @@ final class DeviceLink {
         switch what {
         case "state":
             (w.on, w.at) = ((o["on"] as? String).flatMap(Word.On.init) ?? .idle, at ?? 0)
-            // 回的是那一句（或更后面的）：送到了
-            if let x = order?.words, x["to"] as? String == from, k >= x["k"] as? Int ?? 0 { order = nil }
+            // 回的就是那一句才算送到：先回了后面的，说明前面那一句没听到
+            if let x = order?.words, x["to"] as? String == from, x["k"] as? Int == k { order = nil }
             remote?.heard(from, w)
         case "gone":
             remote?.missed(from, k)
@@ -261,9 +268,11 @@ final class DeviceLink {
     // MARK: 放（被叫的那台）
 
     private func open(_ w: Word, for device: String, _ k: Int) {
+        // 同一句又说了一遍（回话它没听到）：已经在放了，不重新打开
+        if let c = call, (c.from, c.k, c.path) == (device, k, w.path ?? ""), Date().timeIntervalSince(c.at) < keeps { return answer(device, k) }
         guard let model, let path = w.path, PlayerCoordinator.shared.isSummonable else { return answer(device, k, .busy) }
         job?.cancel()
-        opening = w
+        (opening, call) = (w, (device, k, path, Date()))
         answer(device, k)
         job = Task {
             let e = await entry(path, series: w.series, episode: w.episode, at: w.at < 0 ? nil : w.at, length: w.length)
