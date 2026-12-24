@@ -113,7 +113,12 @@ def put():
     print('传好了', {n: len(b) for n, b in files.items()}, '\n看', base); print(look(base))
 
 
-def point(host, service): return api('PUT', f'{A}/workers/domains', {'environment': 'production', 'hostname': host, 'service': service, 'zone_id': ZONE})
+def point(host, service):
+    """把域名交给哪个 Worker。已经在别的 Worker 手上的（只认我们自己这两个）才说「换过去」，别的一概不抢"""
+    now = domains().get(host, {}).get('service')
+    if now == service: return
+    if now not in (None, NAME, OLD): sys.exit(f'{host} 现在在 {now} 手上，没有动')
+    api('PUT', f'{A}/workers/domains', {'environment': 'production', 'hostname': host, 'service': service, 'zone_id': ZONE, **({'override_existing_origin': True} if now else {})})
 
 
 def live():
