@@ -97,6 +97,10 @@ final class ExternalStore {
     private nonisolated static let syncFile = "external-sync.json"
     private nonisolated static func catalogFile(_ id: String) -> String { "external-\(id).json" }
     private nonisolated static func listKey(_ user: String) -> String { "cuven.external.servers.\(user)" }
+    /// Plex、「文件」里的文件夹另放一份：以前的版本不认得这两种，名单里有一条看不懂就整份读不出来，再存一次别的几台也没了
+    private nonisolated static func newerKey(_ user: String) -> String { "cuven.external.newer.\(user)" }
+    /// at：在整份名单里排第几
+    private struct Newer: Codable { var at: Int; var server: ExternalServer }
     private nonisolated static let ownerKey = "cuven.external.owner"
 
     /// 片库里那几部外接的是谁的。存在 UserDefaults 里：片库从本机读回来时（AppModel.restore）比这里早，得马上查得到
@@ -123,8 +127,7 @@ final class ExternalStore {
 
     /// 后台下载的回调（不在主线程上）问：这台主机的这张自签证书，用户点过「信任」没有。那时名单不一定读进来了，直接看存着的
     nonisolated static func trusts(_ host: String, _ mark: String) -> Bool {
-        guard let d = UserDefaults.standard.data(forKey: listKey(owner)), let l = try? JSONDecoder().decode([ExternalServer].self, from: d) else { return false }
-        return l.contains { $0.routes.contains { $0.trusted == mark && URL(string: $0.base)?.host?.lowercased() == host.lowercased() } }
+        stored(owner).contains { $0.routes.contains { $0.trusted == mark && URL(string: $0.base)?.host?.lowercased() == host.lowercased() } }
     }
 
     // MARK: 开始、停
@@ -176,12 +179,13 @@ final class ExternalStore {
         close()
         user = uid
         Self.owner = uid
-        if let d = UserDefaults.standard.data(forKey: Self.listKey(uid)), let l = try? JSONDecoder().decode([ExternalServer].self, from: d) { servers = l }
+        servers = Self.stored(uid)
         let mine = servers.map(\.id)
         Task.detached(priority: .utility) { ExternalPages.sweep(keeping: mine) }
         // 上次就知道密码不对了：等人来改
         for s in servers where s.kind.isMediaServer && secret(s.id).stale == true { status[s.id] = .failed(.signIn) }
         trustImages()
+        ExternalLive.shared.resume()
         ExternalGifts.shared.begin(uid)
         guard hasAny else {
             ready = true
@@ -216,15 +220,22 @@ final class ExternalStore {
         }
     }
 
-    /// 系统在后台把 App 重新启动起来时还没有谁登录进来：照存着的名单
+    /// 存着的名单。系统在后台把 App 重新启动起来、还没有谁登录进来时也照它
     nonisolated static func stored(_ user: String) -> [ExternalServer] {
-        UserDefaults.standard.data(forKey: listKey(user)).flatMap { try? JSONDecoder().decode([ExternalServer].self, from: $0) } ?? []
+        func read<T: Decodable>(_ key: String) -> [T] { UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([T].self, from: $0) } ?? [] }
+        var l: [ExternalServer] = read(listKey(user))
+        for x in read(newerKey(user)) as [Newer] where !l.contains(where: { $0.id == x.server.id }) { l.insert(x.server, at: min(x.at, l.count)) }
+        return l
     }
 
     func save() {
         guard let user else { return }
-        if servers.isEmpty { UserDefaults.standard.removeObject(forKey: Self.listKey(user)) }
-        else if let d = try? JSONEncoder().encode(servers) { UserDefaults.standard.set(d, forKey: Self.listKey(user)) }
+        func write<T: Encodable>(_ l: [T], _ key: String) {
+            if l.isEmpty { UserDefaults.standard.removeObject(forKey: key) } else if let d = try? JSONEncoder().encode(l) { UserDefaults.standard.set(d, forKey: key) }
+        }
+        let isNewer = { (s: ExternalServer) in s.kind == .plex || s.kind == .folder }
+        write(servers.filter { !isNewer($0) }, Self.listKey(user))
+        write(servers.enumerated().filter { isNewer($0.element) }.map { Newer(at: $0.offset, server: $0.element) }, Self.newerKey(user))
         trustImages()
         ExternalCloud.shared.serversChanged()
     }
@@ -265,6 +276,7 @@ final class ExternalStore {
         switched(s)
         sync(s)
         pullStates(least: 0, only: s.id)
+        ExternalLive.shared.resume(s.id)
         ExternalShare.shared.signedInAgain(s.id)
     }
 
@@ -280,6 +292,7 @@ final class ExternalStore {
         guard old.roots != server.roots else { return }
         reset(server.id)
         sync(servers[i])
+        ExternalLive.shared.resume(server.id)
     }
 
     func remove(_ id: String) {

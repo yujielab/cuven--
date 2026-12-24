@@ -994,8 +994,9 @@ final class ExternalCloud {
         guard now.0 != entries || now.1 != items else { return }
         let at = CloudClock.now
         if agreed {
-            for s in ExternalStore.shared.servers where !s.kind.joinsCloud { apart.insert(s.id) }
-            func ours(_ k: String) -> Bool { !apart.contains(ExternalPath.server(of: k) ?? "") }
+            // Plex、文件夹上的不记。已经移除了的分不出是哪一种：云端那一份里有它的才记
+            let joined = Set(ExternalStore.shared.servers.filter(\.kind.joinsCloud).map(\.id)), held = Set(copy.entries.map(\.path) + copy.items.map(\.key))
+            func ours(_ k: String) -> Bool { joined.contains(ExternalPath.server(of: k) ?? "") || held.contains(k) || ExternalShare.shared.isGift(k) }
             for (k, e) in entries where now.0[k] == nil && ours(k) { state.tombs[k] = max(at, CloudClock.ms(e.updated)) }
             for (k, i) in items where now.1[k] == nil && ours(k) { state.dropped[k] = max(at, CloudClock.ms(i.added)) }
             for k in now.0.keys where state.tombs[k] != nil { state.tombs[k] = nil }
@@ -1005,9 +1006,6 @@ final class ExternalCloud {
         (entries, items) = now
         if agreed { CloudSync.shared.touch(.external) }
     }
-
-    /// 不和云端往来的那几台（Plex）：上面的影片看完、拿掉了也不记
-    @ObservationIgnored private var apart = Set<String>()
 
     /// 自己拍的、音乐视频的名字哪儿都不发；还说不准是不是的（清单没读到）先不交
     private func shares(_ path: String, _ series: String?) -> Bool {

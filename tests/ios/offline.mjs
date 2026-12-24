@@ -1398,6 +1398,14 @@ ${step('func offlineSource(')}
         await Clock.run(5)
         ok(PrecacheNotice.sent.count == 1, "下不了的那集不等，还是只发一条（\\(PrecacheNotice.sent)）")
 
+        // 下到一半移除了那台服务器（换了账户也是）：没下完，不说整季好了
+        World.reset()
+        _ = Precache.shared.download(season: eps(1...2, 4 << 30), of: season, name: "剧 · 第 1 季", title: { $0.name })
+        await Clock.run(3600, until: { all(.done) == 1 && Precache.shared.items.values.contains { !$0.isWhole && $0.bytes > 0 } })
+        Precache.shared.review(servers: []) { _, _ in nil }
+        await Clock.run(5)
+        ok(all(.done) == 1 && all(.failed) == 1 && PrecacheNotice.sent.isEmpty, "移除了服务器：不发「整季好了」（\\(PrecacheNotice.sent)，\\(all(.done))，\\(all(.failed))）")
+
         // 放得下几集下几集，说清楚到哪儿为止
         World.reset()
         let keep = World.space

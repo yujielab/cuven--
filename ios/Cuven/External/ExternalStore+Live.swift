@@ -64,9 +64,14 @@ final class ExternalLive {
     /// 回到前台
     func wake() {
         awake = true
-        for (id, e) in ears where e.socket == nil {
+        resume()
+    }
+
+    /// 名单读进来了、重新登录了：页面还开着的那几台（id 不写是全部）接着听
+    func resume(_ id: String? = nil) {
+        for (k, e) in ears where e.socket == nil && (id == nil || k == id) {
             e.tried = false
-            connect(id)
+            connect(k)
         }
     }
 
@@ -86,13 +91,14 @@ final class ExternalLive {
         connect(id)
     }
 
-    /// 换了账户
+    /// 换了账户、刚打开。页面还开着的记着：它自己收起来时才来说一声，忘了它就再也连不上
     func close() {
-        for e in ears.values {
+        for (id, e) in ears {
             hush(e)
+            guard e.holds == 0 else { continue }
             e.leaving?.cancel()
+            ears[id] = nil
         }
-        ears = [:]
     }
 
     func isListening(_ id: String) -> Bool { ears[id]?.socket?.isOpen == true }

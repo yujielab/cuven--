@@ -190,7 +190,7 @@ struct MediaSpec {
 }
 @MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var isOpen: Bool { false }; func play(_ r: PlayRequest, model: AppModel) {}
     /// 被点名放的、听到的吩咐
-    var summons: [WatchEntry] = [], orders: [String] = []
+    var summons: [WatchEntry] = [], orders: [String] = [], isSummonable = true
     func summoned(_ e: WatchEntry, model: AppModel) { summons.append(e) }
     func obey(_ o: EmbyClient.RemoteOrder, from server: String) { orders.append("\(o)") } }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); var paths: [String] { [] }; func schedule() {} }

@@ -277,6 +277,11 @@ ${(/^\s*var onScreen: PlayRequest\? .*$/m.exec(code('Cuven/Core/Player.swift')) 
     r.openNotice(DeepLink.url(.resume))
     same(log, ["主页"], "正在一起看：不替大家换片")
     r = root()
+    MaintenanceLock.shared.isUp = true
+    r.openNotice(DeepLink.url(.resume))
+    same(log, ["收起", "主页"], "整屏锁着：不在底下放起来")
+    MaintenanceLock.shared.isUp = false
+    r = root()
     r.showsLogin = true
     r.openNotice(DeepLink.url(.resume))
     same(log, ["主页"], "没登录：不在登录页底下放起来")
@@ -310,6 +315,7 @@ enum Route: Equatable { case movie(Video), series(Series), catalog(CatalogTitle)
 @MainActor final class LivePlayback { static let shared = LivePlayback(); func hush() { log.append("直播停") } }
 @MainActor final class ShortPlayback { static let shared = ShortPlayback(); func hush() { log.append("短剧停") } }
 @MainActor final class WatchParty { static let shared = WatchParty(); var inRoom = false; func leave() { log.append("离开一起看") } }
+@MainActor final class MaintenanceLock { static let shared = MaintenanceLock(); var isUp = false }
 struct FilmPart { var film: String }
 struct PlayRequest { var path: String, seriesPath: String?, part: FilmPart? = nil }
 @MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var onScreen: PlayRequest?; func pauseForMaintenance() { log.append("影片停") } }

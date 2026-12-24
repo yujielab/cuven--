@@ -656,16 +656,21 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
     }
 
-    /// 自己的另一台设备叫这台放（ExternalStore+Summon）。正一起看着、出着错的提示时不听
+    /// 这会儿听不听别的设备叫它放。正一起看着、出着错的提示时不听；整屏锁着（MaintenanceLock）时也不听：片子会在底下出声
+    var isSummonable: Bool {
+        !MaintenanceLock.shared.isUp && !WatchParty.shared.inRoom && !gaveUp && whenActive == nil && !(UIApplication.topViewController() is UIAlertController)
+    }
+
+    /// 自己的另一台设备叫这台放（ExternalStore+Summon）
     func summoned(_ e: WatchEntry, model: AppModel) {
-        guard !WatchParty.shared.inRoom, !gaveUp, whenActive == nil, !(UIApplication.topViewController() is UIAlertController) else { return }
+        guard isSummonable else { return }
         plog("asked to play by another device")
         resume(e, model: model)
     }
 
     /// 自己的另一台设备当遥控器：只认那台服务器上的、正在放的这一部
     func obey(_ o: EmbyClient.RemoteOrder, from server: String) {
-        guard let req = current, ExternalPath.server(of: req.path) == server, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
+        guard let req = current, ExternalPath.server(of: req.path) == server, !MaintenanceLock.shared.isUp, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
         plog("remote: \(o)")
         switch o {
         case .pause: p.pause()

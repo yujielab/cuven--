@@ -377,6 +377,10 @@ export default ({ code, cut, ok, swift }) => {
     ok(Net.doc("external", "u7")?.entries.map(\\.path) == [friend] && Net.doc("external", "u7")?.items.map(\\.key) == [friend], "分享来的：交")
     share.gifts = []; w.model.playback.set(film("ext:aaaaaaaa/tv", series: "ext:aaaaaaaa/tv/1/1")); ExternalCloud.shared.filmsChanged(); CloudSync.shared.push(.external); await settle()
     ok(Net.doc("external", "u7")?.entries.contains { $0.path == friend } == true, "这会儿过期、藏起来了：云端记着的进度不丢"); same(w.model.playback.entries[friend]?.position, 1200, "本机的也还在")
+    // 移除了的 Plex：重开 App 以后分不出它是哪种了，再清掉它上面的进度也不往云端记
+    w.model.playback.set(film("ext:pppppppp/77")); w.reopen("u7"); await settle(); w.model.playback.finish("ext:pppppppp/77"); ExternalCloud.shared.filmsChanged(); CloudSync.shared.push(.external); await settle()
+    ok(!Net.text("external", "u7").contains("pppppppp"), "移除了的 Plex：一个字都不进云端"); w.model.playback.finish("ext:aaaaaaaa/tv"); ExternalCloud.shared.filmsChanged(); CloudSync.shared.push(.external); await settle()
+    ok(Net.doc("external", "u7")?.removed["ext:aaaaaaaa/tv"] != nil, "别的照样记着是拿掉的")
     // 关掉：上面的分享都停了
     x.sign("u7"); await settle(); ok(ExternalCloud.shared.agreed, "另一台跟着是同意的"); share.withdrawals = 0
     w.use(); await ExternalCloud.shared.withdraw(); await settle(); same(share.withdrawals, 1, "关掉云端：分享跟着停"); await x.pull(); same(share.withdrawals, 2, "别的设备知道了：也停"); same(await ExternalCloud.shared.confirmed(), false, "关掉以后：不能交")

@@ -11,7 +11,10 @@ export default ({ read, code, cut, ok, swift }) => {
   ok(/OfflineKit\.shared\.changed\(\)/.test(cut(pc, 'private func save() {')), '下载的名单一变就去看要不要补、要不要删');
   const app = code('Cuven/App/CuvenApp.swift');
   ok(/onContinueUserActivity\(CSSearchableItemActionType\)[\s\S]{0,220}AppNav\.shared\.notice = u/.test(app), '系统搜索里点了一部：走点通知那条路');
-  ok(/case \.resume:[\s\S]{0,200}!showsLogin, !WatchParty\.shared\.inRoom/.test(app), '「继续观看」：没登录、正在一起看的不动');
+  ok(/case \.resume:[\s\S]{0,200}!showsLogin, !MaintenanceLock\.shared\.isUp, !WatchParty\.shared\.inRoom/.test(app), '「继续观看」：没登录、整屏锁着、正在一起看的不动');
+  const player = code('Cuven/Core/Player.swift');
+  ok(/!MaintenanceLock\.shared\.isUp/.test(cut(player, 'var isSummonable: Bool')) && /guard isSummonable/.test(cut(player, 'func summoned(')) && /!MaintenanceLock\.shared\.isUp/.test(cut(player, 'func obey(')), '整屏锁着：别的设备点名、遥控都不听');
+  ok(!/ExternalServerSheet\(mode: \.signIn/.test(code('Cuven/UI/ServerViews.swift')), '服务器页上的「登录信息」：Plex 去它自己的登录，不是填地址的那张');
   ok(!/case "resume"|\.resume/.test(cut(code('Cuven/Core/DeepLink.swift'), 'static func parse(')), '别处来的链接不能替人开播');
 
   const files = cut(pc, 'enum PrecacheFiles {').replace(cut(pc, 'static let root: URL = {'), 'static let root = Box.root').replace('Box.root()', 'Box.root');

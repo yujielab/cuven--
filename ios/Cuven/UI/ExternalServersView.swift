@@ -285,7 +285,7 @@ struct ExternalServerView: View {
 // MARK: - 弹层：填地址、登录、挑媒体库
 
 /// Plex 不填地址，去它自己的网页登录；别的都在 ExternalServerSheet
-private struct ServerSheet: View {
+struct ServerSheet: View {
     let mode: ExternalServerSheet.Mode
 
     var body: some View {
