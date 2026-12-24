@@ -86,7 +86,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.51 | v25.51 还没上线，stream.cuven.online 上的是 v25.50（2026-12-24；Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.51 | stream.cuven.online 上的就是这一版（2026-12-24；Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
