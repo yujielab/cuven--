@@ -1176,9 +1176,16 @@ struct AccountBackdrop: View {
                 .init(color: .black.opacity(0.45), location: 0.42),
                 .init(color: .black.opacity(0), location: 0.78),
             ], startPoint: .top, endPoint: .bottom)
-            Seal().allowsHitTesting(false)
+            Seal(down: (0...8).map { shade(Double($0) / 8) }).allowsHitTesting(false)
         }
         .accessibilityHidden(true)
+    }
+
+    /// 上面几层叠起来，从上往下到这一处是什么颜色（版权字样照着它调墨）
+    private func shade(_ y: Double) -> Color {
+        let color = y < 0.28 ? 1 - 0.55 * y / 0.28 : max(0, 0.45 * (0.62 - y) / 0.34)
+        let dark = y < 0.42 ? max(0, 0.45 * (y - 0.1) / 0.32) : max(0, 0.45 * (0.78 - y) / 0.36)
+        return Color(white: 0.09).mix(with: tint, by: color, in: .device).mix(with: .black, by: dark, in: .device)
     }
 }
 

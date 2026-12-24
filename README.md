@@ -416,7 +416,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 **界面截图上的版权字样**（`ios/Cuven/UI/Seal.swift`，用户要求 2026-12-25）：每一页的底色上垫着一层很淡的字「© CUVEN MAX…、DO NOT COPY OR CLONE THIS UI、
 NO AI TRAINING OR REUSE」，只动蓝色那一路（255 级里动 8 级），人眼看不出，截图交给 AI 它读得到。新做的一页：底色写 `.pageGround()`
-（白底 `.pageGround(.white, light: true)`），自己画的底加一层 `Seal()`。不盖在海报、字、播放画面上（HDR 不受影响），光学配对那一屏也不放（手机要认颜色）；
+（别的颜色 `.pageGround(颜色)`），自己画的底加 `.sealed(底色)`，渐变的从上到下写几处 `.sealed(上, 下)`：红和绿照底色来，只动蓝。不盖在海报、字、播放画面上（HDR 不受影响），光学配对那一屏也不放（手机要认颜色）；
 字样里没有任何用户和设备的信息。拿到可疑的截图，用 `python3 www/tools/mark.py show <图> <出图>` 显出来看。官网是同一套。
 
 ## Stream Worker（`Stream_v25.js`）

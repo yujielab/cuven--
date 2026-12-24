@@ -1463,7 +1463,7 @@ struct DetailScaffold<Episodes: View>: View {
                     VStack(spacing: 0) {
                         Color.clear.frame(height: heroH)
                         LinearGradient(colors: [palette.base, palette.deep], startPoint: .top, endPoint: .bottom)
-                            .overlay { Seal().allowsHitTesting(false).accessibilityHidden(true) }
+                            .sealed(palette.base, palette.deep)
                             .frame(height: max(600, fullH * 1.4))
                     }
                 }

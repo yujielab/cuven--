@@ -441,7 +441,7 @@ struct LiveRegionPicker: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollDismissesKeyboard(.immediately)
-        .pageGround(.white, light: true)
+        .pageGround(.white)
         .environment(\.colorScheme, .light)
     }
 

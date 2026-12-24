@@ -349,7 +349,7 @@ struct EarlyAccessView: View {
                 }
             }
         }
-        .background { Color.white.overlay { Seal(light: true).allowsHitTesting(false).accessibilityHidden(true) } }
+        .background { Color.white.sealed(.white) }
         .clipShape(RoundedRectangle(cornerRadius: m.radius, style: .continuous))
     }
 

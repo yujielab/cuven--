@@ -106,7 +106,7 @@ struct CloudDataSheet: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let answer { footer(answer) }
         }
-        .pageGround(.white, light: true)
+        .pageGround(.white)
         .environment(\.colorScheme, .light)
         .accessibilityIdentifier("cloud-data")
     }

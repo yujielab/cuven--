@@ -147,7 +147,7 @@ struct ServerNoticeSheet: View {
     var body: some View {
         ZStack {
             first
-                .pageGround(.white, light: true)
+                .pageGround(.white)
                 .disabled(turned)
                 .allowsHitTesting(!turned)
                 .accessibilityHidden(turned)
@@ -202,7 +202,7 @@ struct ServerNoticeSheet: View {
     private var sweep: some View {
         ZStack {
             first
-                .pageGround(.white, light: true)
+                .pageGround(.white)
                 .blur(radius: 9)
                 .mask { layer(Color.black, 0) }
             layer(Self.red.opacity(0.24), 0)

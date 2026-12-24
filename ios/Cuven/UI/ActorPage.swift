@@ -70,7 +70,7 @@ struct ActorPage: View {
                     VStack(spacing: 0) {
                         Color.clear.frame(height: photoH)
                         LinearGradient(colors: [palette.base, palette.deep], startPoint: .top, endPoint: .bottom)
-                            .overlay { Seal().allowsHitTesting(false).accessibilityHidden(true) }
+                            .sealed(palette.base, palette.deep)
                             .frame(height: max(900, fullH * 1.6))
                     }
                 }
@@ -509,7 +509,7 @@ struct ActorBioSheet: View {
                         VStack(spacing: 0) {
                             palette.base.frame(height: photoH)
                             LinearGradient(colors: [palette.base, palette.deep], startPoint: .top, endPoint: .bottom)
-                                .overlay { Seal().allowsHitTesting(false).accessibilityHidden(true) }
+                                .sealed(palette.base, palette.deep)
                                 .frame(height: max(700, geo.size.height))
                         }
                     }
