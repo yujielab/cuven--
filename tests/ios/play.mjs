@@ -126,7 +126,7 @@ ${['private func tellSlow()', 'private func slowOver()', 'private func sayMoved(
     same(c.resumeOverride, 120, "从这一秒接着放"); same([c.resumePaused, c.shrunk], [false, true], "接着放，一次只换一回")
     same(c.model!.playback.entries.keys.sorted(), ["/片库/1080"], "「继续观看」只留一张")
     c.recovering = false; c.lastReroute = nil; c.again(30); await stall(c); same(c.shown.count, 1, "换过一回还卡：不再换")
-    c.giveBack(); c.giveBack(); same(c.model!.playback.entries.mapValues(\\.name), ["/片库/4K": "A.2160p.mkv"], "关掉了：进度记回原来那一份，下回网好了还放它")
+    c.giveBack(); c.giveBack(); same(Set(LibraryMemory.shared.cleared), ["/片库/4K", "/片库/1080"], "挪来挪去的两笔都不算看完：「没看过」里照样找得到"); same(c.model!.playback.entries.mapValues(\\.name), ["/片库/4K": "A.2160p.mkv"], "关掉了：进度记回原来那一份，下回网好了还放它")
 
     c = make(); c.pausedAt = Date(); await stall(c); same(c.resumePaused, true, "这会儿停着的，换上还停着")
     c = make(340); await stall(c); same([c.shown.count, pass.asked], [0, 1], "平均下来放得动，只是这一段码率高：只看线路")
@@ -149,7 +149,8 @@ struct Source { var external = false, precached = false, base = "A", viaPass = f
 typealias MediaRoute = (base: String, viaPass: Bool)
 struct WatchEntry { var path: String, name: String, position: Double, updated = Date() }
 struct Video { var name: String, path: String, size: Int64? = nil; var isExternal: Bool { path.hasPrefix("ext:") } }
-@MainActor final class Store { var entries: [String: WatchEntry] = [:]; func entry(_ p: String) -> WatchEntry? { entries[p] }; func finish(_ p: String) { entries[p] = nil }; func update(_ e: WatchEntry) { entries[e.path] = e } }
+@MainActor final class Store { var entries: [String: WatchEntry] = [:]; func entry(_ p: String) -> WatchEntry? { entries[p] }; func finish(_ p: String) { entries[p] = nil; removed[p] = 1 }; func update(_ e: WatchEntry) { entries[e.path] = e }; var removed: [String: Int64] = [:] }
+@MainActor final class LibraryMemory { static let shared = LibraryMemory(); var cleared: [String] = []; func clear(_ paths: [String], _ removed: [String: Int64]) { cleared += paths.filter { removed[$0] != nil } } }
 @MainActor final class AppModel {
     var videos: [Video] = [], playback = Store()
     func video(path: String) -> Video? { videos.first { $0.path == path } }

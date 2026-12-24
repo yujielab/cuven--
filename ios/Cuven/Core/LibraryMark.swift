@@ -43,6 +43,12 @@ enum LibraryMark {
                 e.updated = at(1)
                 if e.hidden == true { e.hiddenAt = CloudClock.ms(e.updated) }
                 put.append(e)
+                // 它看完了、后面排着下一集的，那一集也跟着往后挪：不然最新的成了看完的这一集，整部剧从「继续观看」里没了
+                if var n = all[(last + 1)...].compactMap({ have[$0.path] }).first(where: { $0.duration <= 0 }) {
+                    n.updated = at(2)
+                    if n.hidden == true { n.hiddenAt = CloudClock.ms(n.updated) }
+                    put.append(n)
+                }
                 return (put, [])
             }
             let next = all[(pick + 1)...].first { (have[$0.path]?.fraction ?? 0) < 0.9 }
@@ -76,7 +82,8 @@ extension AppModel {
 
     func mark(film path: String, watched on: Bool) {
         playback.finish(path)
-        if on { ExternalStore.shared.seen(path) }
+        // 标成没看过的，「没看过」里要找得到它：清掉的那一笔不算看完
+        if on { ExternalStore.shared.seen(path) } else { LibraryMemory.shared.clear([path], playback.removed) }
     }
 
     /// 一季里有没有记录：有才列「标为未看」
@@ -103,7 +110,8 @@ extension AppModel {
     /// 卡片的长按菜单里标一整季：手上没有分集，标已看时先去取。回成没成
     func mark(season s: Series, watched on: Bool) async -> Bool {
         guard on else { mark(nil, of: s, in: [], watched: false); return true }
-        guard let files = try? await APIClient.shared.episodes(seriesPath: s.path), !files.isEmpty else { return false }
+        // 要整季的：没有网时别的地方拿下载好的那几集顶着，这里只标那几集就错了
+        guard let files = try? await APIClient.shared.ownEpisodes(s.path), !files.isEmpty else { return false }
         mark(nil, of: s, in: files, watched: true)
         return true
     }

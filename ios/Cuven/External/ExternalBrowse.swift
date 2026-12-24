@@ -614,7 +614,9 @@ final class ServerFeed {
 
     /// 往下拉的：从头一页重问。来了再换，一样的不动；问不到的，手上的留着
     func renew() async {
-        guard !loading else { return }
+        // 上一次的还没收完：等它，不然这一排就停在灰框上
+        while loading, !Task.isCancelled { try? await Task.sleep(nanoseconds: 50_000_000) }
+        guard !Task.isCancelled else { return }
         loading = true
         defer { loading = false }
         let now = ServerFeed(scope, size: size)

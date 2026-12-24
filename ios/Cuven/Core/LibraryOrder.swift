@@ -86,7 +86,9 @@ enum LibraryOrder {
 
     /// 看完的电影：进度清掉时记了一笔（PlaybackStore.removed）。「清除继续观看」清掉的只看了一半，不算
     static func seen(_ removed: [String: Int64], cleared: [String: Int64]) -> Set<String> {
-        Set(removed.filter { cleared[$0.key] != $0.value }.keys)
+        // 别的设备上清的，那一笔也跟过来了，cleared 没跟过来：一口气清掉的几部记的是同一刻，看完的一部是一部
+        let at = Dictionary(removed.values.map { ($0, 1) }, uniquingKeysWith: +)
+        return Set(removed.filter { cleared[$0.key] != $0.value && at[$0.value] == 1 }.keys)
     }
 
     struct Watched: Sendable { var season: String, episode: Int?, fraction: Double, updated: Date }
@@ -95,7 +97,8 @@ enum LibraryOrder {
     static func reached(_ list: [Watched]) -> [String: Int] {
         var last: [String: Watched] = [:]
         for w in list where w.updated >= last[w.season]?.updated ?? .distantPast { last[w.season] = w }
-        return last.compactMapValues { $0.fraction >= 0.95 ? $0.episode : nil }
+        // 九成：和 WatchEntry.seen 是同一条线
+        return last.compactMapValues { $0.fraction >= 0.9 ? $0.episode : nil }
     }
 }
 

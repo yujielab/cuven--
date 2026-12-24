@@ -758,12 +758,15 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     /// 换到自己的另一台上接着看：先收起这里的（位置照平常记下），再从底下那一页升起挑设备的弹层，那台从这一秒起
     func sendAway() {
-        guard canSendAway, let req = current, let vc = controller, vc.presentingViewController != nil else { return }
+        guard canSendAway, var req = current, let vc = controller, vc.presentingViewController != nil else { return }
+        // 这里网慢换了小一点的一份：送过去的是本来那一份，那台的网不一定慢；收起时进度也记回了它名下
+        if let f = shrunkFrom, f.now == req.path { (req.path, req.name) = (f.path, f.name) }
+        let sent = req
         plog("send to another device")
-        let at = capturePosition(), title = coverTitle(req)
+        let at = capturePosition(), title = coverTitle(sent)
         vc.dismiss(animated: true) { [weak self] in
-            ExternalRemoteHost.show(req.path, title: title, series: req.seriesPath, episode: req.episode, from: at) {
-                if let self, let model = self.model { self.play(req, model: model) }
+            ExternalRemoteHost.show(sent.path, title: title, series: sent.seriesPath, episode: sent.episode, from: at) {
+                if let self, let model = self.model { self.play(sent, model: model) }
             }
         }
     }
@@ -1925,6 +1928,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 // 「继续观看」里不留同一部片的两张卡：旧版本刚存下的进度挪到新版本名下（之后照常按新版本存）
                 if let pb = self.model?.playback, var e = pb.entry(req.path) {
                     pb.finish(req.path)
+                    // 挪了地方，不是看完了：「没看过」里照样找得到
+                    LibraryMemory.shared.clear([req.path], pb.removed)
                     e.path = next.path
                     e.name = next.name
                     e.updated = Date()
@@ -1970,6 +1975,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         shrunkFrom = nil
         guard let pb = model?.playback, var e = pb.entry(f.now) else { return }
         pb.finish(f.now)
+        LibraryMemory.shared.clear([f.now], pb.removed)
         (e.path, e.name) = (f.path, f.name)
         pb.update(e)
     }

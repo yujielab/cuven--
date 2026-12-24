@@ -112,6 +112,7 @@ ${cut(xb, 'enum ServerYears {')}`]);
 
     // 看过没有
     same(O.seen(["/a": 5, "/b": 7, "/c": 9], cleared: ["/b": 7, "/c": 8]), ["/a", "/c"], "清除继续观看时只看了一半的不算；后来又看完了的算")
+    same(O.seen(["/a": 5, "/b": 7, "/c": 7, "/d": 9], cleared: [:]), ["/a", "/d"], "别的设备上一口气清掉的几部（记的是同一刻）：不算看完")
     let t = Date(timeIntervalSince1970: 1_780_000_000)
     func w(_ s: String, _ e: Int?, _ x: Double, _ at: Double) -> O.Watched { O.Watched(season: s, episode: e, fraction: x, updated: t.addingTimeInterval(at)) }
     same(O.reached([w("甲", 1, 1, 0), w("甲", 8, 0.97, 9), w("乙", 3, 1, 5), w("乙", 4, 0, 5.001), w("丙", 2, 0.4, 1), w("丁", nil, 1, 1)]), ["甲": 8], "最近一集看到头、后面没有了的才算")

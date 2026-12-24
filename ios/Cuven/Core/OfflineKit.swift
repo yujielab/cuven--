@@ -349,10 +349,11 @@ struct OfflineDoor: Equatable, Sendable {
 /// 片库的影片下下来的只有画面和默认的声音，字幕是播放器放到哪儿要到哪儿：没有网时菜单里有，放出来是空的。
 /// 整部下好以后，把会用的那一条也一段段存在旁边（本机代理先看本机的）。没有对白的几段是空的，不用存
 enum OfflineSubs {
-    /// 存哪一条：首选字幕对得上的 → 标了默认的 → 中文的 → 头一条。选了「关闭」的不存
+    /// 存哪一条：首选字幕对得上的 → 标了默认的 → 中文的 → 头一条。选了「关闭」的不存。
+    /// 两种语言并成的那条（d-…）不存：没有网时菜单里不列它，选了「双语」的放的是平常的中文那条
     static func pick(_ master: String, want: TrackPrefs.Subtitle) -> String? {
         guard want != .off else { return nil }
-        let all = master.split(whereSeparator: \.isNewline).map(String.init).filter { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=SUBTITLES") && !$0.contains("FORCED=YES") }
+        let all = master.split(whereSeparator: \.isNewline).map(String.init).filter { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=SUBTITLES") && !$0.contains("FORCED=YES") && !$0.contains("/d-") }
             .compactMap { l in PrecacheHLS.attr(l, "URI").map { (uri: $0, lang: PrecacheHLS.attr(l, "LANGUAGE") ?? "", name: PrecacheHLS.attr(l, "NAME") ?? "", main: l.contains("DEFAULT=YES")) } }
         let ranked = all.compactMap { s in want.rank(s.lang, name: s.name).map { (s.uri, $0) } }.min { $0.1 < $1.1 }?.0
         return ranked ?? all.first(where: \.main)?.uri ?? all.first { $0.lang.lowercased().hasPrefix("zh") }?.uri ?? all.first?.uri

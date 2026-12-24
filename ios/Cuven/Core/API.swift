@@ -219,7 +219,8 @@ final class APIClient: @unchecked Sendable {
         return (try? await ExternalStore.first(job, within: 8)) ?? kept
     }
 
-    private func ownEpisodes(_ seriesPath: String) async throws -> [EpisodeFile] {
+    /// 片库那边的整季，不拿下载好的顶替
+    func ownEpisodes(_ seriesPath: String) async throws -> [EpisodeFile] {
         let p: EpisodesPayload = try await get("/api/tv/episodes", [("path", seriesPath)], timeout: 25)
         return p.episodes
     }

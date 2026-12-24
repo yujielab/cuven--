@@ -198,6 +198,8 @@ ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     let j = PlaybackStore(); for n in 1...3 { j.watched(ep(n, 2700, at: Double(n)), next: plan(n + 1)) }
     mark(j, 3, false); same([label(j)], ["播放第 3 集"], "看完三集、第 3 集标成未看：接着第 3 集"); same([done(j), row(j)], [[1, 2], [3]], "「继续观看」里换成第 3 集")
     mark(j, 1, false); same([label(j)], ["播放第 3 集"], "再把第 1 集标成未看：还是第 3 集"); same(done(j), [2], "只去掉那一集")
+    let j3 = PlaybackStore(); j3.watched(ep(3, 2700, at: 1), next: plan(4))
+    mark(j3, 1, true); same([label(j3)], ["播放第 4 集"], "看完第 3 集、排着第 4 集，再补标第 1 集：还是第 4 集"); same([done(j3), row(j3)], [[1, 3], [4]], "「继续观看」里还有它")
     let i5 = PlaybackStore(); i5.update(ep(5, 900, at: 1))
     mark(i5, 2, true); same([label(i5)], ["继续播放第 5 集"], "正看第 5 集、补标第 2 集：还是第 5 集"); same(row(i5), [5], "「继续观看」也没被拉回来"); same(done(i5), [2], "标上了")
     mark(i5, 2, false); same([label(i5)], ["继续播放第 5 集"], "去掉也一样"); same(i5.resumePosition("\\(S)/E5.mkv"), 900, "位置没动")
