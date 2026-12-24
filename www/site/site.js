@@ -129,11 +129,13 @@
   const RING = '<svg viewBox="0 0 44 44" aria-hidden="true"><circle class="track" cx="22" cy="22" r="19"/><circle class="ring" cx="22" cy="22" r="19" pathLength="100"/><path class="i-pause" d="M16.5 15h3.6v14h-3.6zM23.9 15h3.6v14h-3.6z"/><path class="i-play" d="M18 14.6l12 7.4-12 7.4z"/><path class="i-again" d="M28.6 18.2A8 8 0 1 0 30 22M29.2 13.6v4.9h-4.9"/></svg>';
   const SAY = { playing: '暂停', paused: '播放', ended: '重新播放' };
   const clips = new Map();
+  /** 有的片子横着、竖着各拍了一版（data-tall）：窗口是竖的就放竖的那一版。文件名后面多一个 -t */
+  const upright = matchMedia('(max-aspect-ratio: 9/10)');
   for (const v of $$('video.clip')) {
-    const name = v.dataset.clip, box = v.parentElement, c = { v, name, box, seen: 0, by: false };
+    const box = v.parentElement, c = { v, box, seen: 0, by: false, get name() { return v.dataset.clip + ('tall' in v.dataset && upright.matches ? '-t' : ''); } };
     if (v.dataset.at) box.style.setProperty('--at', v.dataset.at);
     c.cover = Object.assign(new Image(), { className: 'cover', alt: '', decoding: 'async', loading: 'lazy' });
-    c.cover.src = `/clip/${name}.webp`;
+    c.cover.src = `/clip/${c.name}.webp`;
     v.after(c.cover);
     v.loop = 'loop' in v.dataset;
     v.disablePictureInPicture = true;
@@ -157,6 +159,19 @@
   const FINE = !!document.createElement('video').canPlayType('video/mp4; codecs="hvc1.2.4.L123.B0"');
   const GLOW = FINE && matchMedia('(dynamic-range: high)').matches;   // 屏幕能比白更亮：亮度那段换成真 HDR 的
   function load(c) { if (!c.v.src || c.v.error) { c.v.src = `/clip/${c.name}${!FINE || c.plain ? '' : GLOW && 'glow' in c.v.dataset ? '-x' : '-h'}.mp4`; c.v.load(); } }
+  // 转了屏、开合了 iPhone Duo：横的换成竖的，竖的换成横的，正在放的接着放
+  upright.addEventListener('change', () => {
+    for (const c of clips.values()) {
+      if (!('tall' in c.v.dataset)) continue;
+      c.cover.src = `/clip/${c.name}.webp`;
+      if (!c.v.src) continue;
+      const on = !c.v.paused, at = c.v.ended ? 0 : c.v.currentTime;
+      c.box.classList.remove('on');
+      c.v.removeAttribute('src');
+      load(c);
+      c.v.addEventListener('loadedmetadata', () => { c.v.currentTime = Math.min(at, c.v.duration || 0); if (on) c.go(); }, { once: true });
+    }
+  });
   function ring(c) { cancelAnimationFrame(c.tick); if (c.v.paused) return; c.ctl.style.setProperty('--t', clamp(c.v.currentTime / (c.v.duration || 1))); c.tick = requestAnimationFrame(() => ring(c)); }
   const auto = () => !calm.matches && !save;
   const near = new IntersectionObserver(l => { for (const e of l) if (e.isIntersecting && auto()) { load(clips.get(e.target)); near.unobserve(e.target); } }, { rootMargin: '70% 20%' });
