@@ -267,7 +267,9 @@ extension ExternalStore {
     }
 
     private func wanted(season path: String) -> ExternalWanted? {
-        model.flatMap { m in m.season(path: path).map { ExternalWanted($0, m) } }.flatMap { $0.tmdb == nil ? nil : $0 }
+        guard let model, let s = model.season(path: path) else { return nil }
+        let w = ExternalWanted(s, model)
+        return w.tmdb == nil ? nil : w
     }
 }
 
