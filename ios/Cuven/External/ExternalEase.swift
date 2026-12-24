@@ -17,9 +17,11 @@ enum ExternalEase {
         return Double(size) / seconds
     }
 
-    /// 从头一回卡到现在，一秒来了几个字节：每一回卡，手上的都放空了，中间放掉的正好是收到的。
+    /// 从头一回卡到现在，一秒来了几个字节。got：这中间真收了多少，数得出的照它算：卡的多半是码率高出平均两三倍的那一段，
+    /// 照放了几秒折回去，网速会少算一大截。数不出的（换过线路）：每一回卡，手上的都放空了，中间放掉的正好是收到的。
     /// played：放了几秒；took：过了几秒。中间跳过位置的算不出来，当它只有一半
-    static func pace(need: Double, played: Double, took: Double, jumped: Bool = false) -> Double {
+    static func pace(need: Double, played: Double, took: Double, jumped: Bool = false, got: Int64? = nil) -> Double {
+        if let got, got > 0, took > 5 { return Double(got) / took }
         guard !jumped, took > 5, played.isFinite, played >= 0 else { return need / 2 }
         return need * min(max(played / took, 0.05), 0.95)
     }
@@ -29,6 +31,29 @@ enum ExternalEase {
         guard need > pace * 0.9 else { return nil }
         let top = min(pace * 0.75, need * 0.7) * 8
         return steps.first { Double($0) <= top } ?? steps.last.flatMap { Double($0) <= need * 0.7 * 8 ? $0 : nil }
+    }
+
+    /// 播放器一直在等的时候，隔几秒看一眼一共收了多少：连着十几秒都在来、又不够它放的，才是线路慢。
+    /// 几乎什么都没来的那几秒不算，从头量：那是服务器还没给（网盘开文件、刚开始转码、在等它转出下一段），线路可能快得很
+    struct Wait {
+        private var from: (at: Date, got: Int64)?
+        private var last: Int64
+
+        init(_ got: Int64, at: Date) { (from, last) = ((at, got), got) }
+
+        /// 没在等、挂起过
+        mutating func stop() { from = nil }
+
+        /// gap：离上一眼几秒。真的慢才有：现在一秒来几个字节
+        mutating func look(_ got: Int64, at now: Date, gap: Double, need: Double?) -> Double? {
+            let recent = Double(got - last) / max(gap, 1), idle = got - last < 32 * 1024
+            last = got
+            guard let f = from, !idle else { from = (now, got); return nil }
+            let took = now.timeIntervalSince(f.at), pace = max(Double(got - f.got) / max(took, 1), recent)
+            guard took >= 12, got - f.got >= 256 * 1024, let need, pace < need * 0.9 else { return nil }
+            from = nil
+            return pace
+        }
     }
 
     /// 压过以后颜色还对不对。HDR 的画面压成普通的，要先换算颜色：Jellyfin、Plex 装好就会；Emby 的要主人另外开，

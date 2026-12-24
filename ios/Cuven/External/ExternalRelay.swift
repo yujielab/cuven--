@@ -51,6 +51,8 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     private let fragments = EmbyFragments()
     /// 那头是 Emby
     private let emby: Bool
+    /// 最近几段各花了几秒：等那台服务器给出来的，和传过来的
+    private var spent: [(wait: Double, send: Double)] = []
     /// 要一段，这么多秒还没有回应就再要一次（测试里调小）
     var patience = 20.0
 
@@ -94,6 +96,9 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     /// 这一条服务器给不了：不再列
     func drop(sound i: Int) { sync { sounds.removeAll { $0.index == i } } }
 
+    /// 时间多半花在等它转出来，不是花在传：那台服务器转不过来，网不慢（ExternalEase）
+    var isLate: Bool { sync { spent.count > 2 && spent.filter { $0.wait > max($0.send, 1) }.count * 2 > spent.count } }
+
     var marks: [ExternalChapter] { sync { chapters } }
     var voices: [ExternalStreamSound] { sync { sounds } }
     func setChapters(_ list: [ExternalChapter]) { sync { chapters = list } }
@@ -130,6 +135,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             if !list, let r = reply.range, !fragments.whole(url) { req.setValue(r, forHTTPHeaderField: "Range") }
             await fragments.turn(url)
             defer { fragments.done(url) }
+            let asked = Date()
             var body = try await emby && !list ? open(req, again: patience) : http.open(req)
             defer { body.cancel() }
             // 老的 Emby（4.7）转到片尾，最后一段刚开始写就去要，回的是空的：等一下再要
@@ -140,7 +146,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
                 try await Task.sleep(nanoseconds: 500_000_000)
                 body = try await open(req, again: patience)
             }
-            let code = body.response.statusCode
+            let code = body.response.statusCode, given = Date()
             guard (200...299).contains(code) else { return await refuse(code == 404 ? 404 : (code >= 500 ? 503 : 502), reply) }
             var head: Data?
             // 别处的列表，地址不一定写着 .m3u8：看回来的是什么
@@ -199,6 +205,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
                     if !d.isEmpty { try await reply.write(d) }
                 }
                 if let rest = filter?.finish(), !rest.isEmpty { try await reply.write(rest) }
+                sync { spent = spent.suffix(4) + [(given.timeIntervalSince(asked), Date().timeIntervalSince(given))] }
             }
             await reply.finish()
         } catch {

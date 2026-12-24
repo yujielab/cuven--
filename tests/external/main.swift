@@ -172,6 +172,8 @@ actor Driver {
         case "drop":
             (open[s("token")]?.reel as? ExternalRelay)?.drop(sound: c["sound"] as? Int ?? 0)
             return [:]
+        case "late":
+            return ["late": (open[s("token")]?.reel as? ExternalRelay)?.isLate ?? false]
         case "close":
             let t = s("token")
             server.unmount(t)

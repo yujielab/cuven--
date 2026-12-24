@@ -416,8 +416,9 @@ actor ExternalReel: ReelService {
     }
 
     /// 主列表里写上从哪一秒起。服务器转码的那种（ExternalRelay）尤其要：不写的话它先从头转一段，跳过去又从头转起
+    /// 别处的列表（.strm）自己写了的照它的：一份列表里写两行，播放器整个不认
     static func starting(_ list: String, _ query: String?) -> String {
-        guard let t = start(query), let r = list.range(of: "#EXT-X-INDEPENDENT-SEGMENTS") ?? list.range(of: "#EXTM3U") else { return list }
+        guard let t = start(query), !list.contains("#EXT-X-START"), let r = list.range(of: "#EXT-X-INDEPENDENT-SEGMENTS") ?? list.range(of: "#EXTM3U") else { return list }
         return list.replacingCharacters(in: r, with: list[r] + "\n#EXT-X-START:TIME-OFFSET=" + RemuxMath.fixed3(t))
     }
 

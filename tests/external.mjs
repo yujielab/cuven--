@@ -671,7 +671,29 @@ async function tracks() {
   o = await app.ask('raw', { url: base + '/plain.m3u8', list: true, duration: 36, subtitles: [sub('zh.srt', 'zh-Hans')] });
   const l = media_((await get(o.url)).text), c = await (async () => { await packets(o.url); return cues(new URL(l[0].URI, o.url).href); })();
   ok(l.length === 1 && near(c.cues, LINES) && Math.abs(c.clock - 900_000) <= 9000, 'm3u8：只有一层列表的，外挂字幕照样有，时间跟着画面', [l, c.clock, c.cues.slice(0, 2)]);
-  app.end(); dav.close(); for (const x of [s, far]) { x.closeAllConnections(); x.close(); }
+
+  // 接着放的，主列表里写上从哪一秒起；别处的列表自己写了的照它的，不写第二行（写两行播放器整个不认）。
+  // 转码的一段段地来：时间花在等它转出来的，是服务器转不过来；花在传的，是网慢。刚开始转那一下总要等，不算
+  const calm = http.createServer(async (q, r) => {
+    const u = new URL(q.url, 'http://x'), how = u.searchParams.get('how') ?? '', n = +/(\d)\.ts$/.exec(u.pathname)?.[1];
+    if (u.pathname === '/master.m3u8') return r.end(`#EXTM3U\n${how === 'own' ? '#EXT-X-START:TIME-OFFSET=2\n' : ''}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nv.m3u8?how=${how}\n`);
+    if (u.pathname === '/v.m3u8') return r.end('#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n' + [0, 1, 2, 3].map(i => `#EXTINF:3,\n${i}.ts?how=${how}\n`).join('') + '#EXT-X-ENDLIST\n');
+    if (how === 'server' || n === 0) await sleep(1300);
+    r.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': '4000' });
+    for (let i = 0; i < 4; i++) { r.write(Buffer.alloc(1000)); if (how === 'net') await sleep(400); }
+    r.end();
+  });
+  const from = await new Promise(r => calm.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${calm.address().port}`)));
+  const begins = async (kind, how) => { const o = await app.ask('raw', { ...kind, duration: 36 }); return [...(await get(o.url + '?t=12.500')).text.matchAll(/^#EXT-X-START:TIME-OFFSET=(.*)$/gm)].map(x => x[1]).join(); };
+  ok(await begins({ transcode: from + '/master.m3u8' }) === '12.500' && await begins({ url: from + '/master.m3u8', list: true }) === '12.500' && await begins({ url: from + '/master.m3u8?how=own', list: true }) === '2', '从哪一秒起：只写一行');
+  const lates = await Promise.all(['server', 'net', 'fine'].map(async how => {
+    const o = await app.ask('raw', { transcode: `${from}/master.m3u8?how=${how}`, duration: 12 }), l = await list((await list(o.url))[0]), out = [];
+    for (const u of l) { await get(u); out.push((await app.ask('late', { token: o.token })).late); }
+    return out.join();
+  }));
+  ok(lates.join('|') === 'false,false,true,true|false,false,false,false|false,false,false,false', '服务器转不过来，还是网慢', lates);
+
+  app.end(); dav.close(); for (const x of [s, far, calm]) { x.closeAllConnections(); x.close(); }
 }
 
 // ── 本机转成 AC-3 的音轨：声音和原文件对得上，段和段接得严 ───────

@@ -109,6 +109,8 @@ final class ExternalPlayback {
     private var slow: (server: String, base: String, net: String?, pace: Double, at: Date)?
     /// 那台服务器答应压的一份，等播放器重新打开时来拿
     private var granted: (path: String, cap: Int, master: URL, at: Date)?
+    /// 答应了、可是转得比放得还慢的服务器：这次打开 App 不再请它压
+    private var weak: Set<String> = []
 
     private init() { Task.detached(priority: .utility) { ExternalAhead.sweep() } }
 
@@ -276,7 +278,9 @@ final class ExternalPlayback {
         var eased: URL?
         if kept == nil, !opened.stream.isList {
             if let g = granted, g.path == path, Date().timeIntervalSince(g.at) < 30 { (eased, opened.stream.cap) = (g.master, g.cap) }
-            else if let c = cap(path, opened.stream), let u = (try? await opened.stream.convert?.eased(c)) ?? nil { (eased, opened.stream.cap) = (u, c) }
+            else if let c = cap(path, opened.stream) {
+                if let u = (try? await opened.stream.convert?.eased(c)) ?? nil { (eased, opened.stream.cap) = (u, c) } else if !Task.isCancelled { slow = nil }
+            }
             granted = nil
         }
         let token = PrecacheServer.newToken()
@@ -353,14 +357,21 @@ final class ExternalPlayback {
 
     // MARK: 网速撑不住原画（ExternalEase）
 
-    /// 现在放的这一份，平均一秒要几个字节；从它那台服务器一共收了多少
-    func need(_ path: String) -> Double? { opened(path)?.stream.need }
+    /// 现在放的这一份，平均一秒要几个字节。只管自己的 Emby、Jellyfin、Plex：朋友分享来的、文件夹、WebDAV 的是 nil，照旧只换线路
+    func need(_ path: String) -> Double? {
+        guard ExternalStore.shared.server(ExternalPath.server(of: path))?.kind.isMediaServer == true, !ExternalShare.shared.isBorrowed(path) else { return nil }
+        return opened(path)?.stream.need
+    }
+    /// 从它那台服务器一共收了多少
     func received(_ path: String) -> Int64? { opened(path)?.http.received }
     /// 是不是请服务器压小了的
     func isEased(_ path: String) -> Bool { opened(path)?.stream.cap != nil }
+    /// 压小了的那一份卡，是那台服务器转不过来，不是网慢
+    func isLate(_ path: String) -> Bool { isEased(path) && (sessions.filter { $0.path == path }.max { $0.used < $1.used }?.reel as? ExternalRelay)?.isLate == true }
 
-    /// 压小了的那一份放不了：收掉它，往后也不压了，重新打开的是原来的
-    func uneased(_ path: String) {
+    /// 压小了的那一份放不了：收掉它，往后也不压了，重新打开的是原来的。late：是它转不过来，别的片子也不请它压了
+    func uneased(_ path: String, late: Bool = false) {
+        if late, let id = ExternalPath.server(of: path) { weak.insert(id) }
         slow = nil
         granted = nil
         for s in sessions where s.path == path { end(s) }
@@ -372,16 +383,23 @@ final class ExternalPlayback {
         guard let id = ExternalPath.server(of: path), let server = ExternalStore.shared.server(id), let s = sessions.filter({ $0.path == path }).max(by: { $0.used < $1.used }) else { return false }
         slow = (id, server.base, ExternalStore.shared.trips.net, pace, Date())
         guard let cap = cap(path, s.opened.stream) else { return false }
+        // 本来就在转码的，慢的是它转得慢：线路没量出来，别的片子不照这个压
+        if (s.reel as? ExternalRelay)?.isLate == true { slow = nil }
         // 早早备好的下一集是照原画开的：到时候重新开
         for o in sessions where o !== s && o !== reporting && ExternalPath.server(of: o.path) == id { end(o) }
-        guard let master = (try? await s.opened.stream.convert?.eased(cap)) ?? nil, sessions.contains(where: { $0 === s }) else { return false }
+        guard let master = (try? await s.opened.stream.convert?.eased(cap)) ?? nil else {
+            // 它不肯的，别的片子也不一打开就问：真卡了再说
+            slow = nil
+            return false
+        }
+        guard sessions.contains(where: { $0 === s }) else { return false }
         granted = (path, cap, master, Date())
         return true
     }
 
     /// 这一份要请服务器压到多少；放得动的、压不了的是 nil。朋友分享来的走的是云端，不在这儿管
     private func cap(_ path: String, _ f: ExternalStream) -> Int? {
-        guard ExternalEase.isOn, f.convert != nil, let slow, ExternalPath.server(of: path) == slow.server, let server = ExternalStore.shared.server(slow.server), server.kind.isMediaServer,
+        guard ExternalEase.isOn, f.convert != nil, let slow, !weak.contains(slow.server), ExternalPath.server(of: path) == slow.server, let server = ExternalStore.shared.server(slow.server), server.kind.isMediaServer,
               server.base == slow.base, ExternalStore.shared.trips.net == slow.net, Date().timeIntervalSince(slow.at) < 7200, !ExternalShare.shared.isBorrowed(path),
               ExternalEase.keepsColor(server.kind, hdr: f.hdr), let need = f.need else { return nil }
         return ExternalEase.cap(need: need, pace: slow.pace)
