@@ -21,7 +21,7 @@ export default ({ read, code, cut, ok, swift }) => {
   ok(/let far = chrome && !pill\.hushed && !playing \? DeviceLink\.shared\.session : nil/.test(stage) && /if let far \{[\s\S]*RemotePillView\(session: far\)[\s\S]*\} else if chrome, !pill\.hushed, let row = pill\.row/.test(stage) && /\.task\(id: scenePhase == \.active \? far\?\.id : nil\)/.test(stage), '收起遥控以后的小胶囊：和下载弹窗一次一颗，App 在前台、看得见时才问');
 
   // 播放器里：和「一起看」同一格，只会有一颗；先收播放器再升弹层
-  ok(/remoteButton\.view \?\? self\?\.watchButton\.view/.test(pl) && /!WatchParty\.shared\.inRoom, !DeviceLink\.shared\.devices\.isEmpty/.test(cut(pl, 'var canSendAway')) && /vc\.dismiss\(animated: true\) \{[^{]*ExternalRemoteHost\.show\(req\.path[^{]*from: at\)/.test(cut(pl, 'func sendAway(')), '播放器顶上换到别的设备：没有别的设备、送不过去、一起看时没有');
+  ok(/remoteButton\.view \?\? self\?\.watchButton\.view/.test(pl) && /!WatchParty\.shared\.inRoom, !DeviceLink\.shared\.devices\.isEmpty/.test(cut(pl, 'var canSendAway')) && /vc\.dismiss\(animated: true\) \{[^{]*ExternalRemoteHost\.show\(sent\.path[^{]*from: at\)/.test(cut(pl, 'func sendAway(')), '播放器顶上换到别的设备：没有别的设备、送不过去、一起看时没有');
 
   // 加载画面：别的设备叫来的写片名和谁叫的；人自己点的（show 里清掉）和以前一模一样
   const cover = code('Cuven/UI/PlayerLoading.swift');

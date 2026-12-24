@@ -49,9 +49,16 @@ extension EmbyClient {
             return ["currently disabled", "not allowed access", "forbidden"].contains { said.contains($0) } ? .denied : .signIn
         case 403:
             // 服务器自己说的是一句话；回一整张网页的是它前面的防火墙
-            return said.hasPrefix("<") ? .blocked : .denied
+            return said.hasPrefix("<") || isBarred(said) ? .blocked : .denied
         default: return problem(res.statusCode)
         }
+    }
+
+    /// 管理员只许指定的客户端（有的服务端、反代按客户端的名字放行）：和账户、密码都没关系，换个账户再试也一样。
+    /// 「{"ErrorCode":"CLIENT_BLOCKED","Message":"this client is disabled by server administrator"}」「Client not allowed」
+    static func isBarred(_ said: String) -> Bool {
+        said.range(of: #"client[_ ](is |was |has been )?(blocked|disabled|banned|forbidden|denied|rejected|not[_ ](allowed|permitted|supported|authorized))|(blocked|disabled|forbidden|unsupported|disallowed)[_ ]client|客户端.{0,8}(禁|不允许|不支持|拦)|(禁止|禁用|不允许|不支持).{0,8}客户端"#,
+                   options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// Cloudflare 的人机验证
