@@ -80,10 +80,14 @@ enum PlayerPanelData {
         return (TMDBImage.url(e.artwork, "w780"), nil, false)
     }
 
-    /// 「第 3 集 · 剩余 22 分钟」/「剩余 1 小时 20 分钟」（和分集卡上同一个说法）；下一集刚排上、还没放过的只写「第 4 集」
+    /// 「第 3 集 · 剩余 22 分钟」/「剩余 1 小时 20 分钟」（和分集卡上同一个说法）；下一集刚排上、还没放过的只写「第 4 集」，
+    /// 今天刚到的写「第 4 集 · 新一集」
     static func remainingLabel(_ e: WatchEntry) -> String {
         // 存下来的副标题是中文的「第 3 集」：英文界面换成 Episode 3
         let ep = e.seriesPath == nil ? nil : e.subtitle.flatMap { $0.isEmpty ? nil : L10n.t($0) }
+        if e.seriesPath != nil, NewEpisodes.shared.isFresh(e) {
+            return DetailText.line([ep ?? e.episode.map { L("第 \($0) 集") }, L("新一集")])
+        }
         guard e.duration > 0 else { return ep ?? e.episode.map { L("第 \($0) 集") } ?? "" }
         let seconds = e.remaining.isFinite ? e.remaining : 0
         let left = L("剩余 \(Format.runtime(max(1, Int((seconds / 60).rounded(.up)))))")

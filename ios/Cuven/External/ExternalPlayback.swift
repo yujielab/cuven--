@@ -105,7 +105,7 @@ final class ExternalPlayback {
     /// 影片的内容还在网上，正请系统下到这台设备（true）；下完了、不等了（false）
     var onFetching: ((String, Bool) -> Void)?
 
-    /// 哪台服务器、哪条线路，在哪个网络上一秒只来得了几个字节（ease）。两小时里再放那上面的大片子，一打开就请它压小，不用又卡三回
+    /// 哪台服务器、哪条线路，在哪个网络上一秒只来得了几个字节（ease）。二十分钟里再放那上面的大片子，一打开就请它压小，不用又卡三回；网好了就忘掉（isBack）
     private var slow: (server: String, base: String, net: String?, pace: Double, at: Date)?
     /// 那台服务器答应压的一份，等播放器重新打开时来拿
     private var granted: (path: String, cap: Int, master: URL, at: Date)?
@@ -142,7 +142,10 @@ final class ExternalPlayback {
     }
 
     /// 没有网也还有的放：手上往前读着的还够一阵
-    func hasReserve(_ path: String) -> Bool { followed?.path == path && ((followed?.reel as? ExternalReel)?.ahead.reserve ?? 0) > 20 }
+    func hasReserve(_ path: String) -> Bool { reserve(path) ?? 0 > 20 }
+
+    /// 往前多读着、存在本机的还有几秒（播放器自己缓冲的在外）。没在放、不多存的是 nil
+    func reserve(_ path: String) -> Double? { followed?.path == path ? (followed?.reel as? ExternalReel)?.ahead.reserve : nil }
 
     // MARK: 打开
 
@@ -195,11 +198,11 @@ final class ExternalPlayback {
 
     /// 在详情页上停了一下：把「播放」要放的那一份先打开好（问地址、读文件头、建索引、找字幕），点下去直接开播。
     /// 只读几百 KB，也不跟服务器说在放。一次只留一份，换一部就收掉上一部；页面离开时还没开好的停下。
-    /// 这几种不做：按流量计费、开了低数据模式；正在放着、正在打开别的；朋友分享来的（流量算在云端）；下载好了的（本来就快）；
+    /// 蜂窝、个人热点上只备 MKV（makesEarly）。这几种不做：开了低数据模式；正在放着、正在打开别的；朋友分享来的（流量算在云端）；下载好了的（本来就快）；
     /// Plex 的（先问让不让放，就占着它的带宽了）；服务器自己还没探过的（.strm：一问播放信息，它就要去把整个文件探一遍）、刚说过太忙的；要它转码的、要引擎先试解一段的（见 make）
     func ready(_ path: String, name: String) async {
         guard reporting == nil, opening.isEmpty, early?.path != path, !sessions.contains(where: { $0.path == path }),
-              let net = NetworkAuto.shared.currentPath, net.online, !net.metered, !net.constrained,
+              let net = NetworkAuto.shared.currentPath, net.online, !net.constrained,
               let s = ExternalStore.shared.server(ExternalPath.server(of: path)), s.kind != .plex, !ExternalShare.shared.isBorrowed(path), ExternalStore.shared.isProbed(path),
               ExternalBusy.recent(ExternalBusy.origin(s.base)) == nil, await ExternalStore.shared.kept(path) == nil, !Task.isCancelled else { return }
         early?.job.cancel()
@@ -208,6 +211,11 @@ final class ExternalPlayback {
         early = e
         _ = await withTaskCancellationHandler { try? await e.job.value } onCancel: { Task { @MainActor in if !e.wanted { e.job.cancel() } } }
         if early === e { early = nil }
+    }
+
+    /// 先备哪几种：本机直接换封装的、原样放的。按流量计费的网上只有 MKV：它的索引几百 KB；MP4 的文件头长片有好几 MB，不看就白下了
+    private static func makesEarly(_ container: String, metered: Bool) -> Bool {
+        (metered ? ["mkv", "webm"] : ["mkv", "webm", "mp4", "m4v", "mov"]).contains(container.lowercased())
     }
 
     /// 点下去的正是先打开着的那一份，还差一点：等它开完。没开成是 nil，照平常再开一遍
@@ -274,7 +282,7 @@ final class ExternalPlayback {
             opened = try await ExternalShare.shared.open(path, name: name)
             if let warm { _ = await ExternalOnline.value(of: warm, within: 3) }
         }
-        if ahead, opened.stream.isList || opened.stream.url == nil || !["mkv", "webm", "mp4", "m4v", "mov"].contains(opened.stream.container.lowercased())
+        if ahead, opened.stream.isList || opened.stream.url == nil || !Self.makesEarly(opened.stream.container, metered: NetworkAuto.shared.currentPath?.metered == true)
             || cap(path, opened.stream) != nil { throw ExternalError.cancelled }
         // 网速撑不住原画的：服务器刚答应压的那一份，或者这条线路刚才就撑不住这么大的
         var eased: URL?
@@ -424,9 +432,16 @@ final class ExternalPlayback {
     /// looked：HDR 的要看过它压出来颜色对才算
     private func cap(_ path: String, _ f: ExternalStream, looked: Bool = true) -> Int? {
         guard ExternalEase.isOn, f.convert != nil, let slow, !weak.contains(slow.server), ExternalPath.server(of: path) == slow.server, let server = ExternalStore.shared.server(slow.server), server.kind.isMediaServer,
-              server.base == slow.base, ExternalStore.shared.trips.net == slow.net, Date().timeIntervalSince(slow.at) < 7200, !ExternalShare.shared.isBorrowed(path),
+              server.base == slow.base, ExternalStore.shared.trips.net == slow.net, Date().timeIntervalSince(slow.at) < 1200, !ExternalShare.shared.isBorrowed(path),
               !looked || f.hdr == false || shades[Self.shade(slow.server, f)] == true, let need = f.need else { return nil }
         return ExternalEase.cap(need: need, pace: slow.pace)
+    }
+
+    /// 压小的那一份放着，网已经够放原画了：手上这一部不动，下一部照原画开
+    private func noticeSpeed(_ s: Session) {
+        guard slow != nil, s.opened.stream.cap != nil, let need = s.opened.stream.whole, let pace = (s.reel as? ExternalRelay)?.pace, ExternalEase.isBack(need: need, pace: pace) else { return }
+        slow = nil
+        Perf.log("external: fast enough again (\(Int(pace / 1000)) KB/s), the next one plays as it is")
     }
 
     // MARK: 换音轨（服务器转码的）
@@ -576,6 +591,7 @@ final class ExternalPlayback {
         if ExternalMore.shared.isExtra(path) { return }
         guard let s, position.isFinite, position >= 0 else { return }
         s.used = Date()
+        noticeSpeed(s)
         if let end = s.over {
             if position >= end - 2 { return }
             s.over = nil

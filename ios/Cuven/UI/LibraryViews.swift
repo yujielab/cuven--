@@ -22,6 +22,8 @@ struct EntryGrid: View {
     var seriesID = "grid-series"
     /// 翻到哪儿取到哪儿的（服务器的页面）：最后几张出现就接着取，后面垫一行占位卡
     var feed: ServerFeed? = nil
+    /// 「已下载」那一页：右上角带下载角标（没下完的看得出来）
+    var downloads = false
 
     var body: some View {
         let n = metrics.gridColumns()
@@ -66,6 +68,7 @@ struct EntryGrid: View {
             ZoomLink(route: .movie(v), slot: slot) {
                 LibraryGridCard(art: art.url, title: model.title(v), subtitle: model.year(v).map { String($0) },
                                 width: w, progress: model.playback.entry(v.path)?.fraction, logo: art.logo, bare: art.bare)
+                    .downloadBadge(downloads ? v.path : nil)
             }
             .accessibilityIdentifier(movieID)
             .movieMenu(v)
@@ -74,6 +77,7 @@ struct EntryGrid: View {
             ZoomLink(route: .series(s), slot: slot) {
                 LibraryGridCard(art: art.url, title: s.displayTitle(model.seriesMetas[s.path]), subtitle: s.seasonText,
                                 width: w, logo: art.logo, bare: art.bare)
+                    .downloadBadge(downloads ? s.path : nil, season: true)
             }
             .accessibilityIdentifier(seriesID)
             .seriesMenu(s)
@@ -278,7 +282,9 @@ private struct SearchContent: View {
     /// 没输入：文件夹（片库根下一级，有才有）、自己的媒体服务器，和最近入库的 12 部（每行 3 / 4 / 6 张都正好排满）
     @ViewBuilder private func landing(_ metrics: DSMetrics) -> some View {
         let recent = Array(model.movies.sorted { $0.addedKey > $1.addedKey }.prefix(12))
-        let servers = ExternalStore.shared.servers.filter(\.kind.isMediaServer)
+        let store = ExternalStore.shared
+        // 文件夹、WebDAV 里还什么都没有的不放
+        let servers = store.servers.filter { $0.kind.isMediaServer || store.newcomers[$0.id]?.isEmpty == false }
         if recent.isEmpty && model.folders.isEmpty && model.series.isEmpty && servers.isEmpty
             && (model.phase == .loading || model.phase == .idle) {
             // 片库还在载入（冷启动直接到搜索）：先出「最新加入」那一面网格的占位，到了淡成真海报（HIG Loading）
@@ -582,7 +588,7 @@ private struct SearchContent: View {
 }
 
 /// 搜索页没输入、片库还在载入时的占位：和「最新加入」网格同样的列数、卡宽、行距，排两行；占位只念一句「正在载入」
-private struct SearchSkeletonGrid: View {
+struct SearchSkeletonGrid: View {
     let metrics: DSMetrics
 
     var body: some View {

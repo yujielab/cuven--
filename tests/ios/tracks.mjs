@@ -42,16 +42,40 @@ export default ({ read, code, cut, ok, swift }) => {
     same(b.choice(["ext:a/7"]), nil, "移除了那台服务器")
     let again = (try? JSONEncoder().encode(b)).flatMap { try? JSONDecoder().decode(TrackBook.self, from: $0) }
     same(again, b, "存得下、读得回")
+
+    // 谁后说的听谁的：手动换过以后又改了首选项
+    for k in [TrackPrefs.audioKey, TrackPrefs.subtitleKey] { UserDefaults.standard.removeObject(forKey: k + "_at") }
+    let m = TrackMemory(); m.forgetAll()
+    m.begin(["tv7"]); m.audio(a("ja")); m.subtitle(s("en"))
+    m.begin(["tv7"]); same([m.current?.audio?.lang, m.current?.subtitle?.lang], ["ja", "en"], "没改过首选项：照旧")
+    TrackPrefs.touch(TrackPrefs.subtitleKey)
+    m.begin(["tv7"]); same([m.current?.audio?.lang, m.current?.subtitle?.lang], ["ja", nil], "后来改了首选字幕：以前手动选的字幕不算数，音轨还算")
+    m.audio(a("en")); same([m.current?.audio?.lang, m.current?.subtitle?.lang], ["en", nil], "又换了一次音轨：早就作废的字幕不跟着活过来")
+    m.subtitle(nil, off: true); m.begin(["tv7"]); same([m.current?.audio?.lang, m.current?.off.map { _ in "off" }], ["en", "off"], "改了首选项以后再手动换：听手动的")
+    TrackPrefs.touch(TrackPrefs.audioKey); TrackPrefs.touch(TrackPrefs.subtitleKey)
+    m.begin(["tv7"]); same(m.current, nil, "两样都改了：当没记过")
+    m.forgetAll()
   `, `${cut(memory, 'struct TrackLabel')}
 ${cut(memory, 'struct TrackChoice')}
 ${cut(memory, 'struct TrackBook')}
+${cut(memory, 'final class TrackMemory').replace(/private(\(set\))? /g, '')}
+enum ExternalPath { static func file(_ s: String, _ k: String) -> String { "ext:" + s + "/" + k } }
 enum TrackPrefs {
+${prefs.match(/ *static let (audio|subtitle)Key = .*/g).join('\n')}
+${cut(prefs, 'static func touch(')}
+${cut(prefs, 'static func changed(')}
 ${cut(prefs, 'static func canonical(')}
 ${prefs.slice(prefs.indexOf('    private static let iso639_2'), prefs.indexOf('    ]\n', prefs.indexOf('    private static let iso639_2')) + 6)}
 }
 enum ExternalTongue {
 ${cut(code('Cuven/External/ExternalText.swift'), 'static func isDual(')}
 }`]);
+
+  const account = code('Cuven/UI/AccountView.swift');
+  ok(/audioPref = \$0; TrackPrefs\.touch\(TrackPrefs\.audioKey\)/.test(account) && /subtitlePref = \$0; TrackPrefs\.touch\(TrackPrefs\.subtitleKey\)/.test(account), '账户页改首选项时记下时间');
+  // 片库的影片也有双语：主列表带上 duo=1；旁边的 info.json、still.mp4 从不带的那个推
+  const film = cut(player, 'private func hlsSource(');
+  ok(/video: video, master: master\)/.test(film) && /var url = ExternalDuet\.asking\(master\)/.test(film) && /compatible\(url\)/.test(film), '片库的影片：放的主列表说了认得双语');
 
   // 系统、App 自己换的，一起看里换的，不当成人选的
   const watch = code('Cuven/Core/TrackWatch.swift');
@@ -62,7 +86,7 @@ ${cut(code('Cuven/External/ExternalText.swift'), 'static func isDual(')}
   ok(/TrackMemory\.shared\.forgetAll\(\)/.test(cut(code('Cuven/Core/Account.swift'), 'private func clearLocal(')), '退出登录就清掉');
   ok(/TrackMemory\.shared\.forget\(server: id\)/.test(cut(code('Cuven/External/ExternalStore.swift'), 'func remove(')), '移除服务器：它的那几部不留');
   const sync = code('Cuven/Core/CloudSync.swift');
-  ok(!/cuven_track_choices|auto_skip_intro/.test(sync), '记着的、自动跳过片头都只在这台设备上');
+  ok(!/cuven_track_choices/.test(sync), '记着的只在这台设备上');
 
   // 自动跳过片头
   ok(/AppStorage\(PlayerSkip\.autoKey\) private var autoSkipIntro = false/.test(code('Cuven/UI/AccountView.swift')), '默认关着');

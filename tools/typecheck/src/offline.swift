@@ -154,6 +154,8 @@ struct Memo: Codable { var film = "", season = "", episodes: [String] = [], titl
 
     static let film = Video(name: "下载好的.2160p.mkv", path: "/ram/下载好的.2160p.mkv", added: "2026-12-01T00:00:00Z")
 
+    static let show = "/ram/剧.S01"
+
     @MainActor static func own() throws {
         let i = item(film.path, nil), dir = OfflineCard.root.appendingPathComponent("cards", isDirectory: true)
         var c = OfflineCard(key: i.id)
@@ -161,7 +163,10 @@ struct Memo: Codable { var film = "", season = "", episodes: [String] = [], titl
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try JSONEncoder().encode(c).write(to: dir.appendingPathComponent(i.id + ".json"))
         try FileManager.default.createDirectory(at: PrecacheFiles.dir(i.id), withIntermediateDirectories: true)
-        try JSONEncoder().encode([i]).write(to: PrecacheFiles.root.appendingPathComponent("index.json"))
+        // 片库剧集的两集：没有网也列得出来，片库的电影清单里没有它们也不算「已从片库移除」
+        let two = [2, 1].map { (n: Int) in item("\(show)/E\(n).mkv", show, EpisodeFile(ep: n, path: "\(show)/E\(n).mkv", name: "E\(n).mkv")) }
+        for x in two { try FileManager.default.createDirectory(at: PrecacheFiles.dir(x.id), withIntermediateDirectories: true) }
+        try JSONEncoder().encode([i] + two).write(to: PrecacheFiles.root.appendingPathComponent("index.json"))
         T.ok(OfflineKit.shared.films.count == 1, "存着一部", OfflineKit.shared.films)
     }
 
@@ -178,6 +183,9 @@ struct Memo: Codable { var film = "", season = "", episodes: [String] = [], titl
         }, "三部都来了", model.movies.count)
         T.ok(early.isEmpty, "来齐以前一直是占位", Set(early))
         T.ok(await T.wait(15) { model.heroResolved }, "来齐以后才挑头图")
+        let l = (try? await APIClient.shared.episodes(seriesPath: show)) ?? []
+        T.ok(l.map(\.ep) == [1, 2], "片库的剧问不到分集：列下载好的那几集", l)
+        T.ok(Precache.shared.orphans.isEmpty, "下载好的分集不当成从片库移除了", Precache.shared.orphans)
         DiskCache.clear()
     }
 
@@ -188,6 +196,8 @@ struct Memo: Codable { var film = "", season = "", episodes: [String] = [], titl
         T.ok(await T.wait(15) { model.movies.count == 1 }, "下载好的那一部在主页上", model.movies.count)
         T.ok(model.title(film) == "下载好的" && model.phase == .ready, "片名也在，不说无法载入", model.title(film))
         T.ok(await T.wait(15) { model.heroResolved }, "头图的位置不一直占着")
+        let t0 = Date(), l = (try? await APIClient.shared.episodes(seriesPath: show)) ?? []
+        T.ok(l.map(\.path) == ["\(show)/E1.mkv", "\(show)/E2.mkv"] && Date().timeIntervalSince(t0) < 1, "片库的剧：没有网马上列下载好的那几集", l)
     }
 
     /// 连回来：标过的补上去，清单重新读

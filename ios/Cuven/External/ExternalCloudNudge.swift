@@ -106,6 +106,8 @@ final class CloudNudge {
         todo.subtract(due)
         for x in due { done[x] = now }
         CloudSync.shared.pull(CloudSync.Name.allCases.filter { due.contains($0.rawValue) })
+        // 网络速度存在个人资料那一份里（ProfileStore）
+        if due.contains("playback") { ProfileStore.shared.nudged() }
         if due.contains("servers") { ExternalCloud.shared.nudged() }
         if due.contains("shares"), ExternalShare.shared.sent != nil { Task { await ExternalShare.shared.refresh() } }
         if due.contains("gifts") { ExternalGifts.shared.refresh(force: true) }

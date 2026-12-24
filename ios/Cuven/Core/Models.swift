@@ -816,7 +816,7 @@ struct AtvArtQuery: Encodable, Hashable, Sendable {
 
 /// 整页清单：首页分区标题「›」进去的，和搜索页「浏览」里的某一类
 enum Shelf: Hashable {
-    case newest, picks, series, watchlist, continueWatching
+    case newest, picks, series, watchlist, continueWatching, downloads
     case genre(String)
     /// 主页的四个大类之一（动画片区、动作片区、喜剧片区、严苛品质区）：电影和剧集都在里面
     case category(HomeCategory)
@@ -834,6 +834,7 @@ enum Shelf: Hashable {
         case .series: return L("Cuven TV · 剧集")
         case .watchlist: return L("想看")
         case .continueWatching: return L("继续观看")
+        case .downloads: return L("已下载")
         case .genre(let g): return L10n.t(g)
         case .category(let c): return c.title
         case .featured: return L("精选电影")
@@ -862,6 +863,7 @@ enum Shelf: Hashable {
         case .series: return "series"
         case .watchlist: return "watchlist"
         case .continueWatching: return "continue"
+        case .downloads: return "downloads"
         case .genre(let g): return "genre-" + g
         case .category(let c): return "cat-" + c.rawValue
         case .featured: return "featured"

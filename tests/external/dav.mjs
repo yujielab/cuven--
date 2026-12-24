@@ -1,4 +1,4 @@
-// 装成各种脾气的 WebDAV 服务器：要不要登录、哪种登录、把文件跳到网盘直链、传一半就断、不认 Range
+// 装成各种脾气的 WebDAV 服务器：要不要登录、哪种登录、把文件跳到网盘直链、传一半就断、不认 Range。most：同时最多有几个请求没答完
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -57,6 +57,9 @@ export class Dav {
   }
 
   dav(q, r) {
+    this.now = (this.now ?? 0) + 1;
+    this.most = Math.max(this.most ?? 0, this.now);
+    r.on('close', () => { this.now--; });
     const e = this.note(q, 'dav'), say = (code, h = {}, body = '') => { e.code = code; r.writeHead(code, { 'Content-Length': Buffer.byteLength(body), ...h }); r.end(q.method === 'HEAD' ? '' : body); };
     q.resume();
     if (this.auth !== 'none') {

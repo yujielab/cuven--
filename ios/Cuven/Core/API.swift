@@ -211,6 +211,15 @@ final class APIClient: @unchecked Sendable {
     func episodes(seriesPath: String) async throws -> [EpisodeFile] {
         // 外接的那几季：问用户自己的服务器，路径不发给片库
         if ExternalPath.isExternal(seriesPath) { return try await ExternalStore.shared.episodeFiles(seriesPath) }
+        // 有下载好的（和外接的一样）：没有网就列它们，问不到、半天没有回应也先列它们
+        let kept = await Precache.shared.episodes(of: seriesPath)
+        if kept.isEmpty { return try await ownEpisodes(seriesPath) }
+        if await NetworkAuto.shared.offline { return kept }
+        let job = Task { try await self.ownEpisodes(seriesPath) }
+        return (try? await ExternalStore.first(job, within: 8)) ?? kept
+    }
+
+    private func ownEpisodes(_ seriesPath: String) async throws -> [EpisodeFile] {
         let p: EpisodesPayload = try await get("/api/tv/episodes", [("path", seriesPath)], timeout: 25)
         return p.episodes
     }

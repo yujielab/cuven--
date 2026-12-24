@@ -1,6 +1,9 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.50 · 2026-12-24)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.51 · 2026-12-24)
  *
+ * v25.51 —— 两种语言一起看：片子有中文、又有原声（没有就英文）的字幕时，主列表多列一条「简体中文 + English」（LANGUAGE="mul"，d-<中文那条>-<原文那条>）。
+ *   不翻译：两条现成的字幕并起来，中文在上、原文在下，时间照中文的。规则和 App 的 ExternalDuet.swift 同一套，改一边另一边也要改（tests/duet.mjs 两边对着跑）。
+ *   主列表带 ?duo=1 才列（新版 App 才带）：不带的（老版本 App、网页版）和以前一模一样。没人选就一次也不多读
  * v25.50 —— 接着看开得更快：主列表收 ?t=秒，写上 EXT-X-START，播放器直接从断点那一段读起（以前先把开头下一遍才算准备好，再跳过去），
  *   主列表一到先取的也换成那一段。不带 t 的（老版本 App、网页版）和以前一模一样。
  * v25.49 —— 用户自己服务器上的影片（App「我的服务器」：Emby、Jellyfin、WebDAV）也有在线字幕：/api/subs/ext、/api/subs/ext/vtt。
@@ -2077,7 +2080,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.50';
+const STREAM_VER = 'v25.51';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -15649,19 +15652,19 @@ async function hlsSubDecode(sub, frame) {
   return d;
 }
 
-/** 内封字幕的第 k 段 */
-async function hlsSubSegment(cx, idx, si, k) {
+/** 内封字幕的第 k 段。only（v25.51）：只要这几句（{ pick, read }，都带块内偏移的），回的是句子，不是 VTT */
+async function hlsSubSegment(cx, idx, si, k, only = null) {
   const sub = idx.subs[si];
   const [T1, T2] = hlsSegWindow(idx, k);
   const sec = u => u * idx.scaleNs / 1e9;
   const cues = [];
-  const pick = sub.cues.filter(c => {
+  const pick = only ? only.pick : sub.cues.filter(c => {
     const s = sec(c[0]), e = c[1] >= 0 ? s + sec(c[1]) : s + 10;
     return s < T2 && e > T1;
   });
   if (sub.cues.length && pick.every(c => c[3] >= 0)) {
     // Cues 精确到块：簇头 16 字节 + 字幕块附近一小窗，两段并行读，绝不读整簇
-    const read = hlsSmallReader(cx);
+    const read = only ? only.read : hlsSmallReader(cx);
     const byCluster = new Map();
     for (const c of pick) {
       if (!byCluster.has(c[2])) byCluster.set(c[2], []);
@@ -15715,7 +15718,7 @@ async function hlsSubSegment(cx, idx, si, k) {
       }
     } finally { src.close('subs'); }
   }
-  return hlsVtt(cues, idx.dur);
+  return only ? cues : hlsVtt(cues, idx.dur);
 }
 
 // ── 外挂字幕 ──
@@ -16184,7 +16187,7 @@ function hlsStartAt(idx, q) {
   return k > 0 ? { t, k } : null;
 }
 
-function hlsMaster(idx, xs, env, os, pg, start = null) {
+function hlsMaster(idx, xs, env, os, pg, start = null, duo = null) {
   const V = idx.video, idh = idx.idh;
   const L = ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-INDEPENDENT-SEGMENTS'];
   if (start) L.push(`#EXT-X-START:TIME-OFFSET=${start.t.toFixed(3)}`);
@@ -16245,6 +16248,9 @@ function hlsMaster(idx, xs, env, os, pg, start = null) {
     : s.backup ? ({ 'zh-Hans': 6, zh: 6.5, 'zh-Hant': 7, yue: 7.5 }[s.lang] || 9)
     : ({ 'zh-Hans': 1, 'yue-Hans': 1, zh: 2, 'zh-Hant': 4, 'yue-Hant': 4, yue: 5 }[s.lang] || 9);
   const best = subs.filter(s => !s.forced).sort((a, b) => rank(a) - rank(b))[0];
+  // v25.51：两种语言并成的那条，紧跟在它那条中文后面
+  const duet = duo && hlsDuetPick(idx, subs, best && rank(best) < 9 ? best : null, def, duo);
+  if (duet) subs.splice(subs.indexOf(duet.zh) + 1, 0, { uri: `${idh}/d-${duet.a}-${duet.b}.m3u8`, lang: 'mul', name: duet.name, forced: false, hi: false });
   const usedS = new Set();
   for (const s of subs) {
     let n = s.name || hlsLangName(s.lang);
@@ -17505,6 +17511,185 @@ async function hlsVttResponse(key, ctx, make) {
   return res;
 }
 
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  v25.51：两种语言并成一条（d-<中文那条>-<原文那条>：s 内封、g 认好字的图形字幕、o0 在线那条、x 外挂的）
+//  从 App 的 ExternalDuet.swift 移植过来：挑哪两条、对不对得上、怎么并，一条条照着写。改一边另一边也要改
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const DUET_LEAST = 0.6;               // 中文的每句里，至少这么多句在另一条里找得到，才算是一对
+const DUET_RE = /^(?:[sgx]\d+|o0)$/;
+
+/** 重叠的那截，至少是短的那句的一半 */
+function duetPairs(a, b) {
+  const both = Math.min(a.e, b.e) - Math.max(a.s, b.s), short = Math.min(a.e - a.s, b.e - b.s);
+  return both > 0 && both >= short * 0.5;
+}
+const duetLongest = list => list.reduce((m, c) => Math.max(m, c.e - c.s), 0);
+/** 中文的每句里，有多少句在另一条里有对得上的 */
+function duetFit(a, b) {
+  if (!a.length || !b.length) return 0;
+  const x = [...a].sort((p, q) => p.s - q.s), y = [...b].sort((p, q) => p.s - q.s), longest = Math.min(duetLongest(y), 30);
+  let from = 0, hit = 0;
+  for (const t of x) {
+    while (from < y.length && y[from].s + longest <= t.s) from++;
+    for (let i = from; i < y.length && y[i].s < t.e; i++) if (duetPairs(t, y[i])) { hit++; break; }
+  }
+  return hit / x.length;
+}
+/** 原文折成的几行接回一行；两个人各说一句的（「- 」开头）照旧分行 */
+function duetFlat(s) {
+  const lines = s.split('\n').map(l => l.replace(/^[\p{Zs}\t\u200b]+|[\p{Zs}\t\u200b]+$/gu, '')).filter(Boolean);
+  return lines.join(lines.slice(1).some(l => /^[-–—]/.test(l)) ? '\n' : ' ');
+}
+/** 这一句里已经有两种语言：一行有汉字，另一行是好几个外文的词 */
+function duetDual(text) {
+  const lines = text.split('\n').filter(Boolean), han = l => /[\u4e00-\u9fff]/.test(l);
+  const foreign = l => !han(l) && (/[\u3041-\u30ff\uac00-\ud7a3]/.test(l) || (l.match(/(?:\p{Alphabetic}\p{M}*){2,}/gu) || []).length >= 2);
+  return lines.length > 1 && lines.some(han) && lines.some(foreign);
+}
+/** 整份里有三成是这样的，就是双语字幕 */
+function duetDualAll(cues) {
+  const some = cues.slice(0, 600);
+  return some.length > 0 && some.filter(c => duetDual(c.text)).length * 10 >= some.length * 3;
+}
+/** 名字里写着一条里有两种语言：「中英双语」「简体&英文」「简体中文 + English」（App 的 ExternalTongue.isDual） */
+function duetDualName(name) {
+  const n = name.toLowerCase();
+  if (/双语|雙語|简英|簡英|繁英|中英|bilingual/.test(n)) return true;
+  const two = n.split(/[&＆+/]/).filter(Boolean), zh = x => /中文|简|簡|繁|粤|粵|chs|cht|chinese|cantonese/.test(x);
+  return two.length > 1 && two.some(zh) && !two.every(zh);     // 「简体 / 繁体」写的是同一种语言的两种字，不算
+}
+/** 两条并成一条：[{ s, e, text, settings }]。中文那句在上，原文在下，时间照中文的 */
+function duetJoin(chinese, other) {
+  const zh = [...chinese].sort((a, b) => a.s - b.s), said = zh.map(() => []), longest = duetLongest(zh);
+  let from = 0;
+  for (const o of [...other].sort((a, b) => a.s - b.s)) {
+    if (!o.text) continue;
+    while (from < zh.length && zh[from].s + longest <= o.s) from++;
+    const hits = [];
+    for (let i = from; i < zh.length && zh[i].s < o.e; i++) {
+      if (duetPairs(zh[i], o)) hits.push({ i, share: Math.min(zh[i].e, o.e) - Math.max(zh[i].s, o.s) });
+    }
+    // 同一刻有两句中文的（对白，和画面上方的说明）：原文只跟着对白。一句原文管着前后两句中文的，两句都跟
+    hits.sort((p, q) => (zh[p.i].settings ? 1 : 0) - (zh[q.i].settings ? 1 : 0) || q.share - p.share || p.i - q.i);
+    const taken = [];
+    for (const h of hits) {
+      if (taken.some(t => duetPairs(zh[t], zh[h.i]))) continue;
+      taken.push(h.i);
+      const line = duetFlat(o.text);
+      if (!said[h.i].includes(line)) said[h.i].push(line);
+    }
+  }
+  // 这一句自己就带着原文的，不再加
+  return zh.map((c, i) => said[i].length && !duetDual(c.text) ? { ...c, text: c.text + '\n' + said[i].join('\n') } : c);
+}
+
+/** 内封那条每句是什么时候（索引里写着，不用读文件） */
+function duetTimes(idx, sub) {
+  const sec = u => u * idx.scaleNs / 1e9;
+  return sub.cues.map(c => { const s = sec(c[0]); return { s, e: s + (c[1] > 0 ? sec(c[1]) : 3) }; });
+}
+/** 一种语言用它自己的话怎么说：English、日本語 */
+function duetOwn(lang) {
+  const code = lang.split('-')[0];
+  let n = '';
+  try { n = new Intl.DisplayNames([code], { type: 'language' }).of(code) || ''; } catch {}
+  return n && n !== code ? n[0].toUpperCase() + n.slice(1) : hlsLangName(lang);
+}
+/** 主列表用：整份就在手上的那几条（在线的、认好字的图形字幕）。外挂的要另外去取，时间对不对得上选了才看 */
+async function hlsDuetWhole(cx, idx, os, pg) {
+  const whole = new Map();
+  if (os && os.rec) whole.set('o0', osCuesOut(os.rec));
+  for (const p of pg || []) {
+    const t = idx.pgs.find(x => x.num === p.num), rec = await pgsLoad(cx.env, await pgsKey(cx, p.num)).catch(() => null);
+    if (rec) whole.set('g' + p.num, pgsCues(idx, t, rec));
+  }
+  return whole;
+}
+/** 挑哪两条。subs：主列表里的字幕；shown：默认开着的那条；def：默认音轨。凑不成一对的是 null */
+function hlsDuetPick(idx, subs, shown, def, whole) {
+  const base = l => String(l || '').toLowerCase().split('-')[0];
+  const list = [];
+  subs.forEach((s, order) => {
+    const id = s.uri.split('/').pop().replace(/\.m3u8$/, ''), n = +id.slice(1);
+    if (!DUET_RE.test(id) || s.forced) return;
+    // 菜单里的名字可能改过（认出是繁体的、图形字幕）：片子自带的看轨道原来的名字
+    const sub = id[0] === 's' ? idx.subs[n] : null, cues = whole.get(id);
+    const name = String((sub || (id[0] === 'g' ? idx.pgs.find(x => x.num === n) : s)).name || '');
+    if (duetDualName(name) || /comment|评论|評論|解说/i.test(name)) return;
+    // 没有索引的内封字幕要扫整段才读得到，不拿来并；没几句的是字幕组的话、歌词
+    if (sub && (hlsSubNeedsScan(sub) || sub.cues.length < 20)) return;
+    if (id[0] === 'g' && !cues || cues && (cues.length < 20 || duetDualAll(cues))) return;
+    list.push({ s, id, order, lang: String(s.lang || ''), hi: !!s.hi, times: () => sub ? duetTimes(idx, sub) : cues || null });
+  });
+  const rank = o => o.s === shown ? 0 : base(o.lang) === 'yue' ? 4 : o.lang === 'zh-Hans' ? 1 : o.lang === 'zh' ? 2 : 3;
+  const c = list.filter(o => ['zh', 'yue'].includes(base(o.lang))).sort((a, b) => rank(a) - rank(b) || a.order - b.order)[0];
+  if (!c) return null;
+  // 原声：默认放的那条音轨在前；中文配音、没写语言的不算
+  const spoken = [idx.audio[def], ...idx.audio.filter((a, i) => i !== def)].filter(a => a && !a.commentary).map(a => base(a.lang))
+    .find(l => !['', 'und', 'mul', 'zxx', 'zh', 'yue'].includes(l));
+  const at = c.times();
+  for (const l of spoken && spoken !== 'en' ? [spoken, 'en'] : ['en']) {
+    // 不带音效说明的在前
+    for (const o of list.filter(x => base(x.lang) === l).sort((a, b) => a.hi - b.hi || a.order - b.order)) {
+      const t = at && o.times();
+      if (t && duetFit(at, t) < DUET_LEAST) continue;
+      return { zh: c.s, a: c.id, b: o.id, name: `${hlsLangName(c.lang)} + ${duetOwn(o.lang)}` };
+    }
+  }
+  return null;
+}
+
+/** 并的时候用的一条：{ key（进缓存键）, times, read(第几句…) → 句子 }。记录不在、取不到的是 null */
+async function hlsDuetSide(cx, idx, id, read) {
+  const n = +id.slice(1), full = (key, all) => ({ key, times: all, read: async list => list.map(i => all[i]) });
+  if (id[0] === 's') {
+    const sub = idx.subs[n], times = duetTimes(idx, sub);
+    return { key: id, times, read: async list => subClean(await hlsSubSegment(cx, idx, n, 0, { pick: list.map(i => sub.cues[i]), read }), idx.dur, { partial: true }) };
+  }
+  if (id[0] === 'g') {
+    const t = idx.pgs.find(x => x.num === n), rec = await pgsLoad(cx.env, await pgsKey(cx, n));
+    return rec && full(`${id}.${rec.at}`, await subMemo(`g|${idx.idh}|${n}|${rec.at}`, () => pgsCues(idx, t, rec)));
+  }
+  if (id[0] === 'x') {
+    const x = (await hlsSidecarSubs(cx.filePath, cx.env, cx.ctx))[n];
+    return x && full(`${encodeURIComponent(x.path)}.${x.rev}`, await subMemo(`x|${x.path}|${x.rev}|${Math.round(idx.dur)}`, async () => subClean(await hlsSidecarCues(x, cx.env, cx.ctx), idx.dur)));
+  }
+  const rec = osOn(cx.env) ? await osLoad(cx.env, await osKeyOf(osIdentity(cx.filePath, cx.linkData.metadata))) : null;
+  return rec && rec.status === 'ok' ? full(`o.${rec.src.file}.${syncId(rec.sync)}`, await subMemo(`o|${rec.src.file}|${syncId(rec.sync)}|${Math.round(idx.dur)}`, () => subClean(osCuesOut(rec), idx.dur))) : null;
+}
+/** 一段里几次小读取合着用：两条轨的字幕块常在同一个簇里挨着，簇头、后一条的那一窗不再读一遍。
+ *  不补发：一次十来条，平台只让同时开 6 条，排着队的会被当成「慢」（见 v25.48） */
+function hlsDuetReader(cx) {
+  const read = hlsSmallReader(cx, undefined, false), have = [];
+  return (a, b) => {
+    const w = have.find(x => x.a <= a && x.b >= b);
+    const to = b - a > 1000 ? b + 16384 : b;         // 不是簇头的多读 16 KB：另一条的那一句多半就在里面
+    const p = w ? w.p.then(d => d.subarray(a - w.a)) : read(a, to);
+    if (!w) have.push({ a, b: to, p });
+    p.catch(() => {});                               // 有一处读不出来、整段作罢时，别的几处没人等了
+    return p;
+  };
+}
+/** 从 T1 到 T2 这一段要并哪几句：[中文的第几句…, 原文的第几句…]。只要这一段里的中文、碰得到它们的原文、
+ *  碰得到那些原文的别的中文（一句原文跟着谁要它们一起比），并出来就和整份并的一样，跨着两段的那句两段里也一样 */
+function duetNear(zh, other, T1, T2) {
+  const touch = (list, near) => {
+    const out = [];
+    list.forEach((c, i) => { if (near.some(n => c.s < n.e && c.e > n.s)) out.push(i); });
+    return out;
+  };
+  const b = touch(other, touch(zh, [{ s: T1, e: T2 }]).map(i => zh[i]));
+  return [touch(zh, [{ s: T1, e: T2 }, ...b.map(i => other[i])]), b];
+}
+async function hlsDuetSegment(idx, zh, other, k) {
+  const [T1, T2] = hlsSegWindow(idx, k);
+  // 两条的时间对不上的（取来以后才知道），只给中文
+  const pair = duetFit(zh.times, other.times) >= DUET_LEAST;
+  const [a, b] = duetNear(zh.times, pair ? other.times : [], T1, T2);
+  const [x, y] = await Promise.all([a.length ? zh.read(a) : [], b.length ? other.read(b) : []]);
+  return hlsVtt(duetJoin(x, y).filter(c => c.s < T2 && c.e > T1), idx.dur, { cleaned: true });
+}
+
 function hlsInfo(idx, xs, env, os) {
   const V = idx.video, txOn = hlsTxOn(env);
   return {
@@ -17596,7 +17781,9 @@ async function handleHls(url, request, env, ctx) {
       const cat = await osCatLoad(env, await osKeyOf(osIdentity(filePath, meta))).catch(() => null);
       if (cat && cat.status === 'ok') os = { ...(os || {}), cat };
     }
-    return hlsOut(hlsMaster(idx, xs, env, os, pg, start), HLS_M3U8, 'no-store');
+    // v25.51：新版 App 带 duo=1，多列一条两种语言并成的；凑的时候出什么岔子就不列
+    const duo = url.searchParams.get('duo') === '1' ? await hlsDuetWhole(cx, idx, os, pg).catch(() => null) : null;
+    return hlsOut(hlsMaster(idx, xs, env, os, pg, start, duo), HLS_M3U8, 'no-store');
   }
   // 文件被替换 / 引擎升级 → 旧播放列表作废，让播放页重新取主列表
   if (rest[0] !== idx.idh) return hlsFail(410, 'playlist expired');
@@ -17647,6 +17834,30 @@ async function handleHls(url, request, env, ctx) {
         if (r) return r;
         console.error('hls subs: timeout', filePath, i, k);
       } catch (e) { console.error('hls subs:', e && e.message); }
+      finally { request.signal?.removeEventListener('abort', fwd); }
+      ac.abort(new Error('subtitle timeout'));
+      return emptyVtt();
+    }
+  }
+  // v25.51：两种语言并成的那条。出错、超时、记录不在，和别的字幕一样回空 VTT
+  if ((m = /^d-([^-.]+)-([^-.]+)(\.m3u8)?$/.exec(name)) && DUET_RE.test(m[1]) && DUET_RE.test(m[2]) && m[1] !== m[2]) {
+    const pair = `${m[1]}-${m[2]}`, has = id => id[0] === 's' ? idx.subs[+id.slice(1)] && !hlsSubNeedsScan(idx.subs[+id.slice(1)])
+      : id[0] !== 'g' || (idx.pgs || []).some(x => x.num === +id.slice(1));
+    if (!has(m[1]) || !has(m[2])) return hlsFail(404, 'no such subtitle');
+    if (m[3]) return hlsOut(hlsMediaPl(idx, null, k => `d-${pair}/${k}.vtt`, target), HLS_M3U8);
+    if (seg && seg[2] === 'vtt' && +seg[1] < idx.segs.length) {
+      const k = +seg[1], ac = new AbortController();
+      const fwd = () => ac.abort(request.signal.reason);
+      if (request.signal?.aborted) fwd(); else request.signal?.addEventListener('abort', fwd, { once: true });
+      const scx = { ...cx, signal: ac.signal }, read = hlsDuetReader(scx);
+      try {
+        const r = await hlsWithin((async () => {
+          const [zh, other] = await Promise.all([hlsDuetSide(scx, idx, m[1], read), hlsDuetSide(scx, idx, m[2], read)]);
+          return zh && other ? hlsVttResponse(`d${SUB_CLEAN_V}/${idx.idh}/${zh.key}/${other.key}/${k}`, ctx, () => hlsDuetSegment(idx, zh, other, k)) : emptyVtt();
+        })(), HLS_SUB_MAX_MS, null);
+        if (r) return r;
+        console.error('hls duet: timeout', filePath, pair, k);
+      } catch (e) { console.error('hls duet:', e && e.message); }
       finally { request.signal?.removeEventListener('abort', fwd); }
       ac.abort(new Error('subtitle timeout'));
       return emptyVtt();

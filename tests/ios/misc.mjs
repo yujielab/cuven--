@@ -286,6 +286,13 @@ ${(/^\s*var onScreen: PlayRequest\? .*$/m.exec(code('Cuven/Core/Player.swift')) 
     r.openNotice(DeepLink.url(.resume))
     same(log, ["主页"], "没登录：不在登录页底下放起来")
 
+    // 系统搜索里「在 App 中搜索」
+    for q in ["星际", "Tom & Jerry + 1? #2", ""] {
+        r = root()
+        r.openNotice(DeepLink.url(.search(q)))
+        same(r.model.searchRequest, q, "搜的字原样带到搜索页"); same(log, ["收起", "别的"], "先收起盖着的，再到搜索")
+    }
+
     r = root()
     r.signedOut()
     same(log, ["直播停", "短剧停", "离开一起看", "影片停", "都收起", "主页", "小组件 0.0"], "退出登录：声音都停下，先离开房间再停影片，再收起播放器和提示框")
@@ -302,7 +309,7 @@ struct Video: Equatable { var path: String }
 struct Series: Equatable { var path: String }
 enum Route: Equatable { case movie(Video), series(Series), catalog(CatalogTitle) }
 @MainActor final class Model {
-    var openRequest: Route?, links: [URL] = []
+    var openRequest: Route?, links: [URL] = [], searchRequest: String?
     func openLink(_ u: URL) { links.append(u) }
     func appBecameActive() { log.append("刷新片库") }
     func resumeFirst() { log.append("接着放") }
@@ -329,6 +336,42 @@ struct PlayRequest { var path: String, seriesPath: String?, part: FilmPart? = ni
     var roots: [AppTab: Int] { get { box.roots } nonmutating set { box.roots = newValue } }
     func switchQuietly(_ t: AppTab) { log.append(t == .home ? "主页" : t == .requests ? "请求" : "别的") }
 ${['private func openFromOutside(', 'private func openLink(', 'private func openNotice(', 'private func isOnScreen(', 'private func page(of t: CatalogTitle)', 'private func signedOut()'].map(m => open(cut(root, m))).join('\n')}
+}`]);
+
+    // 快捷指令「继续观看」：等别的设备的进度合进来，再看头一部是哪一部
+    swift.push([null, `
+    let m = AppModel(), p = PlayerCoordinator.shared
+    func ask(_ during: () -> Void = {}) async -> String? {
+        p.played = nil
+        CloudSync.shared.open = false
+        m.resumeFirst()
+        for _ in 0..<200 where !CloudSync.shared.asked { try? await Task.sleep(for: .milliseconds(1)) }
+        during()
+        CloudSync.shared.open = true
+        try? await Task.sleep(for: .milliseconds(20))
+        CloudSync.shared.asked = false
+        return p.played
+    }
+    m.continueWatching = [.init(path: "旧")]
+    same(await ask { m.continueWatching = [.init(path: "手机上刚看的"), .init(path: "旧")] }, "手机上刚看的", "放的是等完以后的头一部")
+    same(await ask { p.showing = .init(turn: 7) }, nil, "等的时候人点了别的片：不抢")
+    same(await ask(), "手机上刚看的", "画中画里本来就放着的：照样换过去")
+    p.showing = nil
+    same(await ask { WatchParty.shared.inRoom = true }, nil, "等的时候进了一起看：不替大家换片"); WatchParty.shared.inRoom = false
+    NetworkAuto.shared.offline = true; same(await ask(), "旧", "没有网：放得了的头一部"); NetworkAuto.shared.offline = false
+    m.continueWatching = []; same(await ask(), nil, "一部都没有：停在主页")
+  `, `
+struct WatchEntry { var path: String }
+struct Showing { var turn: Int }
+@MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var showing: Showing?, played: String?; func resume(_ e: WatchEntry, model: AppModel) { played = e.path } }
+@MainActor final class MaintenanceLock { static let shared = MaintenanceLock(); var isUp = false }
+@MainActor final class WatchParty { static let shared = WatchParty(); var inRoom = false }
+@MainActor final class NetworkAuto { static let shared = NetworkAuto(); var offline = false }
+@MainActor final class ExternalStore { static let shared = ExternalStore(); func playsOffline(_ p: String) -> Bool { p == "旧" } }
+@MainActor final class CloudSync { static let shared = CloudSync(); var open = true, asked = false
+    func caughtUp(within s: Double) async { asked = true; while !open { try? await Task.sleep(for: .milliseconds(1)) } } }
+@MainActor final class AppModel { var continueWatching: [WatchEntry] = []
+${cut(code('Cuven/App/CuvenIntents.swift'), 'func resumeFirst()')}
 }`]);
 
     // 真的收：一层一层从上往下，正在升起的先等它升完

@@ -9,10 +9,10 @@ extension AppModel {
     /// 片库、用户自己服务器上的清单还没读齐时是 nil
     var spotlight: (key: String, list: @MainActor () -> [SpotlightEntry])? {
         guard metaReady, !ownVideos.isEmpty || libraryFetched, !ownSeries.isEmpty || seriesFetched, ExternalStore.shared.ready else { return nil }
-        return ("\(titleKey) \(L10n.code)", { self.spotlightEntries() })
+        return ("\(titleKey) \(L10n.code) \(ExternalSeenFilms.shared.turn)", { self.spotlightEntries() })
     }
 
-    /// 交给系统搜索的那些，新的在前
+    /// 交给系统搜索的那些，新的在前；翻库、搜索时看到过的接在后面
     private func spotlightEntries() -> [SpotlightEntry] {
         var all: [(at: String, one: SpotlightEntry)] = []
         for v in movies {
@@ -25,7 +25,16 @@ extension AppModel {
             let y = Int((s.year ?? "").prefix(4)) ?? Int((m?.year ?? "").prefix(4))
             all.append((s.added ?? "", Self.entry(DeepLink.series(path: s.path), false, s.displayTitle(m), [m?.title ?? s.name, m?.en, m?.originalTitle], y, m)))
         }
-        return all.sorted { $0.at > $1.at }.prefix(SpotlightIndex.most).map(\.one)
+        let have = Set(movies.compactMap { ExternalShelf.known(meta($0)?.id) })
+        return Array((all.sorted { $0.at > $1.at }.map(\.one) + ExternalSeenFilms.shared.entries(without: have)).prefix(SpotlightIndex.most))
+    }
+
+    /// 自己服务器上翻到、搜到的（ExternalStore.cards）：电影记下来
+    func spotlightSaw(_ list: [Video], on s: ExternalServer) {
+        ExternalSeenFilms.shared.saw(list.compactMap { v in
+            guard let m = meta(v), m.isClip != true, let id = ExternalShelf.known(m.id) else { return nil }
+            return (id, v.path, Self.entry(DeepLink.movie(path: v.path, tmdbID: id), true, title(v), [m.title, m.en, m.originalTitle], year(v), m))
+        }, on: s)
     }
 
     private static func entry(_ link: URL, _ isMovie: Bool, _ title: String, _ names: [String?], _ year: Int?, _ m: Meta?) -> SpotlightEntry {

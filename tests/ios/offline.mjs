@@ -110,6 +110,7 @@ struct Date: Comparable {
         Clock.timers = []; films = [:]; reply = { _, _ in 200 }; hls = { "/hls/" + $0 + "/" }
         asked = []; signs = 0; jobs = []; lies = 0; ticked = []; gone = []; space = (900 << 30, 1000 << 30)
         remotes = [:]; refuse = nil; linkLife = 1e9; links = []; doubts = 0; whole = false; mixed = false; barred = false; PrecacheNotice.sent = []
+        UIApplication.asleep = false; UIApplication.awake = []
         online = true
         NotificationCenter.default.handlers = []; UserDefaults.standard.d = [:]; PrecacheServer.shared.upstream = [:]; PrecacheServer.shared.offline = []
         Precache.shared = Precache()
@@ -216,6 +217,9 @@ struct EpisodeFile { var path: String, name: String, ep: Int?, size: Int64? = ni
 }
 struct StreamSign { var hls: String? }
 struct Video { var name: String, path: String, size: Int64? }
+struct Series { var path: String }
+${cut(code('Cuven/Core/Stores.swift'), 'enum LibMoves {')}
+${cut(code('Cuven/Core/Stores.swift'), 'struct LibraryNow {')}
 @MainActor final class APIClient {
     static let shared = APIClient()
     static let base = "https://example.com"
@@ -294,13 +298,25 @@ final class NotificationCenter {
     func addObserver(forName n: Name?, object: Any?, queue: OperationQueue?, using f: @escaping (Int) -> Void) -> NSObjectProtocol { handlers.append((n!, f)); return NSObject() }
     func post(_ n: Name) { for h in handlers where h.0 == n { h.1(0) } }
 }
-enum UIApplication {
-    static let didEnterBackgroundNotification = NotificationCenter.Name(n: "bg"), willEnterForegroundNotification = NotificationCenter.Name(n: "fg")
+struct UIBackgroundTaskIdentifier: Equatable { var n = 0; static let invalid = UIBackgroundTaskIdentifier() }
+/// asleep：App 在后台；awake：向系统多要的时间还没还的有几份
+@MainActor final class UIApplication {
+    enum State { case active, background }
+    static let shared = UIApplication()
+    static var asleep = false, awake = Set<Int>(), last = 0
+    var applicationState: State { Self.asleep ? .background : .active }
+    func beginBackgroundTask(withName: String?, expirationHandler: (@MainActor @Sendable () -> Void)? = nil) -> UIBackgroundTaskIdentifier { Self.last += 1; Self.awake.insert(Self.last); return .init(n: Self.last) }
+    func endBackgroundTask(_ i: UIBackgroundTaskIdentifier) { Self.awake.remove(i.n) }
+    nonisolated static let didEnterBackgroundNotification = NotificationCenter.Name(n: "bg"), willEnterForegroundNotification = NotificationCenter.Name(n: "fg")
+}
+enum ExternalDuet {
+${cut(code('Cuven/External/ExternalDuet.swift'), 'static func asking(')}
 }
 ${files}
 ${cut(pc, 'enum PrecacheHLS {')}
 ${cut(pc, 'enum PrecacheCheck {')}
 ${cut(pc, 'struct PrecacheScan')}
+@MainActor ${open(cut(pc, 'final class PrecacheAwake {'))}
 ${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
 @MainActor ${engine.trim()}
 /// 片库里有这么一部，点「下载」
@@ -341,6 +357,41 @@ ${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     a = download("时好时坏", segs: 300)
     await Clock.run(7200, until: { phase(a) == .done || phase(a) == .failed })
     ok(phase(a) == .done && World.missing(a).isEmpty && World.lies == 0, "随机两成失败：照样下齐（\\(phase(a)!)，缺 \\(World.missing(a).count) 段）")
+
+    // 「下载」的下齐了才说可供观看；只是预先缓存的照旧 25% 就说
+    World.reset()
+    a = download("带走看", segs: 200)
+    await Clock.run(900, until: { Precache.shared.items[a]!.bytes > 150 * World.segment })
+    ok(PrecacheNotice.sent.isEmpty && !Precache.shared.items[a]!.ready, "整部下到四分之三：还不说可供观看（\\(PrecacheNotice.sent)）")
+    await Clock.run(900, until: { phase(a) == .done })
+    ok(PrecacheNotice.sent == ["整部 带走看"], "下齐了说一次，写的是已下载（\\(PrecacheNotice.sent)）")
+    // 早先的版本下好的、没记过说没说的：核对文件时不补发；少了一段重新补上的也不再说
+    Precache.shared.items[a]!.notified = nil
+    World.relaunch(); await Clock.run(60)
+    ok(phase(a) == .done && PrecacheNotice.sent.count == 1, "重开 App 核对过还是齐的：不补发")
+    Precache.shared.items[a]!.notified = true
+    try? FileManager.default.removeItem(at: PrecacheFiles.file(a, "h1/v/9.m4s"))
+    World.relaunch()
+    await Clock.run(600, until: { phase(a) == .done && World.missing(a).isEmpty })
+    ok(World.missing(a).isEmpty && PrecacheNotice.sent.count == 1, "少了一段补齐：不再说一遍（\\(PrecacheNotice.sent)）")
+    World.reset()
+    let soft = PrecacheFiles.id(for: "/先看.mkv")
+    World.films[soft] = World.Film(segs: 200)
+    ok(Precache.shared.start(path: "/先看.mkv", name: "先看.mkv", title: "先看", size: 200 * World.segment, runtime: 120, resume: nil) == .started, "预先缓存：开始")
+    NotificationCenter.default.post(UIApplication.didEnterBackgroundNotification)
+    await Clock.run(600, until: { !PrecacheNotice.sent.isEmpty })
+    ok(PrecacheNotice.sent == ["先看"] && phase(soft) != .done, "预先缓存的照旧四分之一就说（\\(PrecacheNotice.sent)）")
+    a = download("先看", segs: 200)
+    await Clock.run(1800, until: { phase(a) == .done })
+    ok(PrecacheNotice.sent == ["先看", "整部 先看"], "后来按了「下载」：下齐了再说一次（\\(PrecacheNotice.sent)）")
+    // 退到后台：整部的照常排一大批，不只排到四分之一
+    World.reset()
+    a = download("锁屏", segs: 400)
+    await Clock.run(10)
+    let few = asked(a)
+    NotificationCenter.default.post(UIApplication.didEnterBackgroundNotification)
+    await Clock.settle()
+    ok(asked(a) - few > 150, "退到后台：整部的排满一大批（\\(asked(a) - few)）")
 
     // 下到一半文件没了（被删、挪走）：不当成下完，也不一直问下去
     World.reset()
@@ -601,7 +652,7 @@ ${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     }
     func sub(_ lang: String, _ uri: String) -> String { "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\\"sub\\",LANGUAGE=\\"\\(lang)\\",NAME=\\"\\(lang)\\",DEFAULT=NO,AUTOSELECT=YES,URI=\\"h1/\\(uri).m3u8\\"" }
     let full = (["#EXTM3U", "#EXT-X-VERSION:7", audio("en", true, nil), audio("zh", false, "a1"), audio("ja", false, "a2"), audio("fr", false, "t3"),
-                 sub("zh-Hans", "g5"), sub("ja", "ol-ja"), "#EXT-X-STREAM-INF:BANDWIDTH=9000000,AUDIO=\\"aud\\",SUBTITLES=\\"sub\\"", "h1/v.m3u8"]).joined(separator: "\\n") + "\\n"
+                 sub("zh-Hans", "g5"), sub("mul", "d-g5-s0"), sub("ja", "ol-ja"), "#EXT-X-STREAM-INF:BANDWIDTH=9000000,AUDIO=\\"aud\\",SUBTITLES=\\"sub\\"", "h1/v.m3u8"]).joined(separator: "\\n") + "\\n"
     put("master.m3u8", full)
     // 本机：视频整条、日语整条（联网看的时候存下的）、法语少一段；国语一点都没有
     for k in ["v", "a2", "t3"] {
@@ -619,6 +670,7 @@ ${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
         ok(r.body.contains(audio("en", true, nil)) && r.body.contains("h1/a2.m3u8") && r.body.contains("h1/v.m3u8"), "默认音轨、本机整条都有的音轨照列")
         ok(!r.body.contains("h1/a1.m3u8") && !r.body.contains("h1/t3.m3u8"), "本机没有的、不全的音轨不列：首选音轨落回默认那条")
         ok(r.body.contains("h1/g5.m3u8") && r.body.contains("h1/ol-ja.m3u8"), "字幕照列")
+        ok(!r.body.contains("h1/d-g5-s0.m3u8"), "本机没有整条的双语不列：选过它的落回那条中文")
         ok((try? String(contentsOf: PrecacheFiles.file(id, "master.m3u8"), encoding: .utf8)) == full, "存着的那份不动")
         s.upstream = [:]
     }
@@ -630,13 +682,13 @@ ${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
 
     // 字幕：本机没有的现做一份空的，马上给
     s.setUpstream(id: id, base: base); s.setOffline(id: id, true)
-    for k in ["s0", "x12", "o0", "g5", "g12", "ol-ja", "ol-zh-tw"] {
+    for k in ["s0", "x12", "o0", "g5", "g12", "ol-ja", "ol-zh-tw", "d-s1-s0", "d-o0-s12"] {
         let r = await get("/c/f1/h1/\\(k).m3u8")
         ok(r.code == 200 && r.took < 1 && r.body == list("v").replacingOccurrences(of: "#EXT-X-MAP:URI=\\"v.mp4\\"\\n", with: "").replacingOccurrences(of: "v/", with: k + "/").replacingOccurrences(of: ".m4s", with: ".vtt"), "没网、字幕 \\(k)：现做一份列表（\\(r.code)，\\(r.took) 秒）")
         let v = await get("/c/f1/h1/\\(k)/1.vtt")
         ok(v.code == 200 && v.body.hasPrefix("WEBVTT") && v.took < 1, "没网、字幕 \\(k) 的一段：空的（\\(v.code)）")
     }
-    for k in ["a1", "t2", "ol-", "ol-j1", "g", "oa"] { ok(!PrecacheServer.isSubtitlePlaylist("h1/\\(k).m3u8"), "\\(k) 不是字幕") }
+    for k in ["a1", "t2", "ol-", "ol-j1", "g", "oa", "d-", "d-s0"] { ok(!PrecacheServer.isSubtitlePlaylist("h1/\\(k).m3u8"), "\\(k) 不是字幕") }
 
     // 本机没有的那一段：还没网，马上说没有，不白等二十秒；网回来了照常取、存下
     var r = await get("/c/f1/h1/t3/1.m4s")
@@ -649,7 +701,15 @@ ${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     ok(r.code == 200 && r.body == "y" && Net.asked == ["h1/t3/1.m4s"], "网回来了：照常去取（\\(r.code)，\\(Net.asked)）")
     Net.reply["master.m3u8"] = full
     r = await get("/c/f1/master.m3u8")
-    ok(r.code == 200 && r.body == full, "网回来以后再要主列表：照服务器的，全都列")
+    ok(r.code == 200 && r.body == full && Net.asked.last == "master.m3u8?duo=1", "网回来以后再要主列表：照服务器的，全都列；要的时候说了认得双语（\\(Net.asked)）")
+    // 「改进兼容性」：主列表的地址带着 duo=1，旁边的地址不能跟着带
+    Net.reply["h1/v.mp4"] = "v"; Net.asked = []
+    let odd = await s.compatURL(master: ExternalDuet.asking(base.appendingPathComponent("master.m3u8")))!
+    let lead = odd.deletingLastPathComponent().path + "/"
+    let top = await get(lead + "master.m3u8"), side = await get(lead + "h1/v.mp4")
+    ok(top.body == full && side.body == "v" && Net.asked == ["master.m3u8?duo=1", "h1/v.mp4"] && CompatHLS.bases == ["https://example.com/hls/sign/"], "改标记的那条路：\\(Net.asked) \\(CompatHLS.bases)")
+    let twice = ExternalDuet.asking(ExternalDuet.asking(URL(string: "https://a.example/hls/1.2.3/master.m3u8?dv=off&duo=0")!)).absoluteString
+    same(twice, "https://a.example/hls/1.2.3/master.m3u8?dv=off&duo=1", "说两遍也只带一个，别的照留")
   `, `
 @MainActor enum Net {
     nonisolated(unsafe) static var online = true, asked: [String] = [], reply: [String: String] = [:]
@@ -720,7 +780,7 @@ final class URLSession: @unchecked Sendable {
     init(configuration: URLSessionConfiguration, delegate: PrecacheServer?, delegateQueue: OperationQueue?) { server = delegate; queue = delegateQueue }
     static func answer(_ r: URLRequest) -> (Data?, HTTPURLResponse?, Error?) {
         let rel = r.url!.path.replacingOccurrences(of: "/hls/sign/", with: "")
-        Net.asked.append(rel)
+        Net.asked.append(rel + (r.url!.query.map { "?" + $0 } ?? ""))
         guard Net.online else { return (nil, nil, URLError(.notConnectedToInternet)) }
         return Net.reply[rel].map { (Data($0.utf8), HTTPURLResponse(200), nil) } ?? (Data(), HTTPURLResponse(404), nil)
     }
@@ -761,7 +821,8 @@ ${cut(pc, 'static func whole(')}
 }
 enum CompatHLS {
     static func patchInit(_ d: Data, enhanced: Bool) -> Data { d }
-    static func master(_ t: String, base: URL, proxy: String, enhanced: Bool) -> String { t }
+    nonisolated(unsafe) static var bases: Set<String> = []
+    static func master(_ t: String, base: URL, proxy: String, enhanced: Bool) -> String { bases.insert(base.absoluteString); return t }
     static func media(_ t: String, base: URL, dir: String, proxy: String) -> String { t }
 }
 enum Perf { static func log(_ s: String) {} }
@@ -777,6 +838,9 @@ final class NotificationCenter {
 }
 enum UIApplication { static let willEnterForegroundNotification = NotificationCenter.Name(), didBecomeActiveNotification = NotificationCenter.Name() }
 enum World { static let root: URL = FileManager.default.temporaryDirectory.appendingPathComponent("cuven-proxy-\\(getpid())", isDirectory: true) }
+enum ExternalDuet {
+${cut(code('Cuven/External/ExternalDuet.swift'), 'static func asking(')}
+}
 ${files}
 ${cut(pc, 'enum PrecacheHLS {')}
 ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
@@ -815,14 +879,14 @@ ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
     t = await Clock.run(200, until: { c.shown.count == 3 || c.gaveUp })
     ok(t > 40 && t < 60 && c.shown.last?.source.precached == false && !c.gaveUp, "本机那份接了两次都不行：照旧等网，网回来接着放（\\(t) 秒）")
 
-    // 只缓存了一半的、本机那份坏了要绕开的、没下载的：照旧等网，最多一分半钟
+    // 只缓存了一半的、本机那份坏了要绕开的、没下载的：照旧等网，最多半小时
     for (name, bypass) in [("一半", false), ("整部", true), ("没有", false)] {
         World.online = false
         c = playing(name)
         c.bypassPrecache = bypass
         c.recover("interrupted", failed: web, blame: true)
-        t = await Clock.run(200, until: { !c.shown.isEmpty || c.gaveUp })
-        ok(t > 90 && t < 95 && c.gaveUp && c.shown.isEmpty, "\\(name)\\(bypass ? "（绕开本机那份）" : "")：照旧等网（\\(t) 秒，放弃 \\(c.gaveUp)）")
+        t = await Clock.run(2000, until: { !c.shown.isEmpty || c.gaveUp })
+        ok(t > 1800 && t < 1805 && c.gaveUp && c.shown.isEmpty, "\\(name)\\(bypass ? "（绕开本机那份）" : "")：照旧等网（\\(t) 秒，放弃 \\(c.gaveUp)）")
     }
     // 移动硬盘上的：不靠网，断几次都不等
     c = playing("硬盘"); c.external = true; c.current = PlayRequest(path: "ext:disk/1", name: "1.mkv")
@@ -1139,6 +1203,128 @@ ${step('func offlineSource(')}
     ok(/Section\(L\("下载的是另一个版本，没有网络时播放。"\)\) \{ deleteButton \}/.test(dl) && /it\.path != video\.path \{\s*Text\(L\("下载的是另一个版本/.test(code('Cuven/UI/DetailArcMenu.swift')), '下载的是另一份：点开说一声');
   }
 
+  // ── 六之二、片库剧集：整季一集接一集；片库整理过以后跟得过去，不当成没有了 ──
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift'], `
+    let P = Precache.shared, S = "/ram/剧.S01.[auto-tv9s1-r2]"
+    func ep(_ i: Int, _ dir: String = S, _ name: String = "") -> EpisodeFile {
+        let n = name.isEmpty ? "E\\(i).mkv" : name, path = dir + "/" + n
+        World.films[PrecacheFiles.id(for: path)] = World.Film(idh: "h\\(i)", segs: 20)
+        return EpisodeFile(path: path, name: n, ep: i, size: 20 * World.segment)
+    }
+    func all(_ k: Precache.Phase) -> Int { Precache.shared.items.values.filter { $0.phase == k }.count }
+    /// 问过哪几集的主列表，照先后
+    func asks() -> [String] { World.asked.filter { $0.rel == "master.m3u8" }.map { a in Precache.shared.items[a.id]?.name ?? a.id } }
+    func now(_ series: [String], _ moves: [String: String] = [:]) -> LibraryNow { LibraryNow(videos: [Video(name: "x.mkv", path: "/ram/x.mkv", size: 1)], series: series.map { Series(path: $0) }, moves: moves, twin: nil) }
+    func season(_ n: ClosedRange<Int>, _ dir: String = S) -> Int { Precache.shared.download(season: n.map { ep($0, dir) }, of: dir, name: "剧 · 第 1 季", title: { "剧 · " + $0.name }).started }
+    func item(_ path: String) -> Precache.Item? { Precache.shared.item(path: path) }
+    _ = P
+
+    World.reset()
+    ok(season(1...5) == 5, "片库的一季排上")
+    await Clock.run(3)
+    ok(asks() == ["E1.mkv"] && World.signs == 1 && all(.queued) >= 4, "一上来只问第一集（\\(asks())，签 \\(World.signs) 次）")
+    // 排着的时候点一部电影：不排在整季后面
+    let film = download("电影", segs: 20)
+    await Clock.run(3)
+    ok(phase(film) == .downloading && asks().count == 2, "整季排着，电影照样一起下（\\(asks())）")
+    await Clock.run(3600, until: { all(.done) == 6 })
+    ok(all(.done) == 6 && asks().filter { $0.hasPrefix("E") } == ["E1.mkv", "E2.mkv", "E3.mkv", "E4.mkv", "E5.mkv"], "照先后一集接一集（\\(asks())）")
+    await Clock.run(5)
+    ok(PrecacheNotice.sent.sorted() == ["整部 剧 · 第 1 季 " + S, "整部 电影"].sorted(), "整季下齐了只说一次（\\(PrecacheNotice.sent)）")
+    // 片库刷新：电影清单里没有分集，不能当成「已从片库移除」
+    Precache.shared.relink(videos: [Video(name: "x.mkv", path: "/ram/x.mkv", size: 1), Video(name: "电影.mkv", path: "/电影.mkv", size: 1)])
+    ok(Precache.shared.orphans.isEmpty && all(.done) == 6, "电影清单刷新：分集不动（\\(Precache.shared.orphans.map(\\.name))）")
+    Precache.shared.relink(episodes: now([S, "/ram/别的剧"]))
+    ok(Precache.shared.orphans.isEmpty && item(S + "/E3.mkv")?.isWhole == true, "剧集表里还有这一季：不动")
+
+    // 从 /auto 整理进片库：文件夹换了地方，文件名没变。还是下好的，联网从本机放
+    let T = "/tv/剧.第一季.[auto-tv9s1-r2]", id3 = PrecacheFiles.id(for: S + "/E3.mkv")
+    Precache.shared.relink(episodes: now([T, "/ram/别的剧"]))
+    ok(item(T + "/E3.mkv")?.id == id3 && item(T + "/E3.mkv")?.isWhole == true && item(S + "/E3.mkv") == nil && Precache.shared.items.values.filter { $0.series == T }.count == 5, "一季换了地方：五集都跟过去")
+    let u = await Precache.shared.playbackURL(path: T + "/E3.mkv", upstreamMaster: URL(string: "https://example.com/hls/x/master.m3u8")!)
+    ok(u?.path == "/c/\\(id3)/master.m3u8", "联网放也从本机")
+    NotificationCenter.default.post(.cuvenPlayerClosed); await Clock.run(1)
+    // 其中一集换了一份（名字也变了）：下好的留着，新的那一张卡上看得到，没网时放得了，联网放新的
+    let better = T + "/E3.2160p.mkv"
+    Precache.shared.relink(episodes: now([T], [T + "/E3.mkv": better]))
+    ok(item(better)?.id == id3 && item(better)?.path == T + "/E3.mkv" && item(better)?.isWhole == true, "一集换了一份：新的那张卡上写着已下载")
+    let net = await Precache.shared.playbackURL(path: better, upstreamMaster: URL(string: "https://example.com/hls/x/master.m3u8")!), off = await Precache.shared.offlinePlaybackURL(path: better)
+    ok(net == nil && off != nil, "联网放新的那一份，没网放下载的")
+    NotificationCenter.default.post(.cuvenPlayerClosed); await Clock.run(1)
+    Precache.shared.relink(episodes: now([T], [T + "/E3.mkv": better]))
+    ok(item(better)?.id == id3 && Precache.shared.orphans.isEmpty, "再刷新一次还是它")
+    // 一个文件夹后来拆成了几季：文件没动
+    Precache.shared.relink(episodes: now([T + "#S1", T + "#S2"], [T + "/E3.mkv": better]))
+    ok(Precache.shared.orphans.isEmpty && item(T + "/E1.mkv")?.isWhole == true, "拆成了几季：不当成没有了")
+    // 真的没有了：记下来，不替人删；回来了又是它
+    Precache.shared.relink(episodes: now(["/ram/别的剧"]))
+    ok(Precache.shared.orphans.count == 5 && all(.done) == 6, "整季没有了：列在账户页，文件还在（\\(Precache.shared.orphans.count)）")
+    Precache.shared.relink(episodes: now([T], [T + "/E3.mkv": better]))
+    ok(Precache.shared.orphans.isEmpty, "回来了：不再列")
+
+    // 下到一半整季换了地方：接着用新的地址下完
+    World.reset()
+    ok(season(1...3) == 3, "排上")
+    await Clock.run(8)
+    for i in 1...3 { World.gone.insert(PrecacheFiles.id(for: S + "/E\\(i).mkv")); _ = ep(i, T) }
+    Precache.shared.relink(episodes: now([T]))
+    await Clock.run(3600, until: { all(.done) == 3 })
+    ok(all(.done) == 3 && Precache.shared.items.values.allSatisfy { $0.series == T && $0.path.hasPrefix(T) && World.missing($0.id).isEmpty }, "下到一半整季换了地方：接着下完（\\(all(.done))，\\(Precache.shared.items.values.map(\\.path))）")
+
+    // 重开 App：排着的不一下子都去问
+    World.reset()
+    ok(season(1...8) == 8, "排上")
+    await Clock.run(4)
+    World.relaunch(); await Clock.run(3)
+    ok(World.signs <= 1, "重开 App：还是只问一集（\\(World.signs)）")
+    await Clock.run(3600, until: { all(.done) == 8 })
+    ok(all(.done) == 8, "重开以后下完")
+
+    // 标题行那颗钮：没下过、在下、停着、下好了；停了接着下还照先后；整季删掉
+    World.reset()
+    let six = (1...6).map { ep($0) }, mp4 = EpisodeFile(path: S + "/E7.mp4", name: "E7.mp4", ep: 7, size: 1)
+    func state() -> Precache.SeasonState { Precache.shared.season(six + [mp4]) { $0.ep == 1 } }
+    func names(_ l: [EpisodeFile]) -> [Int] { l.compactMap(\\.ep) }
+    var s = state()
+    ok(names(s.left) == [2, 3, 4, 5, 6] && s.busy.isEmpty && s.whole.isEmpty && !s.running && s.progress == 0, "没下过：看过的、不是 MKV 的不算（\\(names(s.left))）")
+    _ = Precache.shared.download(season: s.left, of: S, name: "剧", title: { $0.name })
+    await Clock.run(3600, until: { all(.done) == 2 && Precache.shared.items.values.contains { $0.phase == .downloading && $0.bytes > 0 } })
+    s = state()
+    ok(names(s.busy) == [4, 5, 6] && names(s.whole) == [2, 3] && s.running && s.left.isEmpty && s.progress > 0.4 && s.progress < 0.6, "在下：是整季的进度（\\(s.progress)）")
+    Precache.shared.pause(season: s.busy)
+    let asked0 = asks().count, held = World.asked.count
+    await Clock.run(600)
+    s = state()
+    ok(!s.running && all(.paused) == 3 && World.asked.count == held, "整季暂停：都停下，后面的不接上")
+    Precache.shared.resume(season: s.busy)
+    await Clock.run(3600, until: { all(.done) == 5 })
+    ok(Array(asks().dropFirst(asked0)).suffix(2) == ["E5.mkv", "E6.mkv"] && all(.done) == 5, "继续：还是照先后（\\(asks())）")
+    s = state()
+    ok(s.busy.isEmpty && s.left.isEmpty && names(s.whole) == [2, 3, 4, 5, 6] && s.progress == 1, "都下好了")
+    let dirs = Precache.shared.items.keys.map { $0 }
+    let solo = download("另一部", segs: 20)
+    await Clock.run(600, until: { phase(solo) == .done })
+    let m = Precache.shared.mark(season: S)
+    ok(m?.whole == true && m?.progress == 1 && m?.running == false && Precache.shared.mark(season: "/ram/别的剧") == nil, "「已下载」那一页的角标：整季合起来")
+    Precache.shared.delete(series: S)
+    ok(Array(Precache.shared.items.keys) == [solo], "从那一页删一季：只删这一季的")
+    Precache.shared.delete(path: "/另一部.mkv")
+    ok(Precache.shared.items.isEmpty && dirs.allSatisfy { !FileManager.default.fileExists(atPath: PrecacheFiles.dir($0).path) }, "整季删掉：一集不留")
+    // 排着的整季取消：不为马上要删的几集去问服务器
+    _ = Precache.shared.download(season: six, of: S, name: "剧", title: { $0.name })
+    await Clock.run(3)
+    let signs = World.signs
+    Precache.shared.delete(season: six)
+    await Clock.run(60)
+    ok(World.signs == signs && Precache.shared.items.isEmpty, "取消整季：一次都不多问")
+  `, world]);
+  {
+    const st = code('Cuven/Core/Stores.swift'), api = cut(code('Cuven/Core/API.swift'), 'func episodes(seriesPath: String)'), kit = code('Cuven/Core/OfflineKit.swift');
+    ok(/if libraryFetched, seriesFetched, !ownSeries\.isEmpty \{\s*Precache\.shared\.relink\(episodes: LibraryNow\(/.test(cut(st, 'private func relink()')), '分集：两份清单都取到了才核对');
+    ok(/if await NetworkAuto\.shared\.offline \{ return kept \}/.test(api) && /within: 8\)\) \?\? kept/.test(api), '片库的剧没网时列下载好的那几集');
+    ok(/item\(path: p\)\?\.id \{ await OfflineSubs\.keep\(id, of: k\) \}/.test(kit) && /begun\.contains\(card\) \|\| begun\.count < 2/.test(kit) && /begun\.insert\(card\)/.test(kit), '分集的字幕按那一集的编号存，一季算一部');
+  }
+
   // ── 七、外接影片：原文件切成几十 MB 一截下 ──
   swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift', 'Cuven/External/ExternalCopy.swift'], `
     func path(_ name: String) -> String { ExternalPath.file("nas", name) }
@@ -1368,6 +1554,7 @@ ${step('func offlineSource(')}
             n.map { i in World.remotes[path("E\\(i)")] = .init(size: size, away: false, subs: []); return EpisodeFile(path: path("E\\(i)"), name: "E\\(i).mkv", ep: i, size: size) }
         }
         func all(_ k: Precache.Phase) -> Int { Precache.shared.items.values.filter { $0.phase == k }.count }
+        var wakesDone = 0
         func asks() -> [String] { World.links.map { String($0.path.split(separator: "/").last!) } }
         let r = Precache.shared.download(season: eps(1...5, 1 << 30), of: season, name: "剧 · 第 1 季", title: { "剧 · " + $0.name })
         await Clock.run(5)
@@ -1377,6 +1564,58 @@ ${step('func offlineSource(')}
         ok(Precache.shared.items.values.allSatisfy { $0.series == season && $0.episode != nil }, "都记着是哪一季第几集")
         await Clock.run(5)
         ok(PrecacheNotice.sent == ["整部 剧 · 第 1 季 " + season], "一季只发一条通知（\\(PrecacheNotice.sent)）")
+
+        // 锁屏睡着：系统下完手上这一集叫醒 App，下一集当场问好、整集排给系统，一集接一集下完整季。
+        // 睡着时 App 里什么都不跑：叫醒那一次做完以后，只有系统手上的那些还在下
+        World.reset()
+        _ = Precache.shared.download(season: eps(1...4, 2 << 30), of: season, name: "剧 · 第 1 季", title: { $0.name })
+        await Clock.run(6)
+        UIApplication.asleep = true
+        NotificationCenter.default.post(UIApplication.didEnterBackgroundNotification)
+        await Clock.settle()
+        var wakes = 0
+        while wakes < 8, all(.done) < 4 {
+            wakes += 1
+            let handed = World.jobs.filter { !$0.over }
+            guard !handed.isEmpty else { break }
+            for j in handed {
+                j.over = true
+                let p = PrecacheFiles.parse(j.taskDescription)!, one = World.piece(j, p.id, ExternalCopy.Piece(p.rel)!)
+                let n = one.size > 0 ? World.put(p.id, p.rel, one.size) : -1
+                Precache.shared.finished(id: p.id, rel: p.rel, status: one.status, size: n, failed: n < 0, cancelled: false, from: j.url)
+            }
+            // 叫醒：结果交完，App 把该问的问好、该排的排上，就又睡了
+            let from = Clock.now
+            let t = Task { @MainActor in await Precache.shared.handleBackgroundWake(); wakesDone += 1 }
+            await Clock.settle()
+            Precache.shared.backgroundEventsDone()
+            let n = wakes
+            await Clock.run(1.5, until: { wakesDone == n })
+            ok(wakesDone == n && Clock.now - from < 1.5, "第 \\(wakes) 次叫醒很快做完")
+            await t.value
+        }
+        ok(all(.done) == 4 && wakes <= 6 && asks() == ["E1", "E2", "E3", "E4"], "锁屏以后一集接一集下完整季（叫醒 \\(wakes) 次，下完 \\(all(.done)) 集，问了 \\(asks())）")
+        ok(UIApplication.awake.isEmpty, "向系统多要的时间都还了（\\(UIApplication.awake.count)）")
+
+        // 点完马上锁屏：第一集还在问，问好了整集排给系统，不是只排两截
+        World.reset()
+        _ = Precache.shared.download(season: eps(1...2, 2 << 30), of: season, name: "剧 · 第 1 季", title: { $0.name })
+        ok(!UIApplication.awake.isEmpty, "问着的时候向系统多要一点时间")
+        UIApplication.asleep = true
+        NotificationCenter.default.post(UIApplication.didEnterBackgroundNotification)
+        await Clock.run(1)
+        ok(World.jobs.filter { !$0.over }.count == 64 && UIApplication.awake.isEmpty, "点完就锁屏：这一集整个排给系统（\\(World.jobs.filter { !$0.over }.count) 截）")
+
+        // 叫醒时那台服务器不回话：不赖着，三十秒之内做完
+        World.reset()
+        _ = Precache.shared.download(season: eps(1...2, 1 << 30), of: season, name: "剧 · 第 1 季", title: { $0.name })
+        await Clock.run(3600, until: { all(.done) == 1 })
+        Precache.shared.preparing.insert("不回话")
+        let long = Clock.now, k = wakesDone
+        let t = Task { @MainActor in await Precache.shared.handleBackgroundWake(); wakesDone += 1 }
+        await Clock.run(60, until: { wakesDone > k })
+        ok(wakesDone > k && Clock.now - long < 28, "叫醒最多做 27 秒（\\(Clock.now - long)）")
+        await t.value
 
         // 中间重开 App：还是一次只问一集
         World.reset()
@@ -1453,7 +1692,12 @@ ${step('func offlineSource(')}
   {
     const dl = code('Cuven/UI/DetailDownload.swift'), en = JSON.parse(read('Shared/L10n/L10n.en.json'));
     ok(/if it\.isWhole \{ pill\(L\("播放"\)\) \{ play\(it\) \} \}/.test(cut(dl, 'struct GoneDownloads')), '片库里没有了的下载：下完了的放得了');
-    ok(/if file\.isExternal \{\s*Section \{\s*EpisodeDownloadItems\(/.test(code('Cuven/UI/WebDetail.swift')), '外接剧集：分集的菜单里有下载');
+    const wd = code('Cuven/UI/WebDetail.swift'), menu = cut(wd, 'private var seasonMenu: some View');
+    ok(/if DetailDownloadStarter\.offers\(file\) \{\s*Section \{\s*EpisodeDownloadItems\(/.test(wd) && /\.downloadBadge\(f\.path, inset: 10\)/.test(wd), '分集的菜单里有下载、卡上有角标：片库的、自己服务器上的都有');
+    ok(/f\.isExternal \? ExternalStore\.shared\.hasOriginal\(f\.path\) : Precache\.canDownload\(f\.path\)/.test(cut(dl, 'static func offers(')), '能不能下：片库的看是不是 MKV，不去读下载到哪儿了');
+    ok(/^ {12}SeasonDownloadItems\(/m.test(menu), '季菜单里「下载这一季」：不管是哪儿的剧');
+    ok(/if offers \{ SeasonDownloadButton\([^\n]*\) \}\s*if [^\n]*\{ seasonMenu \}/.test(wd), '「剧集」那一行：下载钮在季菜单左边');
+    for (const k of ['删除这一季的下载', '删除这一季的下载？', '这一季下载的几集会从这台 %@ 上移除。之后可以再次下载。']) ok(!!en[k], '有英文：' + k);
     for (const k of ['这一集会从这台 %@ 上移除。之后可以再次下载。', '下载这一集至少需要 %@ GB 可用空间。可前往「设置」>「通用」>「%@ 储存空间」清理后再试。', '这一集不支持下载，可以在线播放。']) ok(!!en[k], '有英文：' + k);
   }
 };

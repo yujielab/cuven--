@@ -281,7 +281,8 @@ struct DownloadPillLayer: View {
     }
 }
 
-/// 弹窗在不在、是哪一部、整条还是一小颗：只有这一块读，变的时候外面两层尺寸不重算
+/// 弹窗在不在、是哪一部、整条还是一小颗：只有这一块读，变的时候外面两层尺寸不重算。
+/// 自己的另一台正被这台遥控着放片（RemotePill.swift）时，那一颗在前，下载的先不出
 private struct DownloadPillStage: View {
     let chrome: Bool
     /// 弹窗离屏幕上沿多远（滑出去要滑这么多）
@@ -289,11 +290,21 @@ private struct DownloadPillStage: View {
     /// 内容那一块多宽
     let room: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    /// 这台自己的播放器开着（画中画也算）：不说另一台在放什么
+    @State private var playing = false
 
     var body: some View {
         let pill = DownloadPill.shared
+        let far = chrome && !pill.hushed && !playing ? DeviceLink.shared.session : nil
         ZStack(alignment: .top) {
-            if chrome, !pill.hushed, let row = pill.row {
+            if let far {
+                RemotePillView(session: far)
+                    .frame(maxWidth: min(380, max(240, room - 40)))
+                    .id(far.id)
+                    .transition(reduceMotion ? AnyTransition.opacity
+                                : AnyTransition.offset(y: -(top + 96)).combined(with: .scale(scale: 0.88, anchor: .top)))
+            } else if chrome, !pill.hushed, let row = pill.row {
                 DownloadPillView(row: row, expanded: pill.expanded, width: min(380, max(240, room - 40)))
                     .id(row.id)
                     // 从屏幕上沿外面滑下来、滑回去；「减弱动态效果」打开时只淡入淡出
@@ -301,6 +312,14 @@ private struct DownloadPillStage: View {
                                 : AnyTransition.offset(y: -(top + 96)).combined(with: .scale(scale: 0.88, anchor: .top)))
             }
         }
+        .animation(DSMotion.adapted(.spring(response: 0.46, dampingFraction: 0.82)), value: far?.id)
+        // 看得见、App 在前台时才问那台
+        .task(id: scenePhase == .active ? far?.id : nil) {
+            if scenePhase == .active, far != nil { await DeviceLink.shared.watchSession() }
+        }
+        .onAppear { playing = PlayerCoordinator.shared.showing != nil }
+        .onReceive(NotificationCenter.default.publisher(for: .cuvenPlayerPresented)) { _ in playing = true }
+        .onReceive(NotificationCenter.default.publisher(for: .cuvenPlayerClosed)) { _ in playing = false }
     }
 }
 

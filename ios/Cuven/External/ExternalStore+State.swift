@@ -372,6 +372,7 @@ extension ExternalStore {
         let old = model.playback.entries.values.filter { e in e.updated.timeIntervalSince1970 <= at && (e.path == path || series == nil && e.seriesPath == nil && media(at: e.path)?.item == item) }
         model.playback.absorb([], dropping: old.map(\.path))
         if let show = series.flatMap({ ExternalPath.tv($0)?.show }) { forgetEpisodes(of: show, on: s.id) }
+        if series == nil, ExternalPath.tv(path) == nil { ServerMemory.shared.stale(s.id) }
     }
 
     /// 先弄清是哪个条目：只打开早就知道的那一季，不去搜。没问成的留着下次，没有这一集的、一个月还没弄清的算了

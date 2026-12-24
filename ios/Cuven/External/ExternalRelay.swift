@@ -51,8 +51,8 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     private let fragments = EmbyFragments()
     /// 那头是 Emby
     private let emby: Bool
-    /// 最近几段各花了几秒：等那台服务器给出来的，和传过来的
-    private var spent: [(wait: Double, send: Double)] = []
+    /// 最近几段各花了几秒：等那台服务器给出来的，和传过来的；各有多大
+    private var spent: [(wait: Double, send: Double, bytes: Int)] = []
     /// 要一段，这么多秒还没有回应就再要一次（测试里调小）
     var patience = 20.0
 
@@ -98,6 +98,9 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
 
     /// 时间多半花在等它转出来，不是花在传：那台服务器转不过来，网不慢（ExternalEase）
     var isLate: Bool { sync { spent.count > 2 && spent.filter { $0.wait > max($0.send, 1) }.count * 2 > spent.count } }
+
+    /// 最近几段来得有多快：一秒几个字节，量不准的是 nil
+    var pace: Double? { ExternalEase.pace(sync { spent }.map { ($0.bytes, $0.wait + $0.send) }) }
 
     var marks: [ExternalChapter] { sync { chapters } }
     var voices: [ExternalStreamSound] { sync { sounds } }
@@ -196,7 +199,9 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
                     if let d = head { head = nil; return d }
                     return try await body.next()
                 }
+                var bytes = 0
                 while var d = try await piece() {
+                    bytes += d.count
                     if probe != nil {
                         probe?.append(d)
                         if learn(probe ?? d, rel) || probe?.count ?? 0 > 512 << 10 { probe = nil }
@@ -205,7 +210,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
                     if !d.isEmpty { try await reply.write(d) }
                 }
                 if let rest = filter?.finish(), !rest.isEmpty { try await reply.write(rest) }
-                sync { spent = spent.suffix(4) + [(given.timeIntervalSince(asked), Date().timeIntervalSince(given))] }
+                sync { spent = spent.suffix(4) + [(given.timeIntervalSince(asked), Date().timeIntervalSince(given), bytes)] }
             }
             await reply.finish()
         } catch {
@@ -281,7 +286,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             // 先去取着：等播放器来要时多半已经有了
             if !subtitles[i].isPicture { texts.start(i) }
         }
-        if !keeps, let duet { list.append(duet.listed) }
+        if !keeps, let duet { list.insert(duet.listed, at: duet.slot(own: 0)) }
         guard !keeps || voices else { return ExternalChapters.mark(text, chapters) }
         var out: [String] = [], added = false
         for line in text.components(separatedBy: "\n") {
@@ -387,7 +392,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             guard case .beside(let j) = s, case .cues(let c)? = await self.texts.got(j, within: seconds) else { return nil }
             return c
         }
-        let list = (try? await duet?.cues(from: from, to: to) { s, a, b in (await whole(s, 10) ?? []).filter { $0.start < b && $0.end > a } }
+        let list = (try? await duet?.cues(from: from, to: to) { s, a, b in (await whole(s, max(0, until.timeIntervalSinceNow)) ?? []).filter { $0.start < b && $0.end > a } }
             times: { s in await whole(s, 0)?.map { ($0.start, $0.end) } }) ?? []
         return (list, await tick(until))
     }

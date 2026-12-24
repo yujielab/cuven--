@@ -52,6 +52,13 @@ export default ({ read, code, cut, ok, swift }) => {
     await settle { m.openRequest != nil }
     same(m.openRequest, .movie("ext:s/77"), "问到了：打开"); same(store.asked, ["ext:s/77 7"], "只问了一次，问的就是它")
 
+    // 系统搜索里点的，是翻库时看到过的：片库里没有，记着它在哪儿，也只问那一部（按编号问不了的服务器也打得开）
+    m = model(); ExternalSeenFilms.shared.paths = ["ext:s/老片"]
+    store.answer = { m.arrive([Video(path: "ext:s/老片", id: 78)]) }
+    m.openLink(film("ext:s/老片", 78))
+    await settle { m.openRequest != nil }
+    same(m.openRequest, .movie("ext:s/老片"), "翻到过的老片：打开"); same(store.asked, ["ext:s/老片 78"], "问的就是它"); ExternalSeenFilms.shared.paths = []
+
     // 分享来的：对方的路径不认得，拿编号去问
     m = model()
     store.answer = { m.arrive([Video(path: "ext:s/别的", id: 42)]) }
@@ -147,6 +154,7 @@ struct Route: Equatable { var path: String; static func movie(_ v: Video) -> Rou
     static func movie(_ p: String) -> Route { Route(path: "m:" + p) }; static func series(_ p: String) -> Route { Route(path: "s:" + p) } }
 @MainActor final class Precache { struct Item { var path: String, series: String? }; static let shared = Precache(); var items: [String: Item] = [:] }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); var paths: [String] = [] }
+@MainActor final class ExternalSeenFilms { static let shared = ExternalSeenFilms(); var paths: [String] = []; func path(of link: String) -> String? { paths.first { PrecacheFiles.id(for: $0) == link } } }
 @MainActor final class ExternalStore {
     static let shared = ExternalStore()
     var user: String?, servers: [String] = [], asked: [String] = [], answer: (@MainActor () async -> Void)?

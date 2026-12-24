@@ -114,7 +114,7 @@ final class Sink: ReelReply, @unchecked Sendable {
         let all = [t("A.2160p.HDR10.mkv", 7200), t("A.720p.mkv", 7190), t("A.1080p.WEB.mkv"), t("A.1080p.Director.mkv", 7900), t("A.1080p.NAS.mkv", 7200, on: false)]
         T.ok(ExternalTwin.ranked(all, like: me).map(\.name) == ["A.1080p.WEB.mkv", "A.720p.mkv", "A.2160p.HDR10.mkv"], "画质一样的、低的在前，再到高的；另一个剪辑、连不上的不要", ExternalTwin.ranked(all, like: me).map(\.name))
         T.ok(ExternalTwin.ranked([t("B.1080p.mkv", 1260)], like: ExternalTwin(path: "me", name: "B.mkv", seconds: 1300)).count == 1, "分钟取整差出来的不算")
-        T.ok(([.unreachable, .notFound, .noStream, .server(503)] as [ExternalError]).allSatisfy(ExternalTwin.helps), "这几样换一处放")
+        T.ok(([.unreachable, .notFound, .noStream, .server(503), .unsupported("av1")] as [ExternalError]).allSatisfy(ExternalTwin.helps), "这几样换一处放")
         // 网速撑不住：一份 60 Mbps 的，一秒只来 4 MB
         func s(_ p: String, _ n: String, _ mbps: Double?, _ sec: Double? = 7200, on: Bool = true) -> ExternalTwin { ExternalTwin(path: p, name: n, seconds: sec, reachable: on, size: mbps.map { Int64($0 * 125_000 * 7200) }) }
         let heavy = s("ext:a/f/1", "A.2160p.REMUX.mkv", 60), light = [s("ext:a/f/2", "A.1080p.mkv", 20), s("ext:b/f/3", "A.720p.mkv", 5), s("ext:b/f/4", "A.2160p.WEB.mkv", 25), s("ext:b/f/5", "A.2160p.a.mkv", nil), s("ext:b/f/6", "A.480p.mkv", 1, 7900), s("ext:c/f/7", "A.1080p.BluRay.mkv", 10, on: false)]
@@ -123,7 +123,7 @@ final class Sink: ReelReply, @unchecked Sendable {
         T.ok(ExternalEase.cap(need: 7.5e6, pace: 4e6) == 20_000_000 && ExternalEase.cap(need: 7.5e6, pace: 1e6) == 6_000_000 && ExternalEase.cap(need: 7.5e6, pace: 1e4) == 1_000_000, "压到这个网速的七成半以内；再慢也有一档")
         T.ok(ExternalEase.cap(need: 1e6, pace: 2e6) == nil && ExternalEase.cap(need: 1e6, pace: 1.1e6) == 5_000_000 && ExternalEase.cap(need: 1.5e5, pace: 1e5) == nil, "放得动的不压；少不了三成的不压")
         T.ok(ExternalEase.pace(need: 100, played: 60, took: 80) == 75 && ExternalEase.pace(need: 100, played: 90, took: 80) == 95 && ExternalEase.pace(need: 100, played: -20, took: 80) == 50 && ExternalEase.pace(need: 100, played: 60, took: 80, jumped: true) == 50, "一秒来了多少")
-        T.ok(([.server(429), .refused, .limited, .forbidden, .signIn, .denied, .blocked, .challenged, .unsupported("av1"), .cancelled, .untrusted("x"), .localNetworkDenied] as [ExternalError]).allSatisfy { !ExternalTwin.helps($0) } && !ExternalTwin.helps(nil), "服务器不让的不换")
+        T.ok(([.server(429), .refused, .limited, .forbidden, .signIn, .denied, .blocked, .challenged, .cancelled, .untrusted("x"), .localNetworkDenied] as [ExternalError]).allSatisfy { !ExternalTwin.helps($0) } && !ExternalTwin.helps(nil), "服务器不让的不换")
     }
 
     // MARK: 连着真的
@@ -252,6 +252,33 @@ final class Sink: ReelReply, @unchecked Sendable {
         ok(await T.wait(6) { await ta.played(e2) == false }, "标成未看")
         await T.rest(1.5)
         ok(await tb.played(f2), "未看只管自己那台")
+        // 从「继续观看」直接放的，没点开过详情页：另一台上有没有还不知道，这时候问一句。同一部在那台上可能有几个条目
+        func forget() async {
+            store.catalogs[b.id]?.movies.removeAll { $0.tmdb == 438_631 }; store.catalogs[b.id]?.shows.removeAll { $0.tmdb == 95_396 }
+            for (k, t) in store.guests where ExternalPath.server(of: k) == b.id && [438_631, 95_396].contains(t.tmdb ?? 0) { store.guests[k] = nil }
+            store.looked = [:]
+            await store.shelve()
+        }
+        await store.open(film: path(quiet))
+        func there() -> [ExternalTwin] { store.twins(film: path(quiet)).filter { ExternalPath.server(of: $0.path) == b.id } }
+        for t in there() { if let i = ExternalPath.split(t.path)?.rest { try await tb.c.play(i, false, at: 0) } }
+        try await tb.c.play(dune, false, at: 0)
+        await T.rest(1); await forget()
+        ok(there().isEmpty && store.twins(season: sp).isEmpty, "另一台的清单里没有这一部", there())
+        _ = await set("")
+        for _ in 0..<3 { store.seen(path(quiet)) }
+        ok(await T.wait(8) {
+            guard let i = there().first.flatMap({ ExternalPath.split($0.path)?.rest }) else { return false }
+            return await tb.played(i)
+        }, "没点开过的：问到了，也标成已看", (there().map(\.path), model.video(path: path(quiet)).map { model.meta($0)?.title ?? "" } ?? "不在清单里"))
+        await T.rest(1); let sought = await set("").filter { $0.hasPrefix("B GET") }
+        store.seen(path(quiet)); await T.rest(1)
+        let more = await set("").filter { $0.hasPrefix("B GET") }
+        ok(more.isEmpty, "片尾连着来几次：只问一回", (sought.count, more))
+        await forget()
+        try await tb.c.play(f1, false, at: 0)
+        store.seen(season: sp)
+        ok(await T.wait(8) { await tb.played(f1) }, "一整季也一样")
 
         // ── 打不开时找另一份 ──
         let x = await store.twin(of: path(film), name: "Heat.mp4", series: nil, episode: nil, ExternalError.unreachable, tried: [path(film)])

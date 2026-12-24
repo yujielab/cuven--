@@ -206,7 +206,9 @@ struct MovieMenuItems: View {
         // 自己拍的、音乐视频（ExternalMovie.clip）不是片单里的东西
         if !model.isClip(video) { WatchlistMenuButton(key: video.path, kind: .movie) }
         ServerMenuItems(path: video.path)
+        LibraryMarkItems(film: video.path)
         ContinueMenuButton(path: video.path)
+        DropDownloadButton(entry: .movie(video))
     }
 
     private func play() {
@@ -240,9 +242,62 @@ struct ServerMenuItems: View {
     }
 }
 
+/// 片库里的：标为已看、标为未看（LibraryMark）。自己服务器上的同一部也标成已看
+struct LibraryMarkItems: View {
+    @Environment(AppModel.self) private var model
+    var film: String? = nil
+    var series: Series? = nil
+
+    var body: some View {
+        if let film {
+            let can = model.marks(film: film)
+            if can.watched || can.unwatched {
+                Section {
+                    if can.watched { Button(L("标为已看"), systemImage: "checkmark.circle") { mark(film, true) } }
+                    if can.unwatched { Button(L("标为未看"), systemImage: "circle") { mark(film, false) } }
+                }
+            }
+        } else if let series, model.inLibrary(series.path) {
+            // 一部剧一张卡，标的是卡上这一季：说清楚
+            Section {
+                Button(L("将这一季标为已看"), systemImage: "checkmark.circle") { mark(series, true) }
+                if model.hasMarks(season: series.path) {
+                    Button(L("将这一季标为未看"), systemImage: "circle") { mark(series, false) }
+                }
+            }
+        }
+    }
+
+    private func mark(_ film: String, _ on: Bool) {
+        // 在「继续观看」里的：那张卡收走
+        withAnimation(DSMotion.adapted(.snappy)) { model.mark(film: film, watched: on) }
+        Haptics.light()
+    }
+
+    private func mark(_ series: Series, _ on: Bool) {
+        Task { @MainActor in
+            if await model.mark(season: series, watched: on) { Haptics.light() } else { Haptics.error() }
+        }
+    }
+}
+
 extension EnvironmentValues {
     /// 这张卡在「继续观看」里：菜单多一项「从继续观看移除」
     @Entry var listsContinue = false
+    /// 这张卡在「已下载」那一页里：菜单多一项「删除下载」，点了写到这里，由那一页先问一句
+    @Entry var droppingDownload: Binding<HomeEntry?>? = nil
+}
+
+/// 菜单里的「删除下载」：只在「已下载」那一页
+struct DropDownloadButton: View {
+    @Environment(\.droppingDownload) private var dropping
+    let entry: HomeEntry
+
+    var body: some View {
+        if let dropping {
+            Button(L("删除下载"), systemImage: "trash", role: .destructive) { dropping.wrappedValue = entry }
+        }
+    }
 }
 
 /// 菜单里的「从继续观看移除」：看到哪儿留着，详情页还能接着放
@@ -275,7 +330,9 @@ struct SeriesMenuItems: View {
         if let detail { DetailMenuButton(route: detail) }
         WatchlistMenuButton(key: series.path, kind: .series)
         ServerMenuItems(path: series.path)
+        LibraryMarkItems(series: series)
         ContinueMenuButton(path: series.path)
+        DropDownloadButton(entry: .series(series))
     }
 }
 

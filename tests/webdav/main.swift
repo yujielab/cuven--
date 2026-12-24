@@ -373,6 +373,13 @@ final class Steps: @unchecked Sendable {
     var all: [Double] { lock.lock(); defer { lock.unlock() }; return l }
 }
 
+final class Parts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var l: [ExternalCatalog] = []
+    func add(_ c: ExternalCatalog) { lock.lock(); l.append(c); lock.unlock() }
+    var all: [ExternalCatalog] { lock.lock(); defer { lock.unlock() }; return l }
+}
+
 func requests() async {
     // check：各种状态换成哪种错
     for (code, want) in [(401, .signIn), (403, .forbidden), (404, .notFound), (405, .notServer), (501, .notServer), (400, .notServer), (500, .server(500)), (502, .server(502)), (301, .notServer)] as [(Int, ExternalError)] {
@@ -533,6 +540,21 @@ func catalogs() async {
     wide.wait = 0.004
     same((try? await client(wide).catalog(roots: [], previous: nil, progress: nil))?.movies.count, 40, "没选文件夹：从地址里的那一层收")
     same(wide.peak, 3, "同时三个请求")
+
+    // 头一次收得慢：先交出来几份，最多四份，越交越多；重读的、收得快的不交
+    let long = Fake((0..<60).map { "/dav/片\($0) (2020)/x.mkv" }), parts = Parts()
+    long.wait = 0.02
+    WebDAVClient.lead = 0
+    let whole = try? await client(long).catalog(roots: [], previous: nil, progress: nil) { parts.add($0) }
+    let got = parts.all.map(\.movies.count)
+    ok((2...4).contains(got.count) && got == got.sorted() && got.first! < 60 && parts.all.allSatisfy { $0.truncated && $0.stamp == nil }, "先交出来的几份：没收全、没有凭据", got)
+    ok(whole?.movies.count == 60 && whole?.truncated == false && whole?.stamp != nil, "最后还是整份")
+    ok(whole.map { w in parts.all.allSatisfy { p in Set(p.movies.map(\.key)).isSubset(of: Set(w.movies.map(\.key))) } } == true, "先出来的那几部编号不变")
+    _ = try? await client(long).catalog(roots: [], previous: whole, progress: nil) { parts.add($0) }
+    same(parts.all.count, got.count, "重读的不交")
+    WebDAVClient.lead = 5
+    _ = try? await client(long).catalog(roots: [], previous: nil, progress: nil) { parts.add($0) }
+    same(parts.all.count, got.count, "收得快的不交")
 
     // 取消
     let slow = Fake((0..<300).map { "/dav/片\($0) (2020)/x.mkv" })

@@ -78,12 +78,16 @@ final class ExternalRemote {
     private(set) var isSettling = true
     private(set) var problem: ExternalError?
     private(set) var trouble: Trouble?
+    /// 还没挑的几台正放着什么（弹层打开时问的那一声，它们回的）：一点就把那边的换掉了，先看得见
+    private(set) var others: [String: DeviceLink.Word] = [:]
 
     /// 没放成、断了：哪一台，怎么了
     struct Trouble: Equatable {
         enum Kind: Equatable {
             /// 叫了，它没有动静
             case silent
+            /// 听到了，那边的人又点了取消（没放起来就关了）
+            case closed
             /// 正忙着、那台上没有这一部、打不开
             case busy, missing, failed
             /// 遥控着的断了
@@ -134,6 +138,28 @@ final class ExternalRemote {
         guard isLinked || server != nil else { return nil }
     }
 
+    /// 从顶上那颗小胶囊打开的：已经知道是哪一台、哪一次播放，直接是它的遥控器。时间是上次听到的，等它说了再让跳
+    convenience init?(_ s: DeviceLink.Session) {
+        self.init(s.film.path, title: s.film.title, series: s.film.series, episode: s.film.episode)
+        (word, touched, isTaken, ran, turn, asked) = (s.word, true, s.isTaken, s.ran, s.turn, s.since)
+        let item = s.word.path ?? path
+        current = ExternalScreen(id: s.id, name: s.name, app: "Cuven Max", playing: .init(item: item, title: named(s.word), show: nil, position: s.word.at, length: s.word.length, isPaused: s.word.on == .paused), isOwn: true)
+        isStarting = s.word.on == .starting
+        isBehind = !isStarting
+        listened(item)
+        (heard, answered) = (s.heard, Date())
+    }
+
+    /// 收起来时自己的那台还放着：留给顶上那颗小胶囊。电视的不留（要去问那台服务器）
+    private var session: DeviceLink.Session? {
+        guard let c = current, c.isOwn, let p = c.playing else { return nil }
+        var w = isTaken ? word : DeviceLink.Word(on: .starting, path: path, series: film.series, episode: film.episode)
+        // 刚按的暂停、跳，它还没报上来：信自己的
+        if !isStarting { w.on = p.isPaused ? .paused : .playing }
+        (w.at, w.length) = (p.position, p.length)
+        return DeviceLink.Session(id: c.id, name: c.name, film: film, word: w, heard: heard, turn: turn, since: asked, isTaken: isTaken, ran: ran)
+    }
+
     /// 在那台服务器上是哪个条目、哪一份
     private var item: String { ExternalPath.split(path).map { String($0.rest.prefix { $0 != "~" }) } ?? "" }
     private var source: String? { path.firstIndex(of: "~").map { String(path[path.index(after: $0)...]) } }
@@ -159,6 +185,14 @@ final class ExternalRemote {
         return server == nil ? .open : .openTV
     }
 
+    /// 名单上的这一台正放着什么、停没停着；没在放的是 nil，说不出片名的是空的
+    func doing(_ s: ExternalScreen) -> (title: String, isPaused: Bool)? {
+        guard s.isOwn else { return s.playing.map { (($0.show ?? "").isEmpty ? $0.title : $0.show ?? "", $0.isPaused) } }
+        return others[s.id].map { w in
+            (w.path.flatMap { ExternalStore.shared.model?.displayTitle(path: $0, seriesPath: w.series, fallback: "") } ?? "", w.on == .paused)
+        }
+    }
+
     /// 弹层开着时隔几秒问一次；收起来就停
     func watch() async {
         let link = DeviceLink.shared
@@ -170,7 +204,9 @@ final class ExternalRemote {
         async let calm: Void = settle()
         await listen()
         _ = await (far, calm)
-        if link.remote === self { link.remote = nil }
+        guard link.remote === self else { return }
+        link.remote = nil
+        if let session { link.keep(session) }
     }
 
     private func settle() async {
@@ -280,13 +316,17 @@ final class ExternalRemote {
             guard isTaken || w.reply == asked else { return }
             (isTaken, c) = (true, now)
         } else {
+            if (isOn ? w : nil) != others[id] { others[id] = isOn ? w : nil }
             // 点开时它正放着的就是这一部，或者刚才断开的那一次还放着：直接当遥控器
             guard !touched, !isAsking, isOn, w.path == path || parted.map({ $0.id == id && $0.turn == w.turn }) == true, let s = screens?.first(where: { $0.isOwn && $0.id == id }) else { return }
             (touched, isTaken, turn, asked, c) = (true, true, nil, w.reply, s)
         }
         (answered, isBehind) = (Date(), false)
         // 那边的人已经换了别的看
-        if let turn, let now = w.turn, now != turn { return drop(nil) }
+        if let turn, let now = w.turn, now != turn {
+            others[id] = isOn ? w : nil
+            return drop(nil)
+        }
         // 别的手机叫它放别的，它还在找：说的不是这一次，放起来了（不是这一次的）再说
         if turn != nil, w.turn == nil, isOn { return }
         turn = w.turn ?? turn
@@ -298,8 +338,8 @@ final class ExternalRemote {
             c.playing = .init(item: w.path ?? path, title: named(w), show: nil, position: w.at, length: w.length ?? c.playing?.length, isPaused: w.on == .paused)
             (current, isStarting, problem, trouble) = (c, w.on == .starting, nil, nil)
             listened(w.path ?? path)
-        // 没放起来就关了的（那边的人点了关闭，或者打不开）说一声；放着放着关了的不用
-        case .idle: drop(isStarting && !ran ? .silent : nil)
+        // 没放起来就关了的（那边的人点了取消）说一声；放着放着关了的不用
+        case .idle: drop(isStarting && !ran ? .closed : nil)
         case .busy: drop(.busy)
         case .missing: drop(.missing)
         case .failed: drop(.failed)
@@ -385,12 +425,14 @@ final class ExternalRemote {
         var now = s
         now.playing = .init(item: s.isOwn ? path : item, title: title, show: nil, position: at ?? 0, length: s.isOwn ? length.flatMap { $0 > 0 ? $0 : nil } : nil, isPaused: false)
         (touched, isTaken, ran, turn, parted, trouble, problem, isBehind) = (true, false, false, nil, nil, nil, nil, false)
+        others[s.id] = nil
         if s.isOwn {
             guard let k = DeviceLink.shared.say("play", to: s.id, path: path, series: film.series, episode: film.episode, at: at, length: length) else {
                 trouble = Trouble(kind: .lost, name: s.name)
                 return
             }
             (asked, current, isStarting, answered) = (k, now, true, Date())
+            DeviceLink.shared.leave(s.id)
             listened(path)
             return
         }
@@ -399,6 +441,12 @@ final class ExternalRemote {
         do { try await run { [item, source] in try await $0.play(item, source: source, at: at ?? 0, on: s.id) } } catch {
             (current, isStarting, problem) = (nil, false, ExternalStore.plain(error))
         }
+    }
+
+    /// 屏上那张小海报是哪一部、哪一季的：那台自己接了下一集、换了一份，跟着它；说不出是哪一部的照原来的
+    var shown: (path: String, series: String?) {
+        guard let c = current, c.isOwn, let p = c.playing?.item, p != path else { return (path, film.series) }
+        return (p, word.series ?? film.series)
     }
 
     /// 现在放到第几秒
@@ -432,7 +480,12 @@ final class ExternalRemote {
     func stop() async -> Double {
         let at = reached
         guard let c = current else { return at }
-        if c.isOwn { order(.stop) } else { try? await run { try await $0.tell(.stop, on: c.id) } }
+        if c.isOwn {
+            DeviceLink.shared.leave(c.id)
+            order(.stop)
+        } else {
+            try? await run { try await $0.tell(.stop, on: c.id) }
+        }
         if !isStarting { leave(at: at) }
         (current, isStarting, isBehind, turn) = (nil, false, false, nil)
         return at

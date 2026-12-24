@@ -5,7 +5,7 @@ import UIKit
 //
 // 用户要求 2026-12-22「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。
 // · 名单页：加过的服务器一张卡，下面「添加服务器或文件夹」五行（WebDAV / Emby / Jellyfin / Plex / 文件夹），点哪行就填哪种的地址（Plex 是登录账户，见 PlexSignIn；文件夹是系统的选取器，见 FolderPicking）；
-// · 单台的页：名称、收哪几个媒体库（WebDAV 是文件夹）、登录信息、更新、移除；
+// · 单台的页：名称、收哪几个媒体库（WebDAV 是文件夹）、线路（同一台的几个地址）、登录信息、更新、移除；
 // · 填地址、登录、挑媒体库在同一张弹层里换步（ExternalServerSheet），和更改电子邮件那张同一个样子；
 // · 「我分享的」「朋友分享的」两张卡在 ExternalShareViews.swift。
 // 里面的影片并进片库（ExternalStore）。这几页不写有多少部、多少个库（用户要求全局去掉影片计数），卡下面不放说明文字。
@@ -60,6 +60,10 @@ struct ExternalServersView: View {
     @State private var sheet: ExternalServerSheet.Mode?
     /// 系统的选取器开着
     @State private var picking = false
+    /// 刚加好的那一台：弹层收完直接推进它的页面
+    @State private var added: String?
+    @State private var opened: Route?
+    @State private var isHere = false
 
     private var store: ExternalStore { .shared }
 
@@ -104,7 +108,21 @@ struct ExternalServersView: View {
         }
         .animation(.easeOut(duration: 0.25), value: store.servers)
         .modifier(ExternalSharesRefresh())
-        .sheet(item: $sheet) { ServerSheet(mode: $0) }
+        .sheet(item: $sheet, onDismiss: open) { mode in ServerSheet(mode: mode, added: { added = $0 }) }
+        .navigationDestination(item: $opened) { r in RouteView(route: r).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
+        .onAppear { isHere = true }
+        .onDisappear { isHere = false }
+    }
+
+    private func open() {
+        guard let id = added else { return }
+        added = nil
+        Task {
+            // 数据单子还没问过的先问：推走以后这一页就不问了
+            if store.server(id)?.kind.joinsCloud == true { await ExternalCloud.shared.offer() }
+            guard isHere, sheet == nil, opened == nil, store.server(id) != nil else { return }
+            opened = .server(id)
+        }
     }
 }
 
@@ -180,14 +198,12 @@ struct ExternalServerView: View {
         ServerSettingsFrame(title: s?.name ?? "", tint: tint) {
             if let s {
                 AccountCard {
-                    if s.kind.isMediaServer {
-                        NavigationLink(value: Route.server(s.id)) {
-                            AccountRow(icon: "rectangle.grid.2x2", title: L("浏览")) { AccountChevron() }
-                        }
-                        .buttonStyle(AccountRowPress())
-                        .accessibilityIdentifier("server-browse")
-                        AccountDivider()
+                    NavigationLink(value: Route.server(s.id)) {
+                        AccountRow(icon: "rectangle.grid.2x2", title: L("浏览")) { AccountChevron() }
                     }
+                    .buttonStyle(AccountRowPress())
+                    .accessibilityIdentifier("server-browse")
+                    AccountDivider()
                     Button { name = s.name; renaming = true } label: {
                         AccountRow(icon: "pencil", title: L("名称")) { AccountValue(s.name) }
                     }
@@ -201,6 +217,10 @@ struct ExternalServerView: View {
                     }
                     .buttonStyle(AccountRowPress())
                     AccountDivider()
+                    if s.kind.isMediaServer {
+                        linesRow(s)
+                        AccountDivider()
+                    }
                     if s.kind == .folder { pickRow } else { signInRow(s) }
                     AccountDivider()
                     updateRow(s)
@@ -235,6 +255,25 @@ struct ExternalServerView: View {
             Button(L("取消"), role: .cancel) {}
             Button(L("保存")) { rename() }
         }
+    }
+
+    /// 同一台的几个地址：现在走的是哪一条
+    private func linesRow(_ s: ExternalServer) -> some View {
+        NavigationLink {
+            ExternalLinesView(id: s.id)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
+                .background { AccountBackdrop(tint: tint).ignoresSafeArea() }
+                .modifier(ExternalPrivate())
+                .duoHidesTabBar()
+                .dsSoftTopEdge()
+                .blurPopPage()
+        } label: {
+            AccountRow(icon: "point.3.connected.trianglepath.dotted", title: L("线路"), subtitle: s.routes.first { $0.base == s.base }?.title ?? s.place,
+                       subtitleLines: 1, subtitleTruncation: .middle) { AccountChevron() }
+        }
+        .buttonStyle(AccountRowPress())
+        .accessibilityIdentifier("server-lines")
     }
 
     private func signInRow(_ s: ExternalServer) -> some View {
@@ -287,12 +326,14 @@ struct ExternalServerView: View {
 /// Plex 不填地址，去它自己的网页登录；别的都在 ExternalServerSheet
 struct ServerSheet: View {
     let mode: ExternalServerSheet.Mode
+    /// 新加好了一台（Plex 一次加几台的不说）
+    var added: (String) -> Void = { _ in }
 
     var body: some View {
         switch mode {
-        case .add(.plex): PlexSignInSheet(editing: nil)
-        case .signIn(let s) where s.kind == .plex: PlexSignInSheet(editing: s)
-        default: ExternalServerSheet(mode: mode)
+        case .add(.plex): PlexSignInSheet(editing: nil, added: added)
+        case .signIn(let s) where s.kind == .plex: PlexSignInSheet(editing: s, added: added)
+        default: ExternalServerSheet(mode: mode, added: added)
         }
     }
 }
@@ -326,6 +367,7 @@ struct ExternalServerSheet: View {
     private enum Field: Hashable { case address, username, password }
 
     let mode: Mode
+    let added: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -356,8 +398,9 @@ struct ExternalServerSheet: View {
     @State private var noCode = false
     @FocusState private var focus: Field?
 
-    init(mode: Mode) {
+    init(mode: Mode, added: @escaping (String) -> Void) {
         self.mode = mode
+        self.added = added
         switch mode {
         case .folder(let p):
             _draft = State(initialValue: p.draft)
@@ -446,7 +489,7 @@ struct ExternalServerSheet: View {
         .task {
             guard step == .form else { return }
             try? await Task.sleep(nanoseconds: 350_000_000)
-            // 只是来换地址、换线路的：不弹键盘
+            // 只是来换地址的：不弹键盘
             if isNew { focus = .address } else if !keeps { focus = .password }
         }
         .onDisappear {
@@ -520,19 +563,6 @@ struct ExternalServerSheet: View {
                 ProfileLinkButton(title: L("打开设置")) {
                     if let u = URL(string: UIApplication.openSettingsURLString) { openURL(u) }
                 }
-            }
-            if let s = editing, s.kind.isMediaServer {
-                AccountCard {
-                    NavigationLink { ExternalLinesView(id: s.id) } label: {
-                        AccountRow(icon: "point.3.connected.trianglepath.dotted", title: L("线路"), subtitle: s.routes.first { $0.base == s.base }?.title ?? s.host,
-                                   subtitleLines: 1, subtitleTruncation: .middle) { AccountChevron() }
-                    }
-                    .buttonStyle(AccountRowPress())
-                    .accessibilityIdentifier("server-lines")
-                }
-                .padding(.top, 12)
-                // 换过线路：上面那格跟着变
-                .onChange(of: s.base) { _, b in address = b }
             }
         }
         // 正在连的时候不让改；关掉弹层就是取消
@@ -818,6 +848,7 @@ struct ExternalServerSheet: View {
         draft = nil
         d.close()
         ExternalStore.shared.add(d.server, secret: d.secret)
+        if isNew { added(d.server.id) }
         Haptics.success()
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 900_000_000)

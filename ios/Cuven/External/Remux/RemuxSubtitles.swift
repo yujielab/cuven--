@@ -32,22 +32,45 @@ enum RemuxSubtitles {
         return vtt(cues)
     }
 
-    /// 从 from 到 to 的几句，清洗过的。Cues 里没写每一块在哪儿的是 nil
-    static func cues(_ index: RemuxIndex, sub i: Int, from: Double, to: Double, _ source: RemuxSource) async throws -> [RemuxCue]? {
+    /// 取过的几句，清洗以前的（清洗要看前后几句）：前后几段都要看的那几句不用一遍遍去要
+    final class Book: @unchecked Sendable {
+        private let lock = NSLock()
+        /// 哪条字幕 → Cues 里的第几句 → 那一句；文件里没有字的是空的
+        private var lines: [Int: [Int: [RemuxCue]]] = [:]
+        private var count = 0
+
+        func known(_ sub: Int) -> [Int: [RemuxCue]] { lock.withLock { lines[sub] ?? [:] } }
+
+        func note(_ sub: Int, _ new: [Int: [RemuxCue]]) {
+            lock.withLock {
+                // 两条整部的也就三千句上下；特效字幕有上万句的，攒多了从头记
+                if count + new.count > 4000 { (lines, count) = ([:], 0) }
+                lines[sub, default: [:]].merge(new) { $1 }
+                count += new.count
+            }
+        }
+    }
+
+    /// 从 from 到 to 的几句，清洗过的。Cues 里没写每一块在哪儿的是 nil。book：里面有的不去取，取来的记上
+    static func cues(_ index: RemuxIndex, sub i: Int, from: Double, to: Double, _ source: RemuxSource, book: Book? = nil) async throws -> [RemuxCue]? {
         let s = index.subs[i]
         var picks: [Pick] = []
         for p in stride(from: 0, to: s.positions.count - 3, by: 4) {
-            let pick = Pick(time: s.positions[p], duration: s.positions[p + 1], cluster: s.positions[p + 2], relative: s.positions[p + 3])
+            let pick = Pick(time: s.positions[p], duration: s.positions[p + 1], cluster: s.positions[p + 2], relative: s.positions[p + 3], at: p / 4)
             let start = index.seconds(pick.time), end = pick.duration >= 0 ? start + index.seconds(pick.duration) : start + 10
             if start < to, end > from { picks.append(pick) }
         }
         guard !s.positions.isEmpty, picks.allSatisfy({ $0.relative >= 0 }) else { return nil }
-        var cues: [RemuxCue] = []
-        for (p, b) in try await read(picks, s.number, index, source) {
+        // 照文件里的先后：同一刻的几句，哪一段里看都是一样的次序
+        picks.sort { ($0.cluster, $0.relative) < ($1.cluster, $1.relative) }
+        let known = book?.known(i) ?? [:], missing = picks.filter { known[$0.at] == nil }
+        var new = Dictionary(uniqueKeysWithValues: missing.map { ($0.at, [RemuxCue]()) })
+        for (p, b) in try await read(missing, s.number, index, source) {
             let duration = b.duration >= 0 ? b.duration : p.duration
-            if let c = cue(index, s, p.time, duration, b.frames.first) { cues.append(c) }
+            if let c = cue(index, s, p.time, duration, b.frames.first) { new[p.at] = [c] }
         }
-        return SubtitleClean.clean(cues, duration: index.duration, partial: true)
+        book?.note(i, new)
+        return SubtitleClean.clean(picks.flatMap { known[$0.at] ?? new[$0.at] ?? [] }, duration: index.duration, partial: true)
     }
 
     /// 从 RemuxSegment 留下来的块
@@ -74,7 +97,8 @@ enum RemuxSubtitles {
         return Self.segment(index, sub: i, segment, blocks: parser.subtitleBlocks(i))
     }
 
-    private struct Pick { var time: Int, duration: Int, cluster: Int, relative: Int }
+    /// at：Cues 里的第几句
+    private struct Pick { var time: Int, duration: Int, cluster: Int, relative: Int, at = 0 }
 
     // MARK: 图形的
 

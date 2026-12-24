@@ -53,6 +53,8 @@ final class PlayerLoadingModel {
     var leaving = false
     /// 正在自动重新连接时的那句话（nil：照常轮提示）
     var notice: String?
+    /// 别的设备叫这台放的：那台叫什么（不知道名字是空的）。nil：人在这台上点的，照平常的样子
+    var caller: String?
 }
 
 /// 顶层窗口的开关：PlayerCoordinator 在每个阶段调一下
@@ -63,6 +65,8 @@ final class PlayerLoadingOverlay {
     private let model = PlayerLoadingModel()
     private var hideTask: Task<Void, Never>?
     private var current: PlayerLoadStage = .open
+    /// 别的设备叫来的：至少留到什么时候，片源备得再快也看得清是哪一部
+    private var until = Date.distantPast
     /// 点了左上角的关闭
     var onClose: (() -> Void)?
 
@@ -76,6 +80,8 @@ final class PlayerLoadingOverlay {
         model.base = 0
         model.cap = 0
         model.notice = nil
+        model.caller = nil
+        until = .distantPast
         current = .open
         apply(.open, force: true)
         guard window == nil else { return }
@@ -93,10 +99,26 @@ final class PlayerLoadingOverlay {
         window = w
     }
 
+    /// 是别的设备叫这台放的（show 之后马上说）：提示那儿改写片名和谁叫的，在旁边的人不会以为 App 自己放起来了
+    func called(by name: String) {
+        guard window != nil else { return }
+        model.caller = name
+        until = Date(timeIntervalSinceNow: 1.5)
+        let words = [model.title, name.isEmpty ? "" : L("由「\(name)」发起播放")].filter { !$0.isEmpty }.joined(separator: ", ")
+        // 这一层刚盖上来，旁白正念它：等一下再说
+        Task {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard model.caller == name, isShowing else { return }
+            UIAccessibility.post(notification: .announcement, argument: words)
+        }
+    }
+
     /// 起播前在自动重新连接：下一句提示换成它（nil 回到平常的提示）
     func setNotice(_ text: String?) {
         guard model.notice != text else { return }
         model.notice = text
+        // 那一行字读屏看不见（十句提示不念）：换成实话的念出来
+        if let text, window != nil { UIAccessibility.post(notification: .announcement, argument: text) }
     }
 
     func stage(_ s: PlayerLoadStage) {
@@ -119,8 +141,9 @@ final class PlayerLoadingOverlay {
         guard window != nil, !model.leaving, current < .play else { return }
         stage(.play)
         hideTask?.cancel()
+        let rest = until.timeIntervalSinceNow
         hideTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 260_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(max(0.26, rest) * 1e9))
             guard let self, !Task.isCancelled else { return }
             withAnimation(.timingCurve(0.25, 0.1, 0.25, 1, duration: 0.46)) { self.model.leaving = true }
             try? await Task.sleep(nanoseconds: 460_000_000)
@@ -185,6 +208,8 @@ struct PlayerLoadingView: View {
     @State private var tip = 0
     @State private var tipText = Self.tips[0]
     @State private var tipPhase: TipPhase = .shown
+    /// 提示都轮完了还没开播：网络怎么样
+    @State private var slow: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum TipPhase { case shown, leaving, entering }
@@ -213,8 +238,13 @@ struct PlayerLoadingView: View {
                         wordmark(W: W, H: H, short: short)
                         progressBar(width: min(W * 0.5, 232), p: bar.step(tl.date, model: model))
                             .padding(.top, short ? 24 : min(56, max(34, H * 0.06)))
-                        tipLine
-                            .padding(.top, 18)
+                        if let caller = model.caller {
+                            called(by: caller, lines: short ? 1 : 2)
+                                .padding(.top, 18)
+                        } else {
+                            tipLine
+                                .padding(.top, 18)
+                        }
                     }
                     .padding(.horizontal, 24)
                     .frame(width: W)
@@ -294,14 +324,43 @@ struct PlayerLoadingView: View {
             .accessibilityHidden(true)
     }
 
+    /// 别的设备叫这台放的：哪一部、谁叫的，不轮提示。正在重新连接、等了很久时，第二行照旧先说那件事
+    private func called(by name: String, lines: Int) -> some View {
+        VStack(spacing: 6) {
+            if !model.title.isEmpty {
+                Text(model.title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(lines)
+            }
+            if let line = model.notice ?? slow ?? (name.isEmpty ? nil : L("由「\(name)」发起播放")) {
+                Text(line)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.86))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+        }
+        .frame(maxWidth: 420)
+        .shadow(color: Self.ink.opacity(0.5), radius: 6, y: 1)
+        // 片名在这一层的旁白里，谁叫的已经念过
+        .accessibilityHidden(true)
+    }
+
     /// 每 2.4 秒换一句：旧的模糊、放大着散掉（0.52 秒），换字，新的从模糊里缩回来（网页版 nextTip）
     private func rotateTips() async {
         tip = 0
         tipText = Self.tips[0]
         tipPhase = .shown
+        slow = nil
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 2_400_000_000)
-            guard !Task.isCancelled else { return }
+            // 有实话要说的（断网、换了一份）马上换，不等满 2.4 秒：片子两秒就放起来的话，那一句根本轮不到
+            for _ in 0..<24 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard !Task.isCancelled else { return }
+                if let n = model.notice, n != tipText { break }
+            }
             let next: String
             if let n = model.notice {
                 // 正在自动重新连接（断网在等、换线路重试）：说实话，不接着轮「即将完成」
@@ -310,6 +369,7 @@ struct PlayerLoadingView: View {
             } else if tip >= Self.tips.count - 1 {
                 // 十句都轮完了还没开播（约 24 秒）：不再停在「即将完成」，如实说网络的情况
                 next = LoaderNet.shared.offline ? L("未接入互联网，连接后会自动继续") : L("网络较慢，正在缓冲…")
+                slow = next
                 if tipText == next { continue }
             } else {
                 tip += 1
@@ -362,7 +422,17 @@ final class PlayerReconnectHUD {
     private var badge: PlayerReconnectBadge?
     private var hideTask: Task<Void, Never>?
 
-    func show(_ text: String, in view: UIView) {
+    /// 说一句就走（换了一份放）：不转圈，3 秒后自己收
+    func flash(_ text: String, in view: UIView) {
+        show(text, in: view, busy: false)
+        hideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.hide()
+        }
+    }
+
+    func show(_ text: String, in view: UIView, busy: Bool = true) {
         guard let window = view.window else { return }
         hideTask?.cancel()
         hideTask = nil
@@ -380,7 +450,7 @@ final class PlayerReconnectHUD {
         } else {
             window.bringSubviewToFront(b)
         }
-        b.setText(text)
+        b.setText(text, busy: busy)
         UIView.animate(withDuration: 0.25) { b.alpha = 1 }
     }
 
@@ -458,7 +528,8 @@ private final class PlayerReconnectBadge: UIView {
         blur.layer.cornerRadius = bounds.height / 2
     }
 
-    func setText(_ text: String) {
+    func setText(_ text: String, busy: Bool) {
+        spinner.isHidden = !busy
         guard label.text != text else { return }
         label.text = text
         accessibilityLabel = text

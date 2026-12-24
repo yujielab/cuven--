@@ -15,6 +15,7 @@ import os
 // · 字幕：「自动」打开服务器标成默认的那条（Worker 按「片子自带的中文优先，没有再用在线字幕」标的；直连的 MP4 没有标，
 //   照同一个顺序自己挑：简体 > 中文 > 在线中文 > 繁体 > 粤语 > 在线的别的语言），一条中文都没有就不开；
 //   选了语种的：语言最对得上的那条（不挑「强制」字幕；同样对得上时片子自带的排在在线找来的前面），没有就照「自动」挑的；
+//   「双语」是一条里有中文和另一种语言的（片子自带的、在线找来的、本机并成的 ExternalDuet），没有就是平常的中文那条；
 //   「关闭」是不显示字幕。
 // 系统的自动选择可能在片源「可以播了」时又改一遍：播放器在那一刻和开播那一刻各对一次（reassert），被改了就改回来。
 // 只在开始时挑；开播以后在系统播放器里手动换的不动。
@@ -26,6 +27,12 @@ import os
 enum TrackPrefs {
     static let audioKey = "cuven_pref_audio"
     static let subtitleKey = "cuven_pref_subtitle"
+
+    /// 在账户页改了这一项：记下时间。以前在播放器里换过的那几部，从这时起听新的首选项（TrackMemory）
+    static func touch(_ key: String) { UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key + "_at") }
+
+    /// 什么时候改的；没改过是 0
+    static func changed(_ key: String) -> Double { UserDefaults.standard.double(forKey: key + "_at") }
 
     enum Audio: String, CaseIterable, Identifiable {
         case auto, natural, mandarin, cantonese, english, japanese, korean
@@ -68,7 +75,7 @@ enum TrackPrefs {
     }
 
     enum Subtitle: String, CaseIterable, Identifiable {
-        case auto, simplified, traditional, english, off
+        case auto, simplified, traditional, bilingual, english, off
 
         var id: String { rawValue }
 
@@ -77,6 +84,7 @@ enum TrackPrefs {
             case .auto: return L("自动")
             case .simplified: return L("简体中文")
             case .traditional: return L("繁体中文")
+            case .bilingual: return L("双语")
             case .english: return L("英文")
             case .off: return L("关闭", "off")
             }
@@ -85,13 +93,14 @@ enum TrackPrefs {
         var hint: String {
             switch self {
             case .auto: return L("优先影片自带的中文字幕，其次智能字幕")
+            case .bilingual: return L("优先双语字幕，没有时自动选择")
             case .off: return L("不自动打开字幕")
             default: return L("优先\(label)字幕，没有时自动选择")
             }
         }
 
-        /// 这条字幕有多对得上（越小越好；nil 是对不上）
-        func rank(_ tag: String) -> Int? {
+        /// 这条字幕有多对得上（越小越好；nil 是对不上）。是不是双语看名字：在线找来的「简英双语」标的也是 zh-Hans
+        func rank(_ tag: String, name: String) -> Int? {
             let t = tag.lowercased()
             let hans = t.hasPrefix("zh-hans") || t == "zh-cn" || t == "zh-sg"
             let hant = t.hasPrefix("zh-hant") || t == "zh-tw" || t == "zh-hk" || t == "zh-mo"
@@ -99,6 +108,8 @@ enum TrackPrefs {
             switch self {
             case .simplified: return hans ? 0 : zh ? 1 : hant ? 3 : nil
             case .traditional: return hant ? 0 : zh ? 1 : hans ? 3 : nil
+            // 没有双语的照简体的先后：不能变成没有字幕
+            case .bilingual: return t == ExternalDuet.tag || ExternalTongue.isDual(name) ? 0 : hans ? 1 : zh ? 2 : hant ? 4 : nil
             case .english: return (t == "en" || t.hasPrefix("en-") || t == "eng") ? 0 : nil
             case .auto, .off: return nil
             }
@@ -169,7 +180,7 @@ enum TrackPrefs {
         default:
             // 同样对得上时，片子自带的（播放列表里排在前面）先于在线找来的（名字里写着「在线」）
             let scored = g.options.compactMap { o -> (option: AVMediaSelectionOption, score: Int)? in
-                guard !isForced(o), let r = s.rank(tag(o)) else { return nil }
+                guard !isForced(o), let r = s.rank(tag(o), name: o.displayName) else { return nil }
                 return (o, r * 2 + (isOnline(o) ? 1 : 0))
             }
             return (scored.min(by: { $0.score < $1.score })?.option ?? autoSubtitle(g), false)

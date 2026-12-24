@@ -42,6 +42,17 @@
 	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Cuven max</string>
+	<!-- 对 Siri 不用说全「Cuven max」 -->
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>Cuven</string>
+		</dict>
+	</array>
+	<!-- 系统搜索里接着在 App 中搜索（CuvenApp 的 CSQueryContinuationActionType） -->
+	<key>CoreSpotlightContinuation</key>
+	<true/>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

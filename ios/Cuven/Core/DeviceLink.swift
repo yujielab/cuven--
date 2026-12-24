@@ -48,12 +48,29 @@ final class DeviceLink {
         var reply = 0
     }
 
+    /// 遥控的弹层收起来了、那台还放着：顶上那颗小胶囊说的就是它（UI/RemotePill.swift）
+    struct Session: Equatable {
+        let id: String
+        var name: String
+        /// 收起来时遥控器上是哪一部；那台后来放到哪一集在 word 里
+        var film: ExternalRemote.Film
+        /// 它最近说的一句，什么时候听到的
+        var word: Word
+        var heard: Date
+        /// 它第几次点的播放；第几句起的回话才算；叫它放的那一句它回了没有、放起来过没有（同 ExternalRemote）
+        var turn: Int?
+        var since: Int
+        var isTaken: Bool
+        var ran: Bool
+    }
+
     /// 现在叫得到的别的设备
     private(set) var devices: [Device] = []
     /// 有别的设备开着，可那边是老版本：叫不动，要更新
     private(set) var isOutdated = false
     /// 这台自己连上了没有
     private(set) var isUp = false
+    private(set) var session: Session?
     /// 上次和别的设备一起开着是什么时候
     private var met: Double
     /// 这条连接什么时候通的；断着是 nil
@@ -67,6 +84,12 @@ final class DeviceLink {
     /// 跳、暂停以后等多久再回话；停着时多久看一眼要不要还亮着屏（秒；测试里缩短）
     @ObservationIgnored var pause = 0.35
     @ObservationIgnored var doze = 5.0
+    /// 胶囊在屏上时多久问一句；这么久没有一句回话（它走了、这台断着）就收走（秒）
+    @ObservationIgnored var glance = 20.0
+    @ObservationIgnored var fades = 60.0
+    @ObservationIgnored private var quiet = Date()
+    /// 几处正看着（换的那一下可能有两处）
+    @ObservationIgnored private var lookers = 0
     @ObservationIgnored private var count = 0
     /// 最近吩咐的那一句（放、停着、接着放、停下来），还没听到它回话的：可能没送到（这台刚解锁还没连上；那台刚断了，还没人发现），
     /// 名单再来时补说，半分钟以内的才算；叫它放的只等十秒，再晚就说没有动静了。跳到哪儿不补：那边可能已经是下一集了
@@ -95,6 +118,7 @@ final class DeviceLink {
             let name = (o["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return Device(id: id, name: name.isEmpty ? "Cuven Max" : name, outside: o["e"] as? String)
         }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+        let back = session.map { s in now.contains { $0.id == s.id } && !devices.contains { $0.id == s.id } } == true
         if now != devices { devices = now }
         let old = now.isEmpty && others > 0
         if old != isOutdated { isOutdated = old }
@@ -103,6 +127,8 @@ final class DeviceLink {
             if Date().timeIntervalSince(o.at) < (o.words["do"] as? String == "play" ? keeps / 3 : keeps) { _ = send(o.words) } else { order = nil }
         }
         remote?.ask(again: true)
+        // 它刚回到名单里（多半是这台刚解锁）：马上问，不等下一个二十秒
+        if back, remote == nil, lookers > 0, let s = session { say("ask", to: s.id) }
         let t = Date().timeIntervalSince1970
         guard !now.isEmpty, t - met > 86_400 else { return }
         met = t
@@ -122,7 +148,7 @@ final class DeviceLink {
     func clear() {
         lost()
         job?.cancel()
-        (job, opening, sent, call, met, order) = (nil, nil, nil, nil, 0, nil)
+        (job, opening, sent, call, met, order, session) = (nil, nil, nil, nil, 0, nil, nil)
         UserDefaults.standard.removeObject(forKey: Self.metKey)
     }
 
@@ -190,6 +216,44 @@ final class DeviceLink {
     /// 叫它放的那一句不等了：它再连上时不补说，不然没人等着的时候忽然放起来
     func forget() { if order?.words["do"] as? String == "play" { order = nil } }
 
+    // MARK: 弹层收起来以后（顶上的小胶囊）
+
+    func keep(_ s: Session) { (session, quiet) = (s, Date()) }
+
+    /// 不再说那台了：这边按了停、又叫它放别的；nil：人把胶囊划走了
+    func leave(_ id: String? = nil) { if id == nil || session?.id == id { session = nil } }
+
+    /// 胶囊在屏上、App 在前台时跑着：隔二十秒问一句，好一会儿没有回话就收走。弹层开着时它自己会问
+    func watchSession() async {
+        lookers += 1
+        defer { lookers -= 1 }
+        // 锁着屏的那会儿不算它没动静
+        quiet = Date()
+        while !Task.isCancelled, let s = session {
+            if remote != nil {
+                quiet = Date()
+            } else if Date().timeIntervalSince(quiet) >= fades {
+                // 叫它放的那一句也不再补说
+                forget()
+                session = nil
+            } else {
+                say("ask", to: s.id)
+            }
+            try? await Task.sleep(nanoseconds: UInt64(glance * 1e9))
+        }
+    }
+
+    /// 那台说话了：停了、换了别的看、正忙着的收走；自己接了下一集的跟着它
+    private func follow(_ id: String, _ w: Word) {
+        guard var s = session, s.id == id, w.reply >= s.since, s.isTaken || w.reply == s.since else { return }
+        quiet = Date()
+        guard [.playing, .paused, .starting].contains(w.on), s.turn == nil || w.turn == nil || w.turn == s.turn else { return session = nil }
+        // 别的手机叫它放别的，它还在找：放起来了再说
+        if s.turn != nil, w.turn == nil { return }
+        (s.word, s.heard, s.turn, s.isTaken, s.ran) = (w, Date(), w.turn ?? s.turn, true, s.ran || w.on != .starting)
+        session = s
+    }
+
     // MARK: 听
 
     func heard(_ o: [String: Any]) {
@@ -203,6 +267,7 @@ final class DeviceLink {
             // 回的就是那一句才算送到：先回了后面的，说明前面那一句没听到
             if let x = order?.words, x["to"] as? String == from, x["k"] as? Int == k { order = nil }
             remote?.heard(from, w)
+            follow(from, w)
         case "gone":
             remote?.missed(from, k)
         case "ask":
@@ -282,7 +347,7 @@ final class DeviceLink {
             // 找的这会儿里开始一起看了、锁上了
             guard PlayerCoordinator.shared.isSummonable else { return answer(device, k, .busy) }
             Perf.log("another device asked this one to play")
-            PlayerCoordinator.shared.summoned(e, model: model)
+            PlayerCoordinator.shared.summoned(e, model: model, by: devices.first { $0.id == device }?.name ?? "")
             sent = PlayerCoordinator.shared.showing?.turn
             answer(device, k)
         }

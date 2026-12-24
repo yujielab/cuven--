@@ -1,7 +1,7 @@
 // 追剧：哪一集算刚到的、说没说过、今天排最前；分集那一排最后「下一集哪天播」
 export default ({ read, code, cut, ok, swift }) => {
   const ne = code('Cuven/Core/NewEpisodes.swift'), nt = code('Cuven/Core/NewTitles.swift'), st = code('Cuven/Core/Stores.swift'), web = code('Cuven/UI/WebDetail.swift');
-  ok(!/requestAuthorization|AppStorage/.test(ne) && /NewTitles\.wanted/.test(ne), '跟「新片上架通知」同一个开关，自己不去问权限');
+  ok(!/requestAuthorization|AppStorage/.test(ne) && /NewTitles\.wanted/.test(ne), '跟新片通知同一个开关，自己不去问权限');
   ok(/lead\(l\.filter \{ seen\.insert\(continueKey\(\$0\)\)\.inserted \}\)/.test(st), '继续观看：先去掉重复的，再把今天刚到的排前面（不会顶掉在别处正看着的那一条）');
   ok(/NewTitles\.check\(self\)\s*Task \{ await NewEpisodes\.shared\.library\(ownSeries, self\) \}/.test(st), '剧集表取到了就看一眼');
   ok(/if wanted \{ await ExternalStore\.shared\.peek\(\) \}/.test(nt), '开关关着：后台不去问用户的服务器');
@@ -12,6 +12,7 @@ export default ({ read, code, cut, ok, swift }) => {
     func e(_ n: Int, _ pos: Double = 2700, ago: Double = 1, hidden: Bool? = nil) -> WatchEntry { WatchEntry(path: "E\\(n)", position: pos, duration: 2700, updated: Date(timeIntervalSince1970: t0 - ago * day), seriesPath: "S", episode: n, hidden: hidden) }
     func files(_ n: [Int]) -> [EpisodeFile] { n.map { EpisodeFile(ep: $0, path: "E\\($0)") } }
     ok(EpisodeBook.isCaughtUp(e(5), now: t0), "看到头了：追着")
+    ok(EpisodeBook.isCaughtUp(e(5, 2484), now: t0) && !EpisodeBook.isCaughtUp(e(5, 2400), now: t0), "看到片尾字幕就关掉的（92%）：卡上写「已看」，也算看到头")
     ok(!EpisodeBook.isCaughtUp(e(5, 900), now: t0) && !EpisodeBook.isCaughtUp(e(5, ago: 91), now: t0) && !EpisodeBook.isCaughtUp(e(5, hidden: true), now: t0), "没看完的、三个月没看的、拿掉的：不算")
 
     var b = EpisodeBook()
@@ -45,6 +46,7 @@ export default ({ read, code, cut, ok, swift }) => {
     same(EpisodeBook.lead([e(1, 900), e(6, 0), e(2, 900)], b.today, now: t0 + 3600).map(\\.path), ["E6", "E1", "E2"], "今天刚到的排最前，别的不变")
     same(EpisodeBook.lead([e(1, 900), e(6, 0)], b.today, now: t0 + 1.1 * day).map(\\.path), ["E1", "E6"], "过了一天照原来的先后")
     same(EpisodeBook.lead([e(1, 900), e(6, 700)], b.today, now: t0 + 3600).map(\\.path), ["E1", "E6"], "开始看了的照平常排")
+    same([EpisodeBook.isFresh(e(6, 0), b.today, now: t0 + 3600), EpisodeBook.isFresh(e(6, 700), b.today, now: t0 + 3600), EpisodeBook.isFresh(e(6, 0), b.today, now: t0 + 1.1 * day), EpisodeBook.isFresh(e(5, 0), b.today, now: t0)], [true, false, false, false], "「新一集」：今天刚到、还没开始看的")
     same(EpisodeBook.lead([e(1, 900), e(6, 0), e(7, 0)], ["E6": t0, "E7": t0 + 60], now: t0 + 3600).map(\\.path), ["E7", "E6", "E1"], "今天到了两部的：后到的在前")
     b.arrive("E6", now: t0 + 0.9 * day)
     same(b.today["E6"], t0, "又看到一次：不从头算一天")
@@ -66,6 +68,7 @@ export default ({ read, code, cut, ok, swift }) => {
 struct SeasonEpisode { var airDate: String? }
 struct WatchEntry: Equatable {
     var path: String, position: Double, duration: Double, updated: Date, seriesPath: String?, episode: Int?, hidden: Bool? = nil
+${/ *static let seen = .*/.exec(st)[0]}
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 }
 }
 ${cut(read('Cuven/Core/NewEpisodes.swift'), 'struct EpisodeBook:')}

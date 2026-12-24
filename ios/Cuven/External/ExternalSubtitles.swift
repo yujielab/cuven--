@@ -102,7 +102,7 @@ enum ExternalSubtitles {
         // 两种语言并成的那条：两份都在手上了才有
         let spoken = mp4.tracks.filter { $0.kind == "soun" }.compactMap(\.lang).map { EmbyNaming.language($0, hints: []) ?? $0 }
         if let duet = ExternalDuet(nil, beside: list, shown: shown, spoken: spoken), case (.beside(let a), .beside(let b)) = (duet.chinese, duet.other) {
-            out.append(RemuxMP4.Text(lines: ExternalDuet.join(list[a].cues ?? [], list[b].cues ?? []).map(plain), lang: ExternalDuet.tag, name: duet.name))
+            out.insert(RemuxMP4.Text(lines: ExternalDuet.join(list[a].cues ?? [], list[b].cues ?? []).map(plain), lang: ExternalDuet.tag, name: duet.name), at: duet.slot(own: 0))
         }
         return out
     }

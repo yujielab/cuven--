@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 这一季还在播、已经播出的都有了：下一集是第几集、哪天播
 struct NextAir: Equatable {
@@ -26,20 +27,70 @@ struct NextAir: Equatable {
     }
 }
 
-/// 分集那一排的最后一张：还没播的下一集。和前面的卡一样大，画面压得很暗，点不动（DSMediaCard 的字和边距）
+/// 分集那一排的最后一张：还没播的下一集。和前面的卡一样大，画面压得很暗（DSMediaCard 的字和边距）。
+/// 已经看到手上最后一集的，右上多一颗铃铛：点一下打开「新片和新剧集通知」；没看到那儿的点了也不会提醒，不给
 struct NextAirCard: View {
     let next: NextAir
     let art: URL?
     let tall: Bool
     let metrics: DSMetrics
+    /// 手上的这几集，和它们是哪一季的：看到哪儿了只在这张卡里读，不带着整页重算
+    let files: [EpisodeFile]
+    let season: String
+    @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(NewTitles.key) private var wanted = false
+    /// 系统设置里 Cuven 的通知是关着的
+    @State private var blocked = false
+    @State private var asking = false
+
+    init(next: NextAir, art: URL?, tall: Bool, metrics: DSMetrics, files: [EpisodeFile], season: String) {
+        self.next = next
+        self.art = art
+        self.tall = tall
+        self.metrics = metrics
+        self.files = files
+        self.season = season
+    }
 
     var body: some View {
+        let near = model.playback.latest(files, of: season)?.index == files.count - 1, on = wanted && !blocked
+        let date = next.day.formatted(.dateTime.month(.wide).day().locale(L10n.locale))
+        Button(action: turnOn) { card(date, bell: near ? (on ? "bell.fill" : "bell") : nil) }
+            .buttonStyle(PressableStyle())
+            .allowsHitTesting(near && !on)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L("第 \(next.episode) 集") + " · " + L("\(date)播出"))
+            .accessibilityValue(near && on ? L("到时会通知你") : "")
+            .accessibilityHint(near && !on ? L("打开新剧集通知") : "")
+            .accessibilityAddTraits(near && !on ? .isButton : [])
+            .accessibilityAction { if near, !on { turnOn() } }
+            .accessibilityIdentifier("episode-next-air")
+            // 看一眼系统里关没关，从系统设置回来再看一次；这里不弹询问
+            .task(id: scenePhase) { blocked = await NewTitles.blocked() }
+    }
+
+    /// 系统还没问过的这时才问；以前拒绝过的直接去系统设置
+    private func turnOn() {
+        guard !asking else { return }
+        asking = true
+        Task { @MainActor in
+            let refused = await NewTitles.blocked()
+            wanted = true
+            blocked = await NewTitles.ask()
+            asking = false
+            if refused, let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+            if !blocked { Haptics.success() }
+        }
+    }
+
+    private func card(_ date: String, bell: String?) -> some View {
         let w = tall ? metrics.episodeTallCardWidth : metrics.wideCardWidth
         let h = tall ? (w / 1.3).rounded() : (w * 9 / 16).rounded()
         let pad: CGFloat = metrics.wide ? 18 : 14
         let shape = RoundedRectangle(cornerRadius: DSRadius.card(tall ? w * 1.4 : w), style: .continuous)
-        let date = next.day.formatted(.dateTime.month(.wide).day().locale(L10n.locale))
-        ZStack(alignment: .bottomLeading) {
+        return ZStack(alignment: .bottomLeading) {
             DSParallaxArt(url: art, metrics: metrics, size: CGSize(width: w, height: h), effect: tall ? .bottomBlurTall : .bottomBlur)
                 .opacity(0.35)
             VStack(alignment: .leading, spacing: 2) {
@@ -58,10 +109,18 @@ struct NextAirCard: View {
             .padding(.bottom, pad - 2)
         }
         .frame(width: w, height: h)
+        .overlay(alignment: .topTrailing) {
+            if let bell {
+                Image(systemName: bell)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .contentTransition(.symbolEffect(.replace))
+                    .animation(DSMotion.fade, value: bell)
+                    .padding(pad)
+            }
+        }
         .background(DSFill.placeholder)
         .clipShape(shape)
         .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("episode-next-air")
     }
 }

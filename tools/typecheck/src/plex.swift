@@ -88,6 +88,23 @@ import FoundationNetworking
         same([all.count, Set(all.map(\.key)).count], [130, 130], "一页页翻到底，不重不漏")
         same(await set("").filter { $0.contains("/library/sections/1/all") }.count, 4, "一页 60 部：三页，再一页空的")
         same(await pages(films, .name).prefix(2).map(\.title), ["两段片", "片003"], "按名称")
+        same(await pages(films, .runtime).first?.title, "两段片", "按片长：最长的在前")
+        // 随机：每回不一样，照着筛的条件；不会随便挑的服务器，自己挑一个位置
+        func lucky(_ r: ExternalRoot, _ f: ExternalFilter = ExternalFilter(), _ n: Int = 12) async -> [ExternalTitle] {
+            var out: [ExternalTitle] = []
+            for _ in 0..<n { if let t = try? await store.media(s, { try await $0.surprise(in: r, filter: f) }) { out.append(t) } }
+            return out
+        }
+        var rare = ExternalFilter()
+        rare.years = [2003]
+        for no in ["", "1"] {
+            await set("norandom=\(no)")
+            let one = await lucky(films), some = await lucky(films, rare), any = await lucky(ExternalRoot(id: "", name: ""), ExternalFilter(), 40)
+            T.ok(one.count == 12 && Set(one.map(\.key)).count > 1, "随机一部，每回不一样 \(no)", one.map(\.title))
+            same([some.count, some.filter { $0.year != 2003 }.count], [12, 0], "照着筛的条件 \(no)")
+            T.ok(any.count == 40 && any.contains(where: \.isMovie) && any.contains { !$0.isMovie } && !any.contains(where: \.isClip), "整台里挑：电影、剧都有，不会是自己拍的 \(no)", any.map(\.title))
+        }
+        await set("norandom=")
         var f = ExternalFilter()
         f.unplayed = true
         same(await pages(films, .added, f).count, 129, "没看过")

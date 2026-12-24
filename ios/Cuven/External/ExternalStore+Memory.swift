@@ -1,7 +1,7 @@
 import Foundation
 
 /// 每台媒体服务器的页面上记着的几样，只在这台设备上：每个库怎么排、只看哪些；用户在 Emby 主页上排过的先后；
-/// 服务器推荐的那几排（一天最多问一次）。按 Cuven 账户、在那台服务器上的账户分开，移除了服务器跟着删
+/// 服务器推荐的那几排（问到了的一天问一次）。按 Cuven 账户、在那台服务器上的账户分开，移除了服务器跟着删
 @MainActor
 final class ServerMemory {
     static let shared = ServerMemory()
@@ -30,12 +30,17 @@ final class ServerMemory {
         var asked = 0.0
     }
 
-    private static let file = "external-memory.json", key = "cuven.external.choices", day = 86_400.0
+    private static let file = "external-memory.json", key = "cuven.external.choices"
+    /// 推荐多久再问：问到了的、一排都没有的、没问成的
+    private static let day = 86_400.0, half = 1800.0, soon = 300.0
 
     private var pages: [String: Page]
     private var choices: [String: Choice]
-    /// 正在问的，和这回打开 App 没问成的
-    private var asking: [String: Task<[Pick], Never>] = [:]
+    /// 正在问的；上次没问成是什么时候
+    private var asking: [String: Task<[Pick]?, Never>] = [:]
+    private var failed: [String: Double] = [:]
+    /// 现在几点（秒）：测试里往后拨
+    var clock: () -> Double = { Date().timeIntervalSince1970 }
 
     private init() {
         pages = DiskCache.load([String: Page].self, Self.file) ?? [:]
@@ -99,32 +104,44 @@ final class ServerMemory {
 
     // MARK: 服务器推荐的
 
-    /// 一天最多问一次，没有也记着；没问成的这回打开 App 不再问
+    /// 问到了的一天问一次，在这台上看完一部电影就重问（stale）；一排都没有的过半小时再问，没问成的过五分钟
     func picks(_ id: String) async -> [Pick] {
-        let k = key(id), now = Date().timeIntervalSince1970
+        let k = key(id), now = clock()
         guard let s = store.server(id), s.kind.isMediaServer, s.loose != true, store.reachable.contains(s) else { return [] }
-        if let p = pages[k], p.asked <= now, now - p.asked < Self.day { return on(p.picks, s) }
-        if let job = asking[k] { return await on(job.value, s) }
-        let job = Task { () -> [Pick] in
-            guard let roots = try? await store.room(s) else { return [] }
+        let old = pages[k]?.picks ?? []
+        if let p = pages[k], p.asked <= now, now - p.asked < (old.isEmpty ? Self.half : Self.day) { return on(old, s) }
+        if let job = asking[k] { return on(await job.value ?? old, s) }
+        // 刚没问成：上次有的先摆着
+        if let at = failed[k], at <= now, now - at < Self.soon { return on(old, s) }
+        let job = Task { () -> [Pick]? in
+            guard let roots = try? await store.room(s) else { return nil }
             // 挑过库、藏过库的只在那几个里推，最多问两个
             let places: [ExternalRoot?] = roots.isEmpty ? [nil] : Array(roots.filter { $0.type == "movies" }.prefix(2))
             var out: [Pick] = []
             for p in places {
-                guard let l = try? await store.media(s, { try await $0.picks(in: p) }) else { return [] }
+                guard let l = try? await store.media(s, { try await $0.picks(in: p) }) else { return nil }
                 for x in l where !out.contains(where: { $0.name == x.name }) { out.append(Pick(name: x.name, titles: x.titles.map(\.bare))) }
             }
             guard k == key(id), store.server(id) != nil else { return [] }
             pages[k, default: Page()].picks = Array(out.prefix(2))
-            pages[k, default: Page()].asked = Date().timeIntervalSince1970
+            pages[k, default: Page()].asked = clock()
             DiskCache.save(pages, Self.file)
             return Array(out.prefix(2))
         }
         asking[k] = job
         let out = await job.value
-        // 问成了的往后看存着的
-        if pages[k].map({ $0.asked >= now }) == true { asking[k] = nil }
-        return on(out, s)
+        asking[k] = nil
+        failed[k] = out == nil ? clock() : nil
+        return on(out ?? old, s)
+    }
+
+    /// 在这台上看完了一部电影：推荐是照刚看过的来的，下次露出来时重问
+    func stale(_ id: String) {
+        let k = key(id)
+        failed[k] = nil
+        guard store.server(id) != nil, pages[k].map({ $0.asked > 0 }) == true else { return }
+        pages[k]?.asked = 0
+        DiskCache.save(pages, Self.file)
     }
 
     private func on(_ l: [Pick], _ s: ExternalServer) -> [Pick] {
@@ -138,6 +155,7 @@ final class ServerMemory {
         // 只删这个 Cuven 账户的：这台设备上别的账户也加着同一台的，留着它的
         let mark = "\(ExternalPath.hash(store.user ?? ""))/\(id)/"
         asking = asking.filter { !$0.key.hasPrefix(mark) }
+        failed = failed.filter { !$0.key.hasPrefix(mark) }
         if pages.contains(where: { $0.key.hasPrefix(mark) }) {
             pages = pages.filter { !$0.key.hasPrefix(mark) }
             DiskCache.save(pages, Self.file)
@@ -146,6 +164,30 @@ final class ServerMemory {
             choices = choices.filter { !$0.key.hasPrefix(mark) }
             saveChoices()
         }
+    }
+}
+
+/// 服务器的页面上，「继续观看」「收藏」下面的一排
+enum ServerRow: Identifiable, Equatable {
+    case library(ExternalRoot), playlists, picks
+
+    /// 库的次序、名字换了还是那一排：取到的留着
+    var id: String {
+        switch self {
+        case .library(let r): return r.id
+        case .playlists: return "playlists"
+        case .picks: return "picks"
+        }
+    }
+
+    /// 播放列表挨着收藏，「因为你看过」在头两个库后面。用户在 Emby 主页上排过的（home）照他的，两样都接在第二排后面。
+    /// extras：仿 Emby 的服务没有这两样
+    static func rows(_ libraries: [ExternalRoot], home: [ExternalRoot]?, extras: Bool) -> [ServerRow] {
+        var out = (home ?? libraries).map { ServerRow.library($0) }
+        guard extras else { return out }
+        out.insert(contentsOf: home == nil ? [.picks] : [.picks, .playlists], at: min(2, out.count))
+        if home == nil { out.insert(.playlists, at: 0) }
+        return out
     }
 }
 
@@ -167,5 +209,17 @@ extension ExternalStore {
             guard let t = try await media(s, { try await $0.surprise(in: root, filter: filter) }) else { return nil }
             return await host(id, [t]).first
         } catch { throw Self.plain(error) }
+    }
+
+    /// 整台里随便一部。挑过库、藏过库的只在那几个里挑：随便一个，碰上空的换一个，最多三个
+    func surprise(_ id: String) async throws -> HomeEntry? {
+        guard let s = server(id) else { throw ExternalError.notFound }
+        let roots: [ExternalRoot]
+        do { roots = try await room(s) } catch { throw Self.plain(error) }
+        guard !roots.isEmpty else { return try await surprise(id, ExternalRoot(id: "", name: ""), ExternalFilter()) }
+        for r in roots.filter({ $0.holds(movies: true) || $0.holds(movies: false) }).shuffled().prefix(3) {
+            if let e = try await surprise(id, r, ExternalFilter()) { return e }
+        }
+        return nil
     }
 }

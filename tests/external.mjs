@@ -470,8 +470,8 @@ async function relay() {
   const net = await new Finder({ late: 1, subs: [MAIN], texts: { '': vttOf(NET) } }).listen();
   const o = await app.ask('raw', { transcode: `${base}/videos/7/master.m3u8?k=ts&ApiKey=${secret}`, headers: { 'X-Emby-Token': secret }, duration: 36, subtitles: [{ url: `${base}/en.srt`, ext: 'srt', lang: 'en' }], online: { url: net.url, tmdb: 5, name: 'a.WEB-DL.mkv' } });
   const l = media_((await get(o.url)).text), c = await cues(new URL(l[0].URI, o.url).href);
-  ok(l.map(x => `${x.LANGUAGE} ${x.NAME} ${x.DEFAULT}`).join() === 'zh-Hans 简体中文-(智能) YES,en 英语（备用） NO,mul 简体中文 + English NO' && near(c.cues, NET) && Math.abs(c.clock - 900_000) <= 9000, '转码：在线字幕也列、时间跟着画面', [l, c.clock, c.cues.slice(0, 2)]);
-  const both = await cues(new URL(l[2].URI, o.url).href);
+  ok(l.map(x => `${x.LANGUAGE} ${x.NAME} ${x.DEFAULT}`).join() === 'zh-Hans 简体中文-(智能) YES,mul 简体中文 + English NO,en 英语（备用） NO' && near(c.cues, NET) && Math.abs(c.clock - 900_000) <= 9000, '转码：在线字幕也列、时间跟着画面', [l, c.clock, c.cues.slice(0, 2)]);
+  const both = await cues(new URL(l[1].URI, o.url).href);
   ok(both.cues.length === NET.length && both.cues.every((x, i) => Math.abs(x[0] - NET[i][0]) < 0.01 && x[2].startsWith(NET[i][2])) && both.cues.filter(x => /\nThis is what they said/.test(x[2])).length > 12 && Math.abs(both.clock - 900_000) <= 9000, '转码：两种语言并成的那条', [both.clock, both.cues.slice(0, 3)]);
   ok(JSON.stringify(net.lists[0].q) === JSON.stringify({ kind: 'movie', id: '5', dur: '36', rel: 'web' }) && net.gets.length === 2, '转码：按编号、片长找', net.log.map(e => e.q));
   net.close();
@@ -1269,10 +1269,23 @@ async function duet() {
   const whole = c => c.length === 30 && c.every((x, i) => Math.abs(x[0] - zh[i][0]) < 0.01 && Math.abs(x[1] - zh[i][1]) < 0.01 && x[2] === `${zh[i][2]}\n${en[i][2]}`);
   let o = await app.ask('raw', { url: dav.address + '/both.mkv' }), l = o.error ? [] : await menu(o.url);
   ok(names(l) === 'en 英语 NO,zh-Hans 简体 YES,mul 简体中文 + English NO', '双语：影片里的两条', o.error ?? l);
-  let c = l[2] ? (await cues(new URL(l[2].URI, o.url).href)).cues : [];
+  // 向服务器要了几次、同时最多几次；单独一条中文的先数出来比
+  const count = async f => {
+    const from = dav.log.length;
+    dav.most = 0;
+    const r = await f();
+    return { r, n: dav.log.length - from, ranges: dav.log.slice(from).map(e => e.range), most: dav.most };
+  };
+  const alone = await count(async () => l[1] ? (await cues(new URL(l[1].URI, o.url).href)).cues : []);
+  const two = await count(async () => l[2] ? (await cues(new URL(l[2].URI, o.url).href)).cues : []);
+  let c = two.r;
   ok(whole(c), '双语：时间照中文的，中文在上，跨段的两段里一样', c.slice(0, 4));
-  o = await app.ask('raw', { url: dav.address + '/en.mkv', subtitles: [sub('zh.srt', 'zh-Hans')] }); l = o.error ? [] : await menu(o.url);
-  ok(names(l) === 'en 英语 NO,zh-Hans 简体中文 YES,mul 简体中文 + English NO', '双语：一条在影片里，一条在旁边', o.error ?? l);
+  ok(alone.n > 0 && two.n <= alone.n * 2, '双语：取过的句子不再要，次数不超过两条单独的', [alone.n, two.n]);
+  ok(two.most <= 4, '双语：一条读完再读下一条，不多占服务器的连接', two.most);
+  const again = await count(async () => l[2] ? (await cues(new URL(l[2].URI, o.url).href)).cues : []);
+  ok(whole(again.r) && again.n === 0, '双语：往回拖，一次都不用再要', again.n);
+  o = await app.ask('raw', { url: dav.address + '/en.mkv', subtitles: [sub('zh.srt', 'zh-Hans'), sub('en.srt', 'fr')] }); l = o.error ? [] : await menu(o.url);
+  ok(names(l) === 'en 英语 NO,zh-Hans 简体中文 YES,mul 简体中文 + English NO,fr 法语 NO', '双语：一条在影片里，一条在旁边；排在那条中文后面', o.error ?? l);
   ok(!dav.log?.some(e => /zh\.srt/.test(e.url ?? e.path ?? '')), '双语：没人选就不去取');
   c = l[2] ? (await cues(new URL(l[2].URI, o.url).href)).cues : [];
   ok(whole(c), '双语：里外各一条', c.slice(0, 4));
@@ -1282,8 +1295,8 @@ async function duet() {
   // MP4：两份都在手上了才有
   o = await app.ask('raw', { url: dav.address + '/film.mp4', subtitles: [sub('zh.srt', 'zh-Hans'), sub('en.srt', 'en')] });
   const s = JSON.parse((await sh('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', o.url])).out || '{}').streams?.filter(x => x.codec_type === 'subtitle').map(x => x.tags?.language) ?? [];
-  const t = (await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', o.url, '-map', '0:s:2', '-f', 'srt', '-'])).out;
-  ok(s.join() === 'zho,eng,mul' && /第 1 句：这是说话的内容\r?\nThis is line number 1/.test(t), '双语：MP4 多一条轨', o.error ?? [s, t.slice(0, 200)]);
+  const t = (await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', o.url, '-map', '0:s:1', '-f', 'srt', '-'])).out;
+  ok(s.join() === 'zho,mul,eng' && /第 1 句：这是说话的内容\r?\nThis is line number 1/.test(t), '双语：MP4 多一条轨', o.error ?? [s, t.slice(0, 200)]);
   app.end(); dav.close();
 }
 

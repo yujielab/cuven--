@@ -154,7 +154,7 @@ struct HomeView: View {
         }
     }
 
-    /// 自己的媒体服务器最新加入的，一台一排（用户要求 2026-12-23），点进去是它的页面。
+    /// 自己的媒体服务器、文件夹最新加入的，一台一排（用户要求 2026-12-23），点进去是它的页面。
     /// 标题不写服务器的名字（用户要求 2026-12-23，真机截图：改成「第三方 Library」），有几台的从第二台起编号
     @ViewBuilder
     private func serverShelves(_ m: DSMetrics) -> some View {
@@ -591,7 +591,9 @@ struct RouteView: View {
         case .shortWatch(let t): ShortWatchView(target: t)
         case .shortPlatform(let id): ShortPlatformView(platformID: id)
         // 自己的媒体服务器（用户要求 2026-12-23；ServerViews.swift）
-        case .server(let id): ServerView(id: id)
+        case .server(let id):
+            // 文件夹、WebDAV 没有库可分，不去问服务器
+            if ExternalStore.shared.server(id)?.kind.isMediaServer == false { ServerPlaceView(id: id) } else { ServerView(id: id) }
         case .serverLibrary(let id, let root): ServerLibraryView(server: id, root: root)
         }
     }

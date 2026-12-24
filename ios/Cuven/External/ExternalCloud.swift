@@ -1003,8 +1003,10 @@ final class ExternalCloud {
             for k in now.1.keys where state.dropped[k] != nil { state.dropped[k] = nil }
             save()
         }
+        // 点了「想看」、拿掉了几条的马上写；看到哪儿变了的慢慢来（CloudSync.touch）
+        let soon = now.1 != items || entries.keys.contains { now.0[$0] == nil }
         (entries, items) = now
-        if agreed { CloudSync.shared.touch(.external) }
+        if agreed { CloudSync.shared.touch(.external, soon: soon) }
     }
 
     /// 自己拍的、音乐视频的名字哪儿都不发；还说不准是不是的（清单没读到）先不交

@@ -2,6 +2,8 @@
 export default ({ read, code, cut, ok, swift }) => {
   const st = code('Cuven/Core/Stores.swift'), pl = code('Cuven/Core/Player.swift'), cs = code('Cuven/Core/CloudSync.swift');
   const web = code('Cuven/UI/WebDetail.swift'), panel = code('Cuven/UI/Player/PlayerPanelData.swift');
+  const film = cut(web, 'struct MovieDetailView: View');
+  ok(/after: pickedAt\)/.test(cut(film, 'private func followLast(')) && /else \{\s*followLast\(\)/.test(cut(film, 'private func gather(')) && /publisher\(for: \.cuvenPlayerClosed\)\) \{ _ in\s*if [^\n]+\{ followLast\(\) \}/.test(film) && /pickedAt = Date\(\)/.test(cut(film, 'private var versionMenu')), '电影详情页：点进来、关掉播放器时都看最近放的是哪一份；人挑过的不改');
   const plain = s => s.replace(/@ObservationIgnored /g, '');
 
   ok(/override var player: AVPlayer\? \{ didSet \{ followRemote\(\) \} \}/.test(pl) && /handedOff: player == nil/.test(pl) && /func attach\(_ p: AVPlayer\) \{[\s\S]*?followRemote\(\)\s*\}/.test(pl),
@@ -19,7 +21,8 @@ export default ({ read, code, cut, ok, swift }) => {
   const model = `
 struct WatchEntry: Equatable {
     var path: String, name = "", title = "", subtitle: String? = nil, artwork: String? = nil
-    var position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil, queued: Bool? = nil, hidden: Bool? = nil
+    var position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil, queued: Bool? = nil, hidden: Bool? = nil, hiddenAt: Int64? = nil
+${/ *static let seen = .*/.exec(code('Cuven/Core/Stores.swift'))[0]}
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 }
     var remaining: Double { max(0, duration - position) }
 }
@@ -44,6 +47,9 @@ ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     .replace(/if let data = UserDefaults[\s\S]*?\n        \}\n        if let d = UserDefaults[\s\S]*?\n        \}/, '')
     .replace(cut(st, 'private func saveRemoved() {'), 'private func saveRemoved() {}')}
 `;
+  // 长按菜单、季菜单、一集的菜单：片库的也有
+  const motion = code('Cuven/UI/Motion.swift');
+  ok(/LibraryMarkItems\(film: video\.path\)/.test(cut(motion, 'struct MovieMenuItems')) && /LibraryMarkItems\(series: series\)/.test(cut(motion, 'struct SeriesMenuItems')) && (web.match(/model\.canMark\((current|file)\.path\)/g) || []).length === 3, '标为已看：三处都给片库的影片');
   const nextUp = cut(web, 'fileprivate static func nextUp(').replace('fileprivate ', '') + '\n' + ['playLabel', 'resumeLabel', 'replayLabel'].map(f => cut(web, `private static func ${f}(`)).join('\n');
   swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift'], `
     let S = "/ram/剧.S01", t0 = Date(timeIntervalSince1970: 1_780_000_000)
@@ -101,6 +107,15 @@ ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     ok(m.removed["/ram/甲.mkv"] != nil, "电影看完：记一笔，别的设备不复活")
     // 看完了又重看：那一笔作废
     m.update(WatchEntry(path: "/ram/甲.mkv", position: 100, duration: 7200, updated: t0)); same(m.removed.count, 0, "重看：那一笔作废")
+
+    // 同一部的几份：接着放最近看的那一份
+    let copies = PlaybackStore()
+    copies.update(WatchEntry(path: "ext:a/f/1", position: 1200, duration: 7200, updated: t0)); copies.update(WatchEntry(path: "/ram/甲.mkv", position: 3600, duration: 7200, updated: t0.addingTimeInterval(60)))
+    copies.update(WatchEntry(path: "/ram/乙.mkv", position: 3600, duration: 7200, updated: t0.addingTimeInterval(90))); copies.update(WatchEntry(path: "ext:b/f/1", position: 5, duration: 7200, updated: t0.addingTimeInterval(95)))
+    same(copies.lastHalf(among: ["ext:a/f/1", "/ram/甲.mkv", "ext:b/f/1", "没看过的"]), "/ram/甲.mkv", "换过一份的：放后来看的那一份，不退回换之前；只看了几秒的不算")
+    same(copies.lastHalf(among: ["ext:a/f/1", "/ram/甲.mkv"], after: t0.addingTimeInterval(61)), nil, "人挑过版本，那以后没看过别的：不改")
+    same(copies.lastHalf(among: ["ext:a/f/1", "/ram/甲.mkv"], after: t0.addingTimeInterval(30)), "/ram/甲.mkv", "挑了以后播放器自己又换过一份：跟过去")
+    same(copies.lastHalf(among: ["ext:a/f/1"]), "ext:a/f/1", "那台连不上的不在里面：放剩下的"); same(copies.lastHalf(among: []), nil, "都没有")
 
     // 片库换了文件
     let lib = [Video(path: "/ram2/甲.2160p.mkv"), Video(path: "/ram/乙.mkv")]
@@ -162,8 +177,38 @@ ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     same(next(all, none).label, "重看第 3 集", "一整季一起标成已看")
     var dated = far(2); dated.label = "2026-12-01"
     ok(other.mark(dated, of: X) == nil, "没写集号的：那个号是编的，不按它对")
+
+    // 片库的标为已看、标为未看（LibraryMark）：标完「接着放哪一集」和看完、没看时一样
+    var clock = 1000.0
+    func mark(_ p: PlaybackStore, _ n: Int?, _ on: Bool) {
+        clock += 10
+        let r = LibraryMark.change(files, n.map { $0 - 1 }, watched: on, have: p.entries, now: t0.addingTimeInterval(clock)) { f in
+            var e = p.entries[f.path] ?? WatchEntry(path: f.path, position: 0, duration: 0, updated: t0, seriesPath: S, episode: f.ep)
+            (e.queued, e.hidden, e.hiddenAt) = (nil, nil, nil)
+            return e
+        }
+        p.settle(r.put, dropping: r.drop)
+    }
+    func row(_ p: PlaybackStore) -> [Int] { p.continueWatching.compactMap(\\.episode) }
+    func done(_ p: PlaybackStore) -> [Int] { p.entries.values.filter { $0.fraction >= 0.9 }.compactMap(\\.episode).sorted() }
+    let k = PlaybackStore(), before = CloudSync.shared.n
+    mark(k, 1, true); same([label(k)], ["播放第 2 集"], "没看过的剧标第 1 集已看：接着第 2 集"); same([done(k), row(k)], [[1], [2]], "「继续观看」里是第 2 集"); same(CloudSync.shared.n, before + 1, "叫云同步")
+    mark(k, 1, false); same([label(k)], ["播放第 1 集"], "又标成未看：回到第 1 集"); ok(k.entries.isEmpty && k.removed.count == 2, "什么都没留，别的设备也跟着去掉")
+    mark(k, 1, true); ok(k.removed["\\(S)/E1.mkv"] == nil && k.entry("\\(S)/E1.mkv")!.fraction >= 0.9, "再标：上回去掉的那一笔作废")
+    let j = PlaybackStore(); for n in 1...3 { j.watched(ep(n, 2700, at: Double(n)), next: plan(n + 1)) }
+    mark(j, 3, false); same([label(j)], ["播放第 3 集"], "看完三集、第 3 集标成未看：接着第 3 集"); same([done(j), row(j)], [[1, 2], [3]], "「继续观看」里换成第 3 集")
+    mark(j, 1, false); same([label(j)], ["播放第 3 集"], "再把第 1 集标成未看：还是第 3 集"); same(done(j), [2], "只去掉那一集")
+    let i5 = PlaybackStore(); i5.update(ep(5, 900, at: 1))
+    mark(i5, 2, true); same([label(i5)], ["继续播放第 5 集"], "正看第 5 集、补标第 2 集：还是第 5 集"); same(row(i5), [5], "「继续观看」也没被拉回来"); same(done(i5), [2], "标上了")
+    mark(i5, 2, false); same([label(i5)], ["继续播放第 5 集"], "去掉也一样"); same(i5.resumePosition("\\(S)/E5.mkv"), 900, "位置没动")
+    i5.hide(["\\(S)/E5.mkv"]); mark(i5, 2, true); same(row(i5), [], "拿掉的那张不冒出来")
+    let h3 = PlaybackStore(); h3.update(ep(4, 600, at: 1)); h3.update(ep(3, 900, at: 5))
+    mark(h3, 3, true); same([label(h3)], ["继续播放第 4 集"], "下一集以前看过一截：从那儿接着"); same([h3.resumePosition("\\(S)/E4.mkv") ?? 0, h3.entry("\\(S)/E3.mkv")!.duration], [600, 2700], "位置、片长都在")
+    mark(h3, nil, true); same([label(h3)], ["重看第 6 集"], "一整季"); same([done(h3), row(h3)], [[1, 2, 3, 4, 5, 6], []], "每一集都标上，不再列")
+    mark(h3, nil, false); same([label(h3)], ["播放第 1 集"], "一整季标成未看"); same(h3.entries.count, 0, "都清了")
   `, `${model}
 struct SeriesNextUp { var path: String, label: String, resumable: Bool }
+${cut(code('Cuven/Core/LibraryMark.swift'), 'enum LibraryMark {')}
 @MainActor ${nextUp}`]);
 
   // 「想看」跟着换；点了放不出来的那一部换成留下的那一份
@@ -313,10 +358,11 @@ ${player}
 }`]);
 
   // 云端：放着时 5 秒一次地改，也按时写；停下马上写
-  const timers = ['func touch(_ n: Name)', 'func progressSettled()', 'private func write(_ n: Name'].map(m => cut(cs, m)).join('\n')
+  const timers = ['func touch(_ n: Name', 'func progressSettled()', 'private func write(_ n: Name'].map(m => cut(cs, m)).join('\n')
     .replace('.sleep(for: .seconds(seconds))', '.sleep(nanoseconds: UInt64(seconds * 2_000_000))');
   swift.push([null, `
     let c = Sync()
+    PlayerCoordinator.shared.isOpen = true
     // 时间快放 500 倍：5 秒一次 = 10 毫秒
     for _ in 0..<60 { c.touch(.progress); try? await Task.sleep(nanoseconds: 10_000_000) }
     ok(c.wrote >= 3, "一直放着五分钟：写了 \\(c.wrote) 次（以前一次都没有）")
@@ -329,9 +375,12 @@ ${player}
     same(c.wrote, n + 1, "没有要写的就不写")
     c.touch(.watchlist); c.touch(.watchlist); try? await Task.sleep(nanoseconds: 60_000_000)
     same(c.wrote, n + 2, "片单照旧：连着改只写一次")
+    PlayerCoordinator.shared.isOpen = false; c.touch(.progress); try? await Task.sleep(nanoseconds: 60_000_000)
+    same(c.wrote, n + 3, "没在放片时改的（清除、移除）：不等一分钟")
   `, `
 enum DemoData { static let enabled = false }
 @MainActor final class CloudNudge { static let shared = CloudNudge(); func tell(_ what: String) {}; func settled() {} }
+@MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var isOpen = false }
 @MainActor final class Sync {
     enum Name { case watchlist, progress, external }
     var user: String? = "u", dirty: Set<Name> = [], edits: [Name: Int] = [:], timers: [Name: Task<Void, Never>] = [:], wrote = 0
@@ -352,14 +401,76 @@ ${timers}
     let big = CloudClock.now
     let tomb = CloudMerge.progress(ProgressDoc(entries: [e(1, done: false, at: big - 10)], removed: [:]), ProgressDoc(entries: [], removed: ["p1": big]))
     same(tomb.entries.count, 0, "别的设备上清掉的不复活")
+    func pref(_ b: Bool, _ t: Int64) -> PrefsDoc { PrefsDoc(values: ["k": PrefEntry(t: t, b: b)]) }
+    same(CloudMerge.prefs(pref(true, 5), pref(false, 3)), pref(true, 5), "设置：谁后改的用谁"); same(CloudMerge.prefs(pref(true, 3), pref(false, 5)), pref(false, 5), "云端的新：用云端的")
+    same(CloudMerge.prefs(pref(true, 0), pref(false, 0)), pref(false, 0), "以前各自设过、都没记着时间的：用云端的，几台不会各说各的"); same(CloudMerge.prefs(pref(true, 0), .empty), pref(true, 0), "云端没有：交本机的")
   `, `
 ${cut(cs, 'enum CloudClock {')}
 struct CloudWatchItem: Equatable { var key: String, added: Int64 }
 struct WatchlistDoc: Equatable { var items: [CloudWatchItem], removed: [String: Int64] }
-struct PrefEntry: Equatable { var t: Int64 }
-struct PrefsDoc: Equatable { var values: [String: PrefEntry] }
-struct CloudProgress: Equatable { var path: String, position: Double, duration: Double, updated: Int64
+${cut(cs, 'struct PrefEntry:')}
+${cut(cs, 'struct PrefsDoc:')}
+struct CloudProgress: Equatable { var path: String, position: Double, duration: Double, updated: Int64, hidden: Int64? = nil
     ${(/var finished: Bool \{[^\n]*\}/.exec(cs) || [''])[0]} }
 struct ProgressDoc: Equatable { var entries: [CloudProgress], removed: [String: Int64]; static let empty = ProgressDoc(entries: [], removed: [:]) }
 ${cut(cs, 'enum CloudMerge {')}`]);
+
+  // 从「继续观看」移除：跟到别的设备。中间夹着一台老版本的 App（不认得 hidden，重写时丢掉它）也不会反复冒出来
+  swift.push([null, `
+    var cloud: String?
+    /// 和 CloudSync 一样：拉、合、不一样才写。old：老版本的 App
+    func sync(_ p: PlaybackStore, old: Bool = false) -> Bool {
+        var r = cloud.map { try! JSONDecoder().decode(ProgressDoc.self, from: Data($0.utf8)) }
+        if old { for i in (r?.entries ?? []).indices { r!.entries[i].hidden = nil } }
+        var mine = p.cloudDoc()
+        if old { for i in mine.entries.indices { mine.entries[i].hidden = nil } }
+        let m = CloudMerge.progress(mine, r ?? .empty)
+        p.applyCloud(m)
+        guard m != r else { return false }
+        cloud = String(decoding: try! JSONEncoder().encode(m), as: UTF8.self)
+        return true
+    }
+    func film(_ n: String, _ pos: Double, ago: Double) -> WatchEntry {
+        WatchEntry(path: "/ram/\\(n).mkv", name: n, title: n, position: pos, duration: 7200, updated: CloudClock.date(CloudClock.now - Int64(ago * 1000)))
+    }
+    func row(_ p: PlaybackStore) -> [String] { p.continueWatching.map(\\.title) }
+    let phone = PlaybackStore(), pad = PlaybackStore(), older = PlaybackStore()
+    phone.update(film("甲", 900, ago: 500)); phone.update(film("乙", 900, ago: 400))
+    _ = sync(phone); ok(!cloud!.contains("hidden"), "没拿掉的不写这一格"); _ = sync(pad); _ = sync(older, old: true)
+    same([row(pad), row(older)], [["乙", "甲"], ["乙", "甲"]], "三台都有")
+    let n = CloudSync.shared.n; phone.hide(["/ram/甲.mkv"]); same(CloudSync.shared.n, n + 1, "拿掉片库的：叫云同步")
+    phone.hide(["/ram/甲.mkv"]); same(CloudSync.shared.n, n + 1, "拿掉过的不再叫")
+    ok(sync(phone), "写上去"); _ = sync(pad); same([row(phone), row(pad)], [["乙"], ["乙"]], "iPad 上也没了")
+    same(pad.resumePosition("/ram/甲.mkv"), 900, "位置还在，详情页接着放")
+    ok(!sync(phone) && !sync(pad), "两台对得齐：不来回写")
+    // 老版本：照样能用；它写回来丢了那一格，新版本的补回去，卡片不再冒出来
+    ok(!sync(older, old: true), "老版本读得懂，不为它写"); same(row(older), ["乙", "甲"], "老版本照旧列着")
+    older.update(film("丙", 900, ago: 5)); ok(sync(older, old: true) && !cloud!.contains("hidden"), "老版本写了一次，那一格丢了")
+    for _ in 0..<3 { _ = sync(pad); same(row(pad), ["丙", "乙"], "拿掉的还是拿掉的") }
+    ok(cloud!.contains("hidden"), "补回去了"); _ = sync(phone); same(row(phone), ["丙", "乙"], "手机上也是"); ok(!sync(older, old: true) && !sync(pad), "不会没完没了")
+    // 拿掉以后又看了：回来；拿掉以前在别处看的、晚到的：还是拿掉的
+    pad.update(film("甲", 1800, ago: -1)); _ = sync(pad); _ = sync(phone); ok(row(phone).contains("甲"), "又看了：两台都回来"); same(phone.resumePosition("/ram/甲.mkv"), 1800, "从新的位置接着")
+    let late = PlaybackStore(); late.update(film("乙", 1500, ago: 60)); phone.hide(["/ram/乙.mkv"]); _ = sync(phone); _ = sync(late); _ = sync(phone)
+    ok(!row(phone).contains("乙") && !row(late).contains("乙"), "拿掉以前看的，晚到也不冒出来"); same(phone.resumePosition("/ram/乙.mkv"), 1500, "位置用新的那个")
+    // 那台设备的钟快几分钟
+    let fast = PlaybackStore(); fast.update(film("丁", 900, ago: -200)); _ = sync(fast); _ = sync(phone); phone.hide(["/ram/丁.mkv"]); _ = sync(phone); _ = sync(fast)
+    ok(!row(phone).contains("丁") && !row(fast).contains("丁"), "别的设备的钟快一点：照样拿得掉")
+    // 以前的版本在这台设备上拿掉过的：没记时间，也跟过去
+    let kept = PlaybackStore(); var e = film("戊", 900, ago: 300); e.hidden = true; kept.entries[e.path] = e; _ = sync(kept); _ = sync(pad); ok(pad.entries[e.path] != nil && !row(pad).contains("戊"), "更新以前拿掉的也算")
+  `, `
+${cut(st, 'struct WatchEntry:')}
+enum DemoData { static let enabled = false }
+enum ExternalPath { static func isExternal(_ p: String) -> Bool { p.hasPrefix("ext:") } }
+struct CloudWatchItem: Codable, Equatable { var key: String, added: Int64 }
+struct WatchlistDoc: Codable, Equatable { var items: [CloudWatchItem], removed: [String: Int64] }
+struct PrefEntry: Equatable { var t: Int64 }
+struct PrefsDoc: Equatable { var values: [String: PrefEntry] }
+@MainActor final class CloudSync { enum N { case progress }; static let shared = CloudSync(); var n = 0; func touch(_ x: N) { n += 1 } }
+${['enum CloudClock {', 'struct CloudProgress:', 'struct ProgressDoc:', 'enum CloudMerge {'].map(m => cut(cs, m)).join('\n')}
+@MainActor final class PlaybackStore {
+    var entries: [String: WatchEntry] = [:], removed: [String: Int64] = [:]
+    func saveRemoved() {}
+    func persist(upload: Bool = true) { if upload { CloudSync.shared.touch(.progress) } }
+${['func update(_ e: WatchEntry)', 'private func put(_ e', 'func finish(_ path', 'func hide(_ paths', 'private func tomb(', 'func resumePosition(', 'func cloudDoc() -> ProgressDoc', 'func applyCloud(_ doc: ProgressDoc)', 'var continueWatching: [WatchEntry]'].map(m => plain(cut(cut(st, 'final class PlaybackStore {'), m))).join('\n')}
+}`]);
 };

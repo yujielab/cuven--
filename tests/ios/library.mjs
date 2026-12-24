@@ -1,11 +1,12 @@
-// 片名索引（TitleIndex）、搜索结果怎么并成一张卡（LibrarySearch.add）、筛选菜单里的年份，和家庭视频、音乐视频不混进电影（媒体库）
+// 片名索引（TitleIndex）、搜索结果怎么并成一张卡（LibrarySearch.add）、筛选菜单里的年份，和家庭视频、音乐视频不混进电影（媒体库）；
+// 片库「电影」「剧集」两页怎么排、只看哪些（LibraryOrder、LibraryMemory）
 export default ({ code, cut, ok, swift }) => {
   const ls = code('Cuven/Core/LibrarySearch.swift'), st = code('Cuven/Core/Stores.swift'), xb = code('Cuven/External/ExternalBrowse.swift'), xs = code('Cuven/External/ExternalStore.swift');
   const cls = cut(ls, 'final class LibrarySearch {'), plain = s => s.replace(/@ObservationIgnored /g, '').replace(/private(\(set\))? /g, '');
 
   // ── 自己拍的、音乐视频 ──
   ok(/!m\.isClip else \{ continue \}/.test(cut(st, 'private func derive()')), '影片库里没有家庭视频、音乐视频');
-  ok(/for m in c\.movies where m\.clip != true/.test(cut(xs, 'private func welcome()')) && /for m in c\.movies where m\.clip != true/.test(cut(xs, 'private func wanted()')), '主页那一排没有它们，也不拿它们的名字去问资料');
+  ok(/listed\(on: s\.id/.test(cut(xs, 'private func welcome()')) && /c\.movies\.filter \{ \$0\.clip != true \}/.test(cut(xs, 'func listed(on id')) && /for m in c\.movies where m\.clip != true/.test(cut(xs, 'private func wanted()')), '主页那一排没有它们，也不拿它们的名字去问资料');
   ok(/if isClip\(path\) \{ return ExternalOnline\(\.init\(\), name: "", duration: nil\)/.test(cut(code('Cuven/External/ExternalStore+Online.swift'), 'func online(_ path: String, _ o: Opened)')), '在线字幕：自己拍的什么都不发');
 
   swift.push([['Cuven/Core/TitleText.swift'], `
@@ -62,4 +63,138 @@ ${['struct Found {', 'private struct Hit {', 'private func add('].map(m => plain
 }
 ${cut(ls, 'struct TitleIndex:')}
 ${cut(xb, 'enum ServerYears {')}`]);
+
+  // ── 片库「电影」「剧集」两页：排序、反过来、没看过、类型、随机 ──
+  const page = cut(code('Cuven/UI/FilmCategoryPage.swift'), 'private struct PlayableCategoryPage'), mem = code('Cuven/Core/LibraryMemory.swift');
+  const body = cut(page, 'var body: some View'), menu = cut(page, 'private func menu('), theirs = cut(code('Cuven/UI/ServerViews.swift'), 'private var menu: some View');
+  ok(body && !/\.sorted|\.filter \{|LibraryOrder\.list|libraryRows/.test(body) && /\.task\(id: job\) \{ await arrange\(job\) \}/.test(body), '不在画的时候排');
+  ok(/let head = Array\(entries\.prefix\(3\)\)/.test(body), '顶上三张卡照原来的先后，不跟着换');
+  ok((body.match(/ToolbarItem\(/g) || []).length === 1 && /ToolbarItem\(placement: \.topBarTrailing\) \{ menu/.test(body), '右上角只放一颗（iPhone Duo 折起时不挤导航）');
+  // 和服务器的页面同一颗：图标、先后、字
+  const words = m => [...m.matchAll(/L\("([^"]+)"|\bgenres$|"(line\.3[^"]+|chevron[^"]+|shuffle|xmark)"/gm)].map(x => (x[1] || x[2] || '类型')).filter(x => !['收藏', '连载中', '随机', 'shuffle'].includes(x));
+  ok(menu && words(menu.replace('{ genres }', '{\ngenres\n}')).join() === words(theirs).join(), '菜单里的先后、图标、字和服务器的页面一样', [words(menu.replace('{ genres }', '{\ngenres\n}')), words(theirs)]);
+  ok(menu.includes('L("随机")') && !/count/.test(menu + cut(page, 'private var genres: some View')), '随机在菜单里；菜单里没有数');
+  ok(/let half = playback\.entries\.values\.filter \{ \$0\.seriesPath == nil \}[^\n]*\n\s*playback\.clearAll\(\)\n\s*LibraryMemory\.shared\.clear\(half, playback\.removed\)/.test(cut(st, 'func clearContinue()')), '清除继续观看：看了一半的记下来，不当成看完了');
+
+  swift.push([['Cuven/Core/LibraryOrder.swift', 'Cuven/Core/TitleText.swift', 'Cuven/External/ExternalModels.swift'], `
+    typealias O = LibraryOrder
+    func rows(_ l: [(String, String, Int, Double?)]) -> [LibraryRow] { l.map { LibraryRow(title: $0.0, added: $0.1, released: $0.2, rating: $0.3) } }
+    let r = rows([("沙丘", "2026-02", 20210000, 7.8), ("Alien", "2026-03", 19790000, 8.2), ("没认出来", "", 0, nil), ("安家", "2026-01", 20260000, 7.8), ("霸王别姬", "2025-12", 19930000, 0)])
+    func go(_ s: ExternalSort, _ up: Bool) -> [String] { O.list(r, by: s, ascending: up).map { r[$0].title } }
+    same(go(.added, false), ["Alien", "沙丘", "安家", "霸王别姬", "没认出来"], "最新加入：新的在前")
+    same(go(.added, true), ["霸王别姬", "安家", "沙丘", "Alien", "没认出来"], "反过来：不知道的还在最后")
+    same(go(.released, false), ["安家", "沙丘", "霸王别姬", "Alien", "没认出来"], "上映日期")
+    same(go(.rating, false), ["Alien", "沙丘", "安家", "没认出来", "霸王别姬"], "评分：一样的照原来的先后，没评分的在最后")
+    same(go(.rating, true), ["沙丘", "安家", "Alien", "没认出来", "霸王别姬"], "评分反过来：没评分的、0 分的不跑到最前")
+    same(go(.name, true), ["Alien", "安家", "霸王别姬", "没认出来", "沙丘"], "片名：中文按拼音，和英文名混着排")
+    same(go(.name, false), go(.name, true).reversed(), "片名反过来")
+    let n = rows([("速度与激情10", "", 0, nil), ("速度与激情9", "", 0, nil), ("速度与激情", "", 0, nil), ("9号秘事", "", 0, nil)])
+    same(O.list(n, by: .name, ascending: true), [3, 2, 1, 0], "片名里的数字按大小")
+
+    // 只看哪些
+    let f = [LibraryRow(genres: ["剧情", "科幻"], seen: true), LibraryRow(genres: ["喜剧"]), LibraryRow(genres: ["科幻"]), LibraryRow()]
+    same(O.list(f, by: .added, ascending: false, unplayed: true), [1, 2, 3], "没看过")
+    same(O.list(f, by: .added, ascending: false, genres: ["科幻"]), [0, 2], "类型")
+    same(O.list(f, by: .added, ascending: false, unplayed: true, genres: ["科幻"]), [2], "两样叠着")
+    same(O.list(f, by: .added, ascending: false, unplayed: true, genres: ["西部"]), [], "一部都不剩")
+    same(O.genres(f), ["科幻", "剧情", "喜剧"].sorted { a, b in a == "科幻" || (b != "科幻" && a < b) }, "有哪几种类型：多的在前")
+    same(O.sorts, [.added, .released, .rating, .name], "能换的几种")
+
+    // 上映日期
+    same([O.released("2025-05-02", year: 2025, exact: true), O.released("2025-05-02", year: 2025, exact: false)], [20250502, 20250000], "只看一年的比到哪一天，全部的只比年份")
+    same([O.released("2019-05-02", year: 2025, exact: true), O.released(nil, year: 2025, exact: true), O.released("2025", year: 2025, exact: true), O.released("2025-05-02", year: nil, exact: true)], [20250000, 20250000, 20250000, 0], "日期和年份对不上、没写全的只算年份")
+
+    // 随机
+    same([O.roll(0, not: nil), O.roll(1, not: 0)], [nil, 0], "没有、只有一部")
+    var got = Set<Int>()
+    for _ in 0..<400 { got.insert(O.roll(4, not: 2)!) }
+    same(got, [0, 1, 3], "不连着给同一部，别的都给得到")
+
+    // 看过没有
+    same(O.seen(["/a": 5, "/b": 7, "/c": 9], cleared: ["/b": 7, "/c": 8]), ["/a", "/c"], "清除继续观看时只看了一半的不算；后来又看完了的算")
+    let t = Date(timeIntervalSince1970: 1_780_000_000)
+    func w(_ s: String, _ e: Int?, _ x: Double, _ at: Double) -> O.Watched { O.Watched(season: s, episode: e, fraction: x, updated: t.addingTimeInterval(at)) }
+    same(O.reached([w("甲", 1, 1, 0), w("甲", 8, 0.97, 9), w("乙", 3, 1, 5), w("乙", 4, 0, 5.001), w("丙", 2, 0.4, 1), w("丁", nil, 1, 1)]), ["甲": 8], "最近一集看到头、后面没有了的才算")
+
+    // 几千部
+    let many = (0..<6000).map { i in LibraryRow(title: "第\\(i % 700)部影片", added: "2026-\\(i % 97)", released: i % 80 * 10_000, rating: Double(i % 90) / 10) }
+    let t0 = Date()
+    for s in [ExternalSort.added, .released, .rating] { ok(O.list(many, by: s, ascending: false).count == many.count, "一部不少") }
+    ok(Date().timeIntervalSince(t0) < 2, "六千部排三遍用不了多久")
+    let a = await LibrarySorter.shared.list(many, by: .name, ascending: true, unplayed: false, genres: [])
+    let t1 = Date()
+    let b = await LibrarySorter.shared.list(many, by: .name, ascending: true, unplayed: false, genres: [])
+    ok(a == b && Date().timeIntervalSince(t1) < 1, "片名第二回不再算拼音")
+  `]);
+
+  // 每一部的那几样从哪儿来、记着的（剪出来跑，片库是假的）
+  swift.push([['Cuven/Core/LibraryOrder.swift', 'Cuven/Core/TitleText.swift', 'Cuven/External/ExternalModels.swift'], `
+    let m = AppModel(), M = LibraryMemory.shared, own = LibraryMemory.Choice(sort: .released)
+    m.videos = ["/a.4k", "/a.hd", "/b", "/c", "ext:s/1", "ext:s/2"].map { Video(path: $0) }
+    m.metas = ["/a.4k": Meta(id: 1, title: "甲", releaseDate: "2025-03-04", rating: 7, genreNames: ["Action"]), "/a.hd": Meta(id: 1), "/b": Meta(id: 2), "/c": Meta(id: 3)]
+    m.playback.removed = ["/a.hd": 10, "/b": 20, "/gone": 30]
+    ExternalStore.shared.played = ["ext:s/2", "ext:s/tv/9/1"]
+    M.clear(["/b"], m.playback.removed)
+    var c = own
+    c.filter.unplayed = true
+    let films = ["/a.4k", "/b", "/c", "ext:s/1", "ext:s/2"].map { HomeEntry.movie(Video(path: $0)) }
+    var r = await m.libraryRows(films, for: c, exact: true)
+    same(r.map(\\.seen), [true, false, false, false, true], "看过别的版本也算；清除继续观看的不算；自己服务器上的听服务器的")
+    same(r[0], LibraryRow(added: "2026", released: 20250304, rating: 7, genres: ["动作"], seen: true), "评分、类型（写成中文的）、哪一天上映")
+    c = own; c.sort = .name
+    r = await m.libraryRows(films, for: c, exact: false)
+    ok(r[0].title == "甲" && r[0].released == 20250000 && !r.contains(where: \\.seen), "按片名排才要片名；不筛没看过就不去算")
+    // 剧
+    let t = Date(timeIntervalSince1970: 1_780_000_000)
+    m.playback.entries = ["/s1/8": .init(seriesPath: "/s1", episode: 8, fraction: 1, updated: t), "/s2/8": .init(seriesPath: "/s2", episode: 8, fraction: 1, updated: t), "/f": .init(seriesPath: nil, episode: nil, fraction: 0.4, updated: t)]
+    c = own; c.filter.unplayed = true
+    r = await m.libraryRows([Series(path: "/s1", episodes: 8), Series(path: "/s2", episodes: 9), Series(path: "/s3", episodes: 2), Series(path: "ext:s/tv/9/1", episodes: 3)].map { .series($0) }, for: c, exact: false)
+    same(r.map(\\.seen), [true, false, false, true], "剧：最后一集看完了算，又出了新的一集就不算")
+    // 资料取齐：有了的、外接的不问
+    m.seriesMetas["/s1"] = Meta(id: 9)
+    await m.fillSeriesMetas(["/s1", "/s2", "/s3", "/s4", "/s5", "/s6", "/s7", "ext:s/tv/9/1"].map { .series(Series(path: $0, episodes: 1)) })
+    same(m.asked.sorted(), ["/s2", "/s3", "/s4", "/s5", "/s6", "/s7"], "没有的都问一遍")
+    ok(m.most <= 4, "一次最多四个")
+
+    // 记着
+    c = own; c.pick(.released)
+    ok(c.reversed && c.isAscending, "又点一下：反过来")
+    M.keep(c, "playableMovie", own: own)
+    M.keep(LibraryMemory.Choice(), "playableMovie-2025", own: LibraryMemory.Choice(sort: .added))
+    let again = LibraryMemory()
+    same([again.choice("playableMovie", own: own), again.choice("playableSeries", own: own)], [c, own], "重开 App 还在，每一页各记各的")
+    same(UserDefaults.all.keys.sorted(), ["cuven.library.choices", "cuven.library.cleared"], "记在这台设备上")
+    M.keep(own, "playableMovie", own: own)
+    M.clear([], ["/b": 21])
+    ok(UserDefaults.all.isEmpty && LibraryMemory().cleared.isEmpty, "换回原来的、后来看完了的：不留")
+  `, `
+final class UserDefaults: Sendable {
+    static let standard = UserDefaults()
+    nonisolated(unsafe) static var all: [String: Data] = [:]
+    func data(forKey k: String) -> Data? { Self.all[k] }
+    func set(_ d: Data, forKey k: String) { Self.all[k] = d }
+    func removeObject(forKey k: String) { Self.all[k] = nil }
+}
+${cut(code('Cuven/External/EmbyClient+Library.swift'), 'struct ExternalFilter:').replace(cut(code('Cuven/External/EmbyClient+Library.swift'), 'var query: [(String, String)] {'), '')}
+enum ServerMemory { ${cut(code('Cuven/External/ExternalStore+Memory.swift'), 'struct Choice:')} }
+${cut(code('Cuven/External/ExternalShelf.swift'), 'enum ExternalGenre {')}
+struct Video: Hashable { var path: String; var addedKey: String { "2026" }; var isExternal: Bool { path.hasPrefix("ext:") } }
+struct Series: Hashable { var path: String, episodes: Int?, added: String? = nil, year: String? = nil; var isExternal: Bool { path.hasPrefix("ext:") }; func displayTitle(_ m: Meta?) -> String { path } }
+struct Meta { var id: Int?, title: String?, releaseDate: String? = nil, rating: Double? = nil, genreNames: [String]? = nil }
+enum HomeEntry { case movie(Video), series(Series) }
+struct Entry { var seriesPath: String? = nil, episode: Int? = nil, fraction = 0.0, updated = Date.distantPast }
+@MainActor final class ExternalStore { static let shared = ExternalStore(); var played = Set<String>(); func state(_ p: String) -> ExternalState? { played.contains(p) ? ExternalState(played: true) : nil } }
+@MainActor final class PlaybackStore { var entries: [String: Entry] = [:], removed: [String: Int64] = [:] }
+@MainActor final class AppModel {
+    var videos: [Video] = [], metas: [String: Meta] = [:], seriesMetas: [String: Meta] = [:], asked: [String] = [], now = 0, most = 0
+    let playback = PlaybackStore()
+    func meta(_ v: Video) -> Meta? { metas[v.path] }
+    func title(_ v: Video) -> String { metas[v.path]?.title ?? "" }
+    func year(_ v: Video) -> Int? { 2025 }
+    func video(path: String) -> Video? { videos.first { $0.path == path } }
+    func ensureSeriesMeta(_ s: Series) async { asked.append(s.path); now += 1; most = max(most, now); try? await Task.sleep(nanoseconds: 2_000_000); now -= 1 }
+${['func libraryRows(', 'private func libraryMarks()', 'private func seen(', 'func fillSeriesMetas('].map(f => cut(mem, f)).join('\n')}
+}
+@MainActor ${cut(mem, 'final class LibraryMemory {').replace('private init()', 'init()')}
+`]);
 };

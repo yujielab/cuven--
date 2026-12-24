@@ -298,6 +298,8 @@ actor ExternalReel: ReelService {
     private nonisolated let texts: SidecarTexts
     /// 两种语言并成的那条
     private nonisolated let duet: ExternalDuet?
+    /// 并那一条时读过的句子
+    private nonisolated let said = RemuxSubtitles.Book()
     /// 默认开着的是旁边那几条里的哪一条
     private nonisolated let first: Int?
     /// 能不能在本机把 DTS / TrueHD 转成 AC-3
@@ -354,7 +356,7 @@ actor ExternalReel: ReelService {
             // 能放的几条音轨，默认的在前
             let main = RemuxPlaylist.defaultAudio(index, transcoding: transcoding), sounds = index.audio.enumerated().filter { !$0.element.commentary }.sorted { ($0.offset == main ? -1 : $0.offset) < ($1.offset == main ? -1 : $1.offset) }
             duet = ExternalDuet(index, beside: sidecars, shown: shown, spoken: sounds.map(\.element.lang))
-            if let duet { subs.append(duet.listed) }
+            if let duet { subs.insert(duet.listed, at: duet.slot(own: index.subs.count)) }
             first = shown.flatMap { $0 >= index.subs.count ? $0 - index.subs.count : nil }
             master = RemuxPlaylist.master(index, transcoding: transcoding, audioName: audioName, subtitles: subs)
         } else {
@@ -411,7 +413,8 @@ actor ExternalReel: ReelService {
     /// 不带的话它先把开头下一遍才算准备好，再跳过去：片子大、服务器远的，白等好几秒
     static func url(_ u: URL, from t: Double?) -> URL {
         guard let t, t.isFinite, t > 1, u.lastPathComponent == "master.m3u8", var c = URLComponents(url: u, resolvingAgainstBaseURL: false) else { return u }
-        c.queryItems = [URLQueryItem(name: "t", value: RemuxMath.fixed3(t))]
+        // 片库的主列表还带着 duo（ExternalDuet.asking）：留着
+        c.queryItems = (c.queryItems ?? []).filter { $0.name != "t" } + [URLQueryItem(name: "t", value: RemuxMath.fixed3(t))]
         return c.url ?? u
     }
 
@@ -800,12 +803,14 @@ actor ExternalReel: ReelService {
 
     /// 两种语言并成的那条：影片里的只读这一段前后那几句，旁边的整份都在
     private nonisolated func both(_ duet: ExternalDuet, _ index: RemuxIndex, _ k: Int) async throws -> Data {
-        let (from, to) = RemuxSubtitles.window(index, k)
-        return RemuxSubtitles.vtt(try await duet.cues(from: from, to: to) { [file, texts, sidecars] s, a, b in
+        // 两条加起来也只等这么久
+        let (from, to) = RemuxSubtitles.window(index, k), until = Date().addingTimeInterval(10)
+        return RemuxSubtitles.vtt(try await duet.cues(from: from, to: to) { [file, texts, sidecars, said] s, a, b in
             switch s {
-            case .inside(let i): return try await RemuxSubtitles.cues(index, sub: i, from: a, to: b, file) ?? []
+            case .inside(let i): return try await RemuxSubtitles.cues(index, sub: i, from: a, to: b, file, book: said) ?? []
             case .beside(let j):
-                guard case .cues(let c)? = await texts.got(j, within: sidecars[j].fetch == nil ? 10 : 5) else { return [] }
+                let left = max(0, until.timeIntervalSinceNow)
+                guard case .cues(let c)? = await texts.got(j, within: sidecars[j].fetch == nil ? left : min(left, 5)) else { return [] }
                 return c.filter { $0.start < b && $0.end > a }
             }
         } times: { [texts] s in

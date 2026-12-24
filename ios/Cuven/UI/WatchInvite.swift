@@ -499,8 +499,8 @@ final class WatchInboxStore {
             let n = o["n"] as? Int ?? 0
             CloudNudge.shared.peers(n)
             DeviceLink.shared.found(o["list"], others: n)
-            // 断线重连上来的：断着的那一会儿别的设备可能改过
-            if !greeted, n > 0 { CloudSync.shared.appActive() }
+            // 刚连上：断着的那一会儿别的设备可能改过，这台打开时也可能没拉到（那台锁了屏，n 就是 0）
+            if !greeted { CloudSync.shared.reconnected() }
             greeted = true
         case "changed":
             CloudNudge.shared.heard(o["what"] as? [String] ?? [])

@@ -132,8 +132,8 @@ import UserNotifications
         let play = model.playback, one = "/ram2/片库剧.S01", two = "/ram2/片库剧.S02"
         func refresh() async { await model.refreshSeries(); try? await Task.sleep(nanoseconds: 400_000_000) }
         func front() -> [String] { model.continueWatching.prefix(1).map { "\($0.seriesPath ?? "") \($0.episode ?? 0)" } }
-        func finish(_ sp: String, _ n: Int, _ ago: Double) {
-            play.watched(WatchEntry(path: "\(sp)/E\(n).mkv", name: "", title: "片库剧", subtitle: "第 \(n) 集", artwork: nil, position: 2700, duration: 2700, updated: Date().addingTimeInterval(-ago), seriesPath: sp, episode: n), next: nil)
+        func finish(_ sp: String, _ n: Int, _ ago: Double, at: Double = 2700) {
+            play.watched(WatchEntry(path: "\(sp)/E\(n).mkv", name: "", title: "片库剧", subtitle: "第 \(n) 集", artwork: nil, position: at, duration: 2700, updated: Date().addingTimeInterval(-ago), seriesPath: sp, episode: n), next: nil)
         }
         _ = await set("own=1,5&own=9,5")
         finish(one, 5, 86_400)
@@ -157,8 +157,9 @@ import UserNotifications
         same(front(), ["\(two) 1"], "片库：下一季第 1 集排进来")
         play.applyCloud(play.cloudDoc())
         same(front(), ["\(two) 1"], "片库：云同步走一圈还在")
-        // 系统在后台把 App 重新启动起来（没有 AppModel）：照存着的进度说；打开以后排进来，不再说一遍
-        finish(two, 3, 30)
+        // 系统在后台把 App 重新启动起来（没有 AppModel）：照存着的进度说；打开以后排进来，不再说一遍。
+        // 看到片尾字幕就关掉的（92%）：卡上写着「已看」，照样算看到头
+        finish(two, 3, 30, at: 2484)
         try? await Task.sleep(nanoseconds: 900_000_000)
         _ = await set("own=2,4")
         await NewEpisodes.shared.library((try? await APIClient.shared.tvList()) ?? [], nil)

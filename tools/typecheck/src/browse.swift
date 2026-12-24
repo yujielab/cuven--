@@ -130,7 +130,32 @@ import FoundationNetworking
         memory.keep(ServerMemory.Choice(), id, films)
         T.ok(memory.choice(id, films) == ServerMemory.Choice() && UserDefaults.standard.data(forKey: "cuven.external.choices") == nil, "改回平常的就不记了")
 
-        // ── 推荐：一天只问一次 ──
+        // ── 哪一排在哪儿 ──
+        func order(_ home: [ExternalRoot]?, _ extras: Bool = true, _ n: Int = 9) -> String {
+            ServerRow.rows(Array(roots.prefix(n)), home: home, extras: extras).map { if case .library(let r) = $0 { return r.name }; return $0.id }.joined(separator: ",")
+        }
+        same(order(nil), "playlists,热门剧,热门电影,picks,剧集,电影", "播放列表挨着收藏，推荐在头两个库后面")
+        same(order([roots[3], roots[1], roots[0]]), "电影,热门电影,picks,playlists,热门剧", "自己排过的照他的，两样接在第二排后面")
+        same(order([roots[3]]) + " " + order(nil, true, 1), "电影,picks,playlists playlists,热门剧,picks", "只有一排的")
+        same(order(nil, false), "热门剧,热门电影,剧集,电影", "仿的只有库")
+
+        // ── 推荐：问到了的一天问一次；没有的半小时、没问成的五分钟、看完一部电影以后再问 ──
+        var ahead = 0.0
+        memory.clock = { Date().timeIntervalSince1970 + ahead }
+        defer { memory.clock = { Date().timeIntervalSince1970 } }
+        func asked() async -> Int { await set("").filter { $0 == "推荐" }.count }
+        _ = await set("picks=503")
+        T.ok(await memory.picks(id).isEmpty, "没问成")
+        _ = await set("picks=0")
+        same("\(await memory.picks(id).count)", "0", "刚没问成的先不问")
+        same("\(await asked())", "0", "没去问")
+        ahead = 301
+        _ = await memory.picks(id)
+        ahead = 1200
+        _ = await memory.picks(id)
+        same("\(await asked())", "1", "五分钟后再问一次；问到没有的，一刻钟后不问")
+        ahead = 2200
+        _ = await set("picks=")
         _ = await set("")
         async let one = memory.picks(id)
         async let two = memory.picks(id)
@@ -140,6 +165,16 @@ import FoundationNetworking
         _ = await memory.picks(id)
         same("\(await set("").filter { $0 == "推荐" }.count)", "1", "只问了一次")
         T.ok(await store.host(id, l.first?.titles ?? []).count == 3, "换得成卡片")
+        store.seen(ExternalPath.file(id, "e1-r1"), series: ExternalPath.season(id, "r1", 1), episode: 1)
+        _ = await memory.picks(id)
+        same("\(await asked())", "0", "看完一集：不重问")
+        store.seen(ExternalPath.file(id, "w3"))
+        _ = await set("picks=503")
+        T.ok(await memory.picks(id) == l, "看完一部电影：重问；没问成，上次的先摆着")
+        _ = await set("picks=")
+        store.seen(ExternalPath.file(id, "w3"))
+        T.ok(await memory.picks(id) == l, "再看完一部，问到了")
+        same("\(await asked())", "1", "又问了一次")
         loose(true); T.ok(await memory.picks(id).isEmpty, "仿的不问"); loose(false)
 
         // ── 用户在 Emby 上排过的主页 ──
@@ -155,6 +190,25 @@ import FoundationNetworking
         await sets.more()
         same(sets.sets.map(\.root.name).joined(), "片单", "播放列表")
 
+        // ── 往下拉：来了再换，问不到的留着 ──
+        for sort in [ExternalSort.added, .name] {
+            let f = ServerFeed(.library(server: id, root: roots[3], sort: sort))
+            await f.more()
+            let had = f.entries.map(\.id)
+            _ = await set("new=1")
+            await f.renew()
+            T.ok(f.entries.count == had.count + 1 && Set(f.entries.map(\.id)).isSuperset(of: had) && f.done == false, "\(sort)：新放进来的那一部出来了", f.entries.map(\.id))
+            await f.more()
+            T.ok(f.entries.count == had.count + 1, "\(sort)：接着往下翻，不重", f.entries.count)
+            _ = await set("list=503")
+            await f.renew()
+            T.ok(f.entries.count == had.count + 1 && f.failed == nil, "\(sort)：问不到：手上的留着，不说")
+            let bare = ServerFeed(.library(server: id, root: roots[3], sort: .rating))
+            await bare.renew()
+            T.ok(bare.failed != nil, "\(sort)：本来就什么都没有的，说一声")
+            _ = await set("list=&new=")
+        }
+
         // ── 继续观看：只有这一台上的 ──
         let film = ExternalPath.file(id, "w3")
         model.playback.update(WatchEntry(path: film, name: "w3.mkv", title: "片三", subtitle: nil, artwork: nil, position: 900, duration: 6000, updated: Date()))
@@ -169,6 +223,16 @@ import FoundationNetworking
         // 随机
         let r = try? await store.surprise(id, roots[3], ExternalFilter())
         T.ok(r?.id == "m:" + ExternalPath.file(id, "m1"), "随机一部", r as Any)
+        // 整台的：没挑过库的问一句，挑过的只在那几个里挑
+        let had = store.rooms[id]
+        store.rooms[id] = []
+        _ = await set("")
+        T.ok(try! await store.surprise(id) != nil, "整台里随机一部")
+        same(await set("").filter { $0.hasPrefix("随机") }.joined(), "随机 Movie,Series ", "电影和剧一起，只问一句")
+        store.rooms[id] = [ExternalRoot(id: "x", name: "合集", type: "boxsets"), roots[3]]
+        T.ok(try! await store.surprise(id)?.id == "m:" + ExternalPath.file(id, "m1"), "挑过库的")
+        same(await set("").filter { $0.hasPrefix("随机") }.joined(), "随机 Movie m", "合集里不挑")
+        store.rooms[id] = had
         memory.keep({ var c = ServerMemory.Choice(); c.pick(.name); return c }(), id, films)
         memory.forget(id)
         T.ok(memory.home(id) == nil && memory.choice(id, films) == ServerMemory.Choice(), "移除了服务器：都不留")

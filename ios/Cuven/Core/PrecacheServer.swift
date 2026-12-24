@@ -646,7 +646,7 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
                 self.serve(c, saved, rel: "master.m3u8", range: nil, headOnly: headOnly)
             }
         }
-        fetchSmall(base.appendingPathComponent("master.m3u8"), timeout: 12, tries: hasSaved ? 1 : 3,
+        fetchSmall(ExternalDuet.asking(base.appendingPathComponent("master.m3u8")), timeout: 12, tries: hasSaved ? 1 : 3,
                    accept: { PrecacheCheck.playlist($0, master: true) }) { data, network in
             if let data {
                 if FileManager.default.fileExists(atPath: PrecacheFiles.dir(id).path) {
@@ -674,7 +674,8 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         let isInit = rel.hasSuffix(".mp4")
         let enhanced = compatEnhanced.contains(token)
         guard isMaster || rel.hasSuffix(".m3u8") || isInit else { return status(c, 404) }
-        let base = master.deletingLastPathComponent()
+        // 主列表的地址带着 duo=1：deletingLastPathComponent 会把问号后面的留下，别的地址就都拼错了
+        let base = URL(string: "./", relativeTo: master)?.absoluteURL ?? master.deletingLastPathComponent()
         let proxy = "http://127.0.0.1:\(port != 0 ? port : livePort)/x/\(token)/"
         let url = isMaster ? master : base.appendingPathComponent(rel)
         fetchSmall(url, timeout: 20, tries: 3, accept: { d in
@@ -985,12 +986,13 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     }
 
     /// 字幕的二级列表：「<idh>/s0.m3u8」「<idh>/x0.m3u8」「<idh>/o0.m3u8」、图形字幕认好字的「<idh>/g5.m3u8」（中文那条常是默认的）、
-    /// 在线找来的别的语言「<idh>/ol-ja.m3u8」「<idh>/ol-zh-tw.m3u8」
+    /// 在线找来的别的语言「<idh>/ol-ja.m3u8」「<idh>/ol-zh-tw.m3u8」、两种语言并成的「<idh>/d-s1-s0.m3u8」
     private static func isSubtitlePlaylist(_ rel: String) -> Bool {
         let parts = rel.split(separator: "/")
         guard parts.count == 2, parts[1].hasSuffix(".m3u8") else { return false }
         let name = parts[1].dropLast(5)
         if name.hasPrefix("ol-") { return name.count > 3 && name.dropFirst(3).allSatisfy { ($0.isASCII && $0.isLetter) || $0 == "-" } }
+        if name.hasPrefix("d-") { return name.split(separator: "-").count == 3 }
         guard let kind = name.first, "sxog".contains(kind), name.count > 1 else { return false }
         return name.dropFirst().allSatisfy(\.isNumber)
     }
