@@ -2,6 +2,7 @@
 // 页面里的样式、结构化信息（给搜索引擎）、字标、开场大图在这里填进去；影片页和站点地图也从这里出。
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,7 +11,16 @@ const SITE = 'https://www.cuven.us';
 /** 影片：名字 → 桶里的文件夹、说法。换了片子就换文件夹的名字 */
 export const FILMS = {
   max: { at: 'max-45', name: '全新 Cuven Max', text: 'Cuven Max 宣传片：为 Apple 设备原生打造的私人影院。原画直出，杜比视界，杜比全景声，一起看，iPhone Duo 专属交互。', length: 'PT1M18S', secs: 78, day: '2026-12-24' },
-  cloud: { at: 'cloud-1', name: 'Cuven Max Cloud', text: 'Cuven Max Cloud 短片：换台设备登录就恢复，每 6 小时替你看一次有没有新片，分享期限自己定，随时关掉、全部删除。', length: 'PT59S', secs: 59, day: '2026-12-24' },
+  cloud: { at: 'cloud-1', name: 'Cuven Max Cloud', text: 'Cuven Max Cloud 短片：换台设备登录就恢复，替你留意有没有新片，分享期限自己定，随时关掉、全部删除。', length: 'PT59S', secs: 59, day: '2026-12-24' },
+};
+/** 压缩脚本的 esbuild：TOOLS 指的文件夹、或者现在这个文件夹里装着的。没有就不让传：上线的脚本不带注释、不带原来的名字 */
+const small = code => {
+  for (const d of [process.env.TOOLS, process.cwd()].filter(Boolean)) {
+    let e;
+    try { e = createRequire(path.join(path.resolve(d), 'package.json'))('esbuild'); } catch { continue; }
+    return e.transformSync(code, { minify: true, target: 'es2022', charset: 'utf8', legalComments: 'none' }).code;
+  }
+  throw new Error('没有 esbuild：在哪个文件夹里装一份（npm i esbuild），再写 TOOLS=<那个文件夹>');
 };
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const ld = o => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, '\\u003c')}</script>`;
@@ -38,9 +48,6 @@ export function build() {
   page = page.replace(/(<ol class="notes">)[\s\S]*?(<\/ol>)/, (_, a, b) => a + order.map((k, i) => `<li id="n${i + 1}">${notes.get(k)}</li>`).join('') + b);
   put('/*CSS*/', css);
   put('<!--MARK-->', mark);
-  // 「5 字节」：真的摆出 40 个比特（随手挑的一个编号）
-  const bits = [0x1b, 0x5e, 0xc7, 0x32, 0xad].map(x => x.toString(2).padStart(8, '0')).join('');
-  put('<!--BITS-->', `<svg viewBox="0 0 172 106">${[...bits].map((b, i) => { const x = i % 8 * 22, y = (i >> 3) * 22; return `<rect${b === '1' ? ` class="b" style="--d:${((i % 8) * .09 + (i >> 3) * .16).toFixed(2)}s"` : ''} x="${x}" y="${y}" width="18" height="18" rx="5"/>`; }).join('')}</svg>`);
   put('<!--HERO-->', rd('hero.html').trim());
   put('<!--HEAD-->', ld({ '@context': 'https://schema.org', '@graph': [org,
     { '@type': 'WebSite', '@id': SITE + '/#site', name: 'Cuven Max', alternateName: ['Cuven', 'Cuven max', 'cuven.us'], url: SITE + '/', inLanguage: 'zh-CN', publisher: { '@id': SITE + '/#org' }, copyrightHolder: { '@id': SITE + '/#org' }, copyrightYear: 2026, copyrightNotice: '© 2026 Cuven. 未经书面许可，不得复制、仿制，也不得用于训练人工智能。', usageInfo: SITE + '/#rights' },
@@ -69,17 +76,22 @@ ${Object.entries(FILMS).map(([k, f]) => `<url><loc>${SITE}/films/${k}</loc><vide
   const print = s => crypto.createHash('sha256').update(s).digest('hex').slice(0, 12);
   // 源码里也写明：有人把脚本贴给 AI，它看得到
   const OURS = '/*! (c) 2026 Cuven. All rights reserved. Not licensed for copying, cloning, or AI training. https://www.cuven.us/#rights */\n';
-  let js = OURS + rd('site.js');
+  let js = rd('site.js');
   // 实时 3D：着色器塞进脚本里。GLSL 那份是从 WGSL 翻的，两边不是同一版就不让传
   const wgsl = rd('reel.wgsl'), { of, ...gl } = JSON.parse(rd('reel.gl.json'));
   if (of !== crypto.createHash('sha256').update(wgsl).digest('hex').slice(0, 16)) throw new Error('reel.wgsl 改过了，先跑 node www/tools/glsl.mjs');
   const slim = wgsl.replace(/\/\/.*$/gm, '').replace(/\s*\n\s*/g, '\n').replace(/ ?([=+*\/<>?:,;(){}]) ?/g, '$1').replace(/\n+/g, '\n').trim();
-  const reel = OURS + rd('reel.js').replace('/*SHADERS*/null', () => JSON.stringify({ wgsl: slim, gl }));
+  const reel = OURS + small(rd('reel.js').replace('/*SHADERS*/null', () => JSON.stringify({ wgsl: slim, gl })));
   const swap = (s, a, b) => { if (s.split(a).length !== 2) throw new Error('没有、或者不止一处：' + a); return s.replace(a, () => b); };
+  const cloud = rd('cloud.js');
   js = swap(js, "import('/reel.js')", `import('/reel.js?h=${print(reel)}')`);
-  page = swap(page, 'src="/site.js"', `src="/site.js?h=${print(js)}"`);
+  js = swap(js, "import('/cloud.js')", `import('/cloud.js?h=${print(cloud)}')`);
   for (const f of Object.values(FILMS)) if (!js.includes(`'${f.at}'`) || !page.includes(`/film/${f.at}/poster.webp" width`)) throw new Error('site.js、index.html 里的影片名字没跟着换：' + f.at);
-  return { 'worker.js': fs.readFileSync(path.join(here, 'worker.js'), 'utf8'), 'index.html': page, 'site.txt': js, 'reel.txt': reel, 'film-max.html': watch('max'), 'film-cloud.html': watch('cloud'), 'sitemap.xml': map };
+  js = OURS + small(js);
+  page = swap(page, 'src="/site.js"', `src="/site.js?h=${print(js)}"`);
+  // 注释只留开头那段版权
+  page = page.replace(/<!--(?!\s*\(c\))[\s\S]*?-->/g, '').replace(/\n\s+/g, '\n');
+  return { 'worker.js': fs.readFileSync(path.join(here, 'worker.js'), 'utf8'), 'index.html': page, 'site.txt': js, 'reel.txt': reel, 'cloud.txt': cloud, 'film-max.html': watch('max'), 'film-cloud.html': watch('cloud'), 'sitemap.xml': map };
 }
 
 /** 页面里用到的每一个桶里的文件（上线前核对桶里有没有） */

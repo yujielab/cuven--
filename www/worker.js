@@ -7,6 +7,7 @@
 import PAGE from './index.html';
 import JS from './site.txt';
 import REEL from './reel.txt';
+import CLOUD from './cloud.txt';
 import FILM_MAX from './film-max.html';
 import FILM_CLOUD from './film-cloud.html';
 import SITEMAP from './sitemap.xml';
@@ -72,6 +73,7 @@ async function route(req, env, ctx) {
     case '/index.html': return Response.redirect(SITE + '/', 301);
     case '/site.js': return script(JS, url, mark(PAGE, 'site'));
     case '/reel.js': return script(REEL, url, mark(JS, 'reel'));
+    case '/cloud.js': return script(CLOUD, url, mark(JS, 'cloud'));
     case '/films/max': return page(FILM_MAX);
     case '/films/cloud': return page(FILM_CLOUD);
     case '/robots.txt': return text(ROBOTS, 'text/plain', 3600);

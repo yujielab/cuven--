@@ -219,6 +219,11 @@
   for (const v of clips.keys()) { near.observe(v); watch.observe(v); far.observe(v); }
   document.addEventListener('visibilitychange', () => { for (const c of clips.values()) if (document.hidden) { if (!c.v.paused) { c.v.pause(); c.back = true; } } else if (c.back && !theater.open) { c.back = false; c.go(); } });
 
+  // ── 粒子云：快滚到了才取脚本。画不了的、要减弱动态的、省流量的，看静帧
+  const orb = $('[data-orb]'), still = () => { orb.classList.add('off'); orb.removeAttribute('tabindex'); orb.setAttribute('role', 'img'); orb.setAttribute('aria-label', '一团蓝色的粒子云'); };
+  if (orb && (calm.matches || save)) still();
+  else if (orb) new IntersectionObserver((l, o) => { if (l.some(e => e.isIntersecting)) { o.disconnect(); import('/cloud.js').then(m => m.default(orb)).then(ok => ok || still(), still); } }, { rootMargin: '120% 0px' }).observe(orb);
+
   // ── 画质增强的前后对比：一条片子里上半幅是原片、下半幅是增强后，画到一块画布上，线两边永远是同一帧。
   //    鼠标移过去就跟着走，手指横着拖；头一次看到时自己划一遍
   for (const el of $$('[data-ba]')) {
