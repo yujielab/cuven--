@@ -60,8 +60,11 @@ br.s{display:none}
 .night .pill.line:hover{background:#f5f5f7;color:#1d1d1f}
 .pin{position:sticky;top:var(--nav);height:calc(100svh - var(--nav));min-height:480px;overflow:hidden;background:var(--paper)}
 .device{position:absolute;inset:0}
-.device img{position:absolute;left:var(--hero-x);top:var(--hero-y);width:var(--hero-w);max-width:none;height:auto;transform:translate(-50%,-50%)}
+.device img,.device video{position:absolute;left:var(--hero-x);top:var(--hero-y);width:var(--hero-w);max-width:none;height:auto;transform:translate(-50%,-50%)}
 .device .sharp{opacity:calc(1 - var(--p,0)*1.15)}
+/* 打开页面时手机自己掀开一次：放的时候静帧藏着，收尾那一帧和静帧是同一张，放完由 site.js 换回去 */
+.device:has(.opening) img.sharp{visibility:hidden}
+@media (prefers-reduced-motion:reduce){.device .opening{display:none}.device:has(.opening) img.sharp{visibility:visible}}
 .device .soft{width:calc(var(--hero-w)*1.3);opacity:calc(var(--p,0)*.9)}
 .haze{position:absolute;inset:0}
 .haze::before{content:"";position:absolute;inset:0;background:var(--paper);opacity:calc(var(--p,0)*.76)}

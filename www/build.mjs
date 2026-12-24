@@ -79,8 +79,8 @@ ${Object.entries(FILMS).map(([k, f]) => `<url><loc>${SITE}/films/${k}</loc><vide
 
 /** 页面里用到的每一个桶里的文件（上线前核对桶里有没有） */
 export function wants() {
-  const page = rd('index.html') + rd('hero.html'), names = new Set([...page.matchAll(/data-clip="(\w+)"/g)].map(m => m[1]));
-  return [...[...names].flatMap(n => [`clip/${n}.mp4`, `clip/${n}-h.mp4`, `clip/${n}.webp`]), 'clip/light-x.mp4', ...[...rd('reel.js').matchAll(/'(win-[\w.-]+)'/g)].map(m => 'img/' + m[1]), ...[...page.matchAll(/\/(img\/[\w.-]+)/g)].map(m => m[1]), 'img/og-1.jpg',
+  const page = rd('index.html') + rd('hero.html'), files = [...page.matchAll(/\/(clip\/[\w.-]+\.mp4)/g)].map(m => m[1]), names = new Set([...page.matchAll(/data-clip="(\w+)"/g)].map(m => m[1]));
+  return [...[...names].flatMap(n => [`clip/${n}.mp4`, `clip/${n}-h.mp4`, `clip/${n}.webp`]), 'clip/light-x.mp4', ...files, ...[...rd('reel.js').matchAll(/'(win-[\w.-]+)'/g)].map(m => 'img/' + m[1]), ...[...page.matchAll(/\/(img\/[\w.-]+)/g)].map(m => m[1]), 'img/og-1.jpg',
     ...Object.values(FILMS).flatMap(f => ['master.m3u8', 'film.mp4', 'poster.webp'].map(x => `film/${f.at}/${x}`))].filter((x, i, l) => l.indexOf(x) === i);
 }
 

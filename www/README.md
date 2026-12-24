@@ -10,7 +10,7 @@
 | `site/index.html` | 页面的字和结构。视频写 `<video class="clip" data-clip="名字">`，对应桶里的 `clip/名字.mp4` 和封面 `clip/名字.webp` |
 | `site/site.css` | 样式，三档：≤734（手机、iPhone Duo 折起和展开竖拿）、735–1068（iPad、Duo 展开横拿）、≥1069 |
 | `site/site.js` | 动效：开场图随滚动虚掉、大标题从钉住的视频上滚过去、视频看得见才放、横滑卡片、看完整影片 |
-| `site/hero.html` | 开场那张大图 |
+| `site/hero.html` | 开场：手机掀开的两秒动画（只放一次）和放完换上的大图。动画最后一帧要和大图是同一张 |
 | `site/reel.js`、`site/reel.wgsl` | 技术那章的实时 3D：时间线和交互、着色器。`site/reel.gl.json` 是翻出来的 GLSL，别手改 |
 | `tools/glsl.mjs` | 把 `reel.wgsl` 翻成 GLSL（要 `cargo install naga-cli`）。改了 WGSL 不翻，`build.mjs` 不让传 |
 | `tools/scene.py` | 画实时 3D 用的那张夜景和它的深度图（原创） |

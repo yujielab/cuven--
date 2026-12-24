@@ -104,6 +104,19 @@
     }, { threshold: .2 }).observe(view);
   }
 
+  // ── 开场：合着的手机掀开、立起来，只放一次；放不了（低电量模式不许自动播放）、不是从头看的，直接用静帧
+  const opening = $('.opening');
+  if (opening) {
+    const done = () => $('.device img.sharp').decode().catch(() => {}).then(() => opening.remove());
+    if (scrollY > 40 || calm.matches || save) done();
+    else {
+      opening.addEventListener('ended', done, { once: true });
+      $('source:last-of-type', opening).addEventListener('error', done, { once: true });
+      opening.play().catch(done);
+      setTimeout(() => { if (!opening.currentTime) done(); }, 5000);
+    }
+  }
+
   // ── 视频：快到了才下载，看得见才放，放完停在最后一帧
   const RING = '<svg viewBox="0 0 44 44" aria-hidden="true"><circle class="track" cx="22" cy="22" r="19"/><circle class="ring" cx="22" cy="22" r="19" pathLength="100"/><path class="i-pause" d="M16.5 15h3.6v14h-3.6zM23.9 15h3.6v14h-3.6z"/><path class="i-play" d="M18 14.6l12 7.4-12 7.4z"/><path class="i-again" d="M28.6 18.2A8 8 0 1 0 30 22M29.2 13.6v4.9h-4.9"/></svg>';
   const SAY = { playing: '暂停', paused: '播放', ended: '重新播放' };
