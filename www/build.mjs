@@ -30,7 +30,7 @@ export function build() {
   const about = /<meta name="description" content="([^"]+)"/.exec(page)[1];
   const put = (a, b) => { if (page.split(a).length !== 2) throw new Error('页面里没有、或者不止一处：' + a); page = page.replace(a, () => b); };
   // 行尾的全角标点占一整格、墨只在左边一点，居中的字看着就往左偏半个字：让它挂到外面，不算进宽度
-  page = page.replace(/([，。、；：！？])(?=\s*(?:<br\b|<\/h[123]>|<\/p>))/g, '<span class="hang">$1</span>');
+  page = page.replace(/([，。、；：！？])(?=\s*(?:<br\b|<\/h[123]>|<\/strong>|<\/p>))/g, '<span class="hang">$1</span>');
   // 脚注：正文里写 <!--n:名字-->，按出现的先后编号，下面那一排也照这个次序排
   const order = [], notes = new Map([...page.matchAll(/<li data-n="(\w+)">([\s\S]*?)<\/li>/g)].map(m => [m[1], m[2]]));
   page = page.replace(/<!--n:(\w+)-->/g, (_, k) => { if (!notes.has(k)) throw new Error('没有这条脚注：' + k); if (!order.includes(k)) order.push(k); const i = order.indexOf(k) + 1; return `<a class="note" href="#n${i}" aria-label="脚注 ${i}">${i}</a>`; });
