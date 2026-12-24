@@ -147,28 +147,31 @@
     c.v.requestVideoFrameCallback(off);
     late = setTimeout(off, 1500);
   };
-  /** 有的片子横着、竖着各拍了一版（data-tall）：放它的那一格是竖的，就放竖的那一版。文件名后面多一个 -t */
+  /** 有的片子横着、竖着各拍了一版（data-tall）：放它的那一格是竖的，就放竖的那一版。文件名后面多一个 -t。写了数的：高和宽的比过了这个数就算竖的 */
   for (const v of $$('video.clip')) {
-    const box = v.parentElement, c = { v, box, seen: 0, by: false, get name() { return v.dataset.clip + ('tall' in v.dataset && box.clientHeight > box.clientWidth * .95 ? '-t' : ''); } };
+    const box = v.parentElement, c = { v, box, seen: 0, by: false, get name() { return v.dataset.clip + ('tall' in v.dataset && box.clientHeight > box.clientWidth * (+v.dataset.tall || .95) ? '-t' : ''); } };
     if (v.dataset.at) box.style.setProperty('--at', v.dataset.at);
     c.cover = Object.assign(new Image(), { className: 'cover', alt: '', decoding: 'async', loading: 'lazy' });
     c.cover.src = `/clip/${c.was = c.name}.webp`;
     v.after(c.cover);
     v.loop = 'loop' in v.dataset;
     v.disablePictureInPicture = true;
+    // data-late：片子从一片空白开始。封面是放完的样子，先藏着，免得一上来就把结尾看了；放不了的才露出来
+    if ('late' in v.dataset && !calm.matches && !save) box.classList.add('late');
     c.ctl = Object.assign(document.createElement('button'), { type: 'button', className: 'ctl', innerHTML: RING });
     box.append(c.ctl);
     const what = (box.closest('figure')?.querySelector('b') ?? box.closest('.portal,.tech-side')?.querySelector('h2,h3') ?? $('.tech-mid h3')).textContent;
     const is = s => { c.ctl.dataset.is = s; c.ctl.setAttribute('aria-label', `${SAY[s]}：${what}`); };
     is('paused');
-    c.go = () => { load(c); if (v.ended) v.currentTime = 0; v.play().then(() => bare(c), () => { is('paused'); c.ctl.classList.add('ready'); }); };
+    const bared = () => { clearTimeout(c.wait); box.classList.remove('late'); };
+    c.go = () => { load(c); if (v.ended) v.currentTime = 0; if (box.classList.contains('late')) { clearTimeout(c.wait); c.wait = setTimeout(() => { if (!v.currentTime) bared(); }, 5000); } v.play().then(() => bare(c), () => { bared(); is('paused'); c.ctl.classList.add('ready'); }); };
     c.ctl.addEventListener('click', () => { c.by = true; if (v.paused || v.ended) { c.stop = false; c.go(); } else { c.stop = true; v.pause(); } });
     v.addEventListener('playing', () => { is('playing'); ring(c); if (v.src.endsWith('-x.mp4')) $('.glow-say').hidden = false; });
     v.addEventListener('pause', () => is(v.ended ? 'ended' : 'paused'));
     v.addEventListener('emptied', () => is('paused'));
     v.addEventListener('ended', () => is('ended'));
     v.addEventListener('loadeddata', () => c.ctl.classList.add('ready'));
-    v.addEventListener('error', () => { if (!v.src) return; if (FINE && !c.plain) { c.plain = true; load(c); if (c.seen) c.go(); return; } box.classList.remove('on'); });
+    v.addEventListener('error', () => { if (!v.src) return; if (FINE && !c.plain) { c.plain = true; load(c); if (c.seen) c.go(); return; } box.classList.remove('on', 'late'); });
     clips.set(v, c);
     if (calm.matches || save) c.ctl.classList.add('ready');
   }

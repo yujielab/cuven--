@@ -4,7 +4,7 @@
      g0 附注、挨着的按钮；g1 小标题和大标题；g2 画面和它的说明、小标和正文；g3 大标题和导语、说明和箭头、文字和按钮；
      g4 大画面和下面的正文；g5 正文和后面的卡片；g6 两章之间、一章里各自成段的几块之间。
      pad 小卡片的四边，padl 大卡片的上下；gap 卡和卡之间；gut 正文离屏幕两边，out 宽的那几样离屏幕两边 */
-:root{
+:root{--white:#fefeff;
   --g0:16px;--g1:24px;--g2:34px;--g3:50px;--g4:84px;--g5:116px;--g6:184px;--gap:20px;--pad:36px;--padl:100px;--r:28px;--out:max(24px,calc((100vw - 1200px)/2));
   --l:url(/img/mark-l-2.png) 0 0/255px 186px;--d:url(/img/mark-d-2.png) 0 0/255px 186px;
   --ink:#1d1d1f;--mute:#6e6e73;--mist:#f5f5f7;--line:#d2d2d7;--blue:#0b5cff;
@@ -14,13 +14,13 @@
 *{box-sizing:border-box}
 /* 字的上下按墨迹算：行高里多出来的那一截，用负的外边距收掉，写空多少就真的空多少（宽写满：行尾的标点挂在外面，让框自己缩的话会少算一个字，多折一行）。--up：和上面那样空多少。装它们的都是竖排的 flex，外边距不会并到一起 */
 @property --up{syntax:"<length>";inherits:false;initial-value:0px}
-.eyebrow,.title h2,.head h2,.lead,.copy p,figcaption,.intro p,.tech-head h2,.tech-mid h3,.tech-mid p,.tech-say h3,.tech-say p,.tech-two h3,.tech-two p,.reel-say h3,.reel-say p,.why p,.why .han,.why ul b,.why ul span,.why-end,.door h2,.door p:not(.door-go),.door li span{width:100%;margin:calc(var(--up) + (.92em - 1lh)/2) 0 calc((.92em - 1lh)/2)}
+.eyebrow,.title h2,.head h2,.lead,.copy p,figcaption,.intro p,.tech-head h2,.tech-mid h3,.tech-mid p,.tech-say h3,.tech-say p,.tech-two h3,.tech-two p,.reel-say h3,.reel-say p,.why p,.why .han,.why ul b,.why ul span,.why-end,.door h2,.door p,.door li span{width:100%;margin:calc(var(--up) + (.92em - 1lh)/2) 0 calc((.92em - 1lh)/2)}
 .title,.head,.copy,figure,.gallery,.intro-name,.tech-head,.tech-mid,.tech-say,.tech-two>div,.reel-say,.door>div,.door.films,.door li a{display:flex;flex-direction:column}
 html{-webkit-text-size-adjust:100%;scroll-padding-top:calc(var(--nav) + 12px)}
 /* --l、--d：看不见的版权字样（tools/mark.py），人眼看不出，看图的 AI 读得到。每一块底色下面都垫着，截哪一片都带着 */
 /* 电脑上一个像素大，字也要大才读得到 */
 @media (min-width:1069px){:root{--l:url(/img/mark-l-2w.png) 0 0/529px 390px;--d:url(/img/mark-d-2w.png) 0 0/529px 390px}}
-body{margin:0;background:var(--l),#fff;color:var(--ink);font:400 17px/1.47 -apple-system,BlinkMacSystemFont,"SF Pro SC","SF Pro Text","PingFang SC","Helvetica Neue","Microsoft YaHei","Noto Sans SC",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip}
+body{margin:0;background:var(--l),var(--white);color:var(--ink);font:400 17px/1.47 -apple-system,BlinkMacSystemFont,"SF Pro SC","SF Pro Text","PingFang SC","Helvetica Neue","Microsoft YaHei","Noto Sans SC",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip}
 h1,h2,h3,p,ul,ol,dl,dd,figure{margin:0;padding:0}
 ul,ol{list-style:none}
 a{color:var(--blue);text-decoration:none}
@@ -111,10 +111,12 @@ br.s{display:none}
 .title{position:relative;z-index:2;margin-top:calc((100svh - var(--nav))*-.42);padding:0 var(--gut) 92svh;align-items:center;color:#fff;text-align:center;pointer-events:none;transform:translate3d(0,calc(var(--rise,0)*30svh),0)}
 .title a{pointer-events:auto}
 /* 白底的一章：不把字压在画面上。大标题先说完，下面白页上只有那台机器（类名写两遍：手机那一档里的也要盖过去） */
-.portal.light{display:flex;flex-direction:column;background:var(--l),#fff}
+.portal.light{display:flex;flex-direction:column;background:var(--l),var(--white)}
 .light.light .title{order:1;margin:0;padding:var(--g6) var(--gut) var(--g3);color:var(--ink);animation:none;transform:none}
 .light.light .stage{order:2;position:relative;top:0;height:auto;min-height:0;aspect-ratio:16/9;max-height:calc(100svh - var(--nav));background:none}
 .light .shade{display:none}
+.light .title .glass{background:var(--ink);pointer-events:auto}
+.light .title .glass:hover{background:#000}
 .light .stage video,.light .stage .cover{object-fit:contain}
 .eyebrow{font-size:20px;line-height:27px;font-weight:600}
 .title h2,.head h2,.tech-head h2{font-size:var(--big);line-height:var(--big-lh);font-weight:600;text-wrap:balance}
@@ -123,6 +125,10 @@ br.s{display:none}
 .copy{padding:var(--g4) var(--gut) 0}
 .copy p,.lead{color:var(--mute);font-size:20px;line-height:30px;font-weight:500}
 .copy p{max-width:800px}
+.start{align-items:center;text-align:center;padding-top:var(--g3);padding-bottom:var(--g5)}
+.start p{max-width:680px;text-wrap:balance}
+.start .start-go{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:var(--g0) var(--g1);margin:var(--g3) 0 0;font-size:16px;line-height:24px}
+.start .start-note{--up:var(--g2);font-size:13.5px;line-height:20px;font-weight:400}
 b{color:var(--ink);font-weight:600}
 .copy p,figcaption,.tech-say p{text-wrap:pretty}
 .door p,.head .lead,.tech-head .lead,.tech-mid p{text-wrap:balance}
@@ -146,7 +152,7 @@ b{color:var(--ink);font-weight:600}
 .shot video,.shot>img,.shot>picture>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:var(--at,50%) 50%}
 figcaption{--up:var(--g2);width:84%;color:var(--mute);font-size:16px;line-height:23.5px;font-weight:500}
 .cover{transition:opacity .35s}
-.on>.cover{opacity:0}
+.on>.cover,.late>.cover{opacity:0}
 .paddles{display:flex;justify-content:flex-end;gap:var(--g0);margin-top:var(--g3);padding:0 var(--gut)}
 .paddles[hidden]{display:none}
 .paddles button{width:36px;height:36px;border-radius:50%;background:#e8e8ed;color:#6e6e73;transition:background-color .2s,opacity .2s}
@@ -155,7 +161,7 @@ figcaption{--up:var(--g2);width:84%;color:var(--mute);font-size:16px;line-height
 .paddles svg{width:10px;height:16px;margin:0 auto;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 
 /* 视频角上的播放钮：外面一圈是进度 */
-.light .wall::after{content:"";position:absolute;z-index:1;inset:0;pointer-events:none;background:linear-gradient(#fff,rgba(255,255,255,0) 14%,rgba(255,255,255,0) 90%,#fff)}
+.light .wall::after{content:"";position:absolute;z-index:1;inset:0;pointer-events:none;background:linear-gradient(#fefefe,rgba(254,254,254,0) 14%,rgba(254,254,254,0) 90%,#fefefe)}
 .ctl{position:absolute;z-index:3;right:20px;bottom:20px;width:44px;height:44px;border-radius:50%;color:#fff;background:rgba(66,66,69,.62);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);opacity:0;transition:opacity .3s,background-color .2s}
 .ctl.ready{opacity:1}
 .ctl:not(.ready){visibility:hidden}
@@ -383,11 +389,6 @@ html:not(.gl) .made{display:none}
 .door{border-radius:var(--r);background:var(--l),var(--mist);overflow:hidden}
 .door h2{font-size:44px;line-height:51px;font-weight:600}
 .door p{--up:var(--g2);font-size:17px;line-height:25.5px}
-.door .door-note{--up:var(--g1);color:var(--mute);font-size:13.5px;line-height:20px}
-.door p.door-go{display:flex;flex-wrap:wrap;align-items:center;gap:var(--g0) var(--g1);margin-top:var(--g3);font-size:16px}
-.door.get{display:grid;grid-template-columns:1fr auto;align-items:center;gap:var(--g3);padding:var(--padl)}
-.door.get>div{max-width:520px}
-.door.get img{width:340px;height:340px;border-radius:76px;box-shadow:0 40px 80px rgba(10,43,255,.28)}
 .door.films{align-items:center;padding:var(--padl) var(--g4);text-align:center}
 .door.films ul{display:grid;grid-template-columns:1fr 1fr;gap:var(--gap);margin-top:var(--g3)}
 .door.films a{color:var(--ink)}
@@ -482,7 +483,6 @@ html:not(.gl) .made{display:none}
   .why p{font-size:15px;line-height:22.5px}
   .door h2{font-size:36px;line-height:42px}
   .door p{font-size:16px;line-height:24px}
-  .door.get img{width:220px;height:220px;border-radius:50px}
 }
 
 @media (max-width:734px){
@@ -510,13 +510,14 @@ html:not(.gl) .made{display:none}
   .verse p{font-size:clamp(20px,5.9vw,29px);line-height:1.4}
   .verse p+p{margin-top:1.4em}
   /* 手机上标题在视频上面，不钉住 */
-  .portal{display:flex;flex-direction:column;background:var(--l),linear-gradient(var(--mist) 62%,#fff)}
+  .portal{display:flex;flex-direction:column;background:var(--l),linear-gradient(var(--mist) 62%,var(--white))}
   .stage{order:2;position:relative;top:0;height:min(100vw,64svh);min-height:270px}
   .stage.wide{height:62.5vw;min-height:0}
   .shade{display:none}
   .title{order:1;margin:0;padding:var(--g6) var(--gut) var(--g4);color:var(--ink);transform:none}
   .title .pill.glass{background:var(--ink)}
-  .light.light .stage{aspect-ratio:1}
+  /* --low：片子里的东西是扁的，格子也收扁一点，上下不留一大片空 */
+  .light.light .stage{aspect-ratio:var(--low,1)}
   .light .stage video,.light .stage .cover{object-fit:cover}
   .copy p,.lead{font-size:16px;line-height:24px}
   .head h2.mid{font-size:clamp(25px,7vw,34px);line-height:1.2}
@@ -605,10 +606,6 @@ html:not(.gl) .made{display:none}
   .why-end{font-size:15px;line-height:23px}
   .door h2{font-size:clamp(27px,7.6vw,36px);line-height:1.18}
   .door p{font-size:16px;line-height:24px}
-  .door .door-go{justify-content:center;font-size:15px}
-  .door.get{grid-template-columns:1fr;gap:var(--g4);padding:var(--padl) var(--pad);text-align:center}
-  .door.get>div{align-items:center;max-width:none}
-  .door.get img{width:168px;height:168px;border-radius:38px;margin:0 auto}
   .door.films{padding:var(--padl) var(--gut)}
   .door.films ul{grid-template-columns:1fr;gap:var(--g3)}
   .door.films li span{font-size:14px;line-height:23px}

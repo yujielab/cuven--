@@ -2,6 +2,7 @@
 
 和彩色打印机打在纸上的小黄点一个道理：字只写在蓝色那一路上，亮的地方蓝减一点，暗的地方蓝加一点，亮度几乎不变。
 人眼对这么细的蓝黄差别不敏感；图交给 AI 时，三路颜色一样重，它读得一清二楚。写的是实话：版权归谁，不许仿制、不许拿去训练。
+白底只减蓝，平均下来会偏黄一点点；所以红、绿也跟着降同样的平均值：三路平均一样，白还是干净的白，字样的深浅一级没少。
 不是我们的画面（苹果、Topaz 的）不打。
 
   python3 www/tools/mark.py tiles <素材文件夹> <几>            页面底纹：img/mark-l-<几>.png 白底、mark-d-<几>.png 黑底，名字带 w 的是电脑上用的大字（换了内容就换一个数）
@@ -55,14 +56,22 @@ def fields(h, w, k, size):
     return lay(even(t, size, k), h, w), lay(t, h, w)
 
 
+def room(v, top):
+    """有多白，0 到 1。白到顶了，蓝没法再加，要把三路一起降一点，平均才能一样"""
+    t = np.clip((v / top - .8) / .16, 0, 1)
+    return t * t * (3 - 2 * t)
+
+
 def on_bgr(a, k=2, spec=WIDE, more=1.2):
     """一张图（蓝绿红，0–255）。more：存成 webp、jpg 会磨掉一些，先多给一点"""
-    b = a[..., 0].astype(np.float32)
+    f = a.astype(np.float32)
+    b, deep = f[..., 0], spec[1] * more
     lit, dark = fields(*b.shape, k, spec[0])
+    mean = float(lit.mean())
     # 亮处减、暗处加；分界照周围的平均来定，不在细节里跳来跳去
-    out = a.copy()
-    out[..., 0] = np.clip(np.rint(b + np.where(cv2.GaussianBlur(b, (0, 0), 6 * k) > 118, -lit, dark) * spec[1] * more), 0, 255)
-    return out
+    f[..., 0] = b + np.where(cv2.GaussianBlur(b, (0, 0), 6 * k) > 118, mean - lit, dark) * deep
+    f -= (room(a.min(2).astype(np.float32), 255) * mean * deep)[..., None]
+    return np.clip(np.rint(f), 0, 255).astype(np.uint8)
 
 
 class OnYuv:
@@ -72,11 +81,20 @@ class OnYuv:
         # 蓝动一级，U 动 224/255 ÷ 1.8556，十比特再乘四
         amp = spec[1] * .4734 * 4 * more
         self.lit, self.dark = (cv2.resize(f, (w // 2, h // 2), interpolation=cv2.INTER_AREA) * amp for f in fields(h, w, k, spec[0]))
+        self.lit -= (mean := float(self.lit.mean()))
+        # 三路一起降的那一点，换成亮度那一路：219/255，十比特
+        self.drop = mean / .4734 * (219 / 255)
         self.k, self.spec = k, spec
 
-    def __call__(self, y, u):
-        near = cv2.GaussianBlur(cv2.resize(y, (u.shape[1], u.shape[0]), interpolation=cv2.INTER_AREA).astype(np.float32), (0, 0), 3 * self.k)
-        return np.clip(np.rint(u + np.where(near > 64 + 876 * .42, -self.lit, self.dark)), 0, 1023).astype(np.uint16)
+    def __call__(self, y, u, v):
+        """回新的 y、u。白的地方亮度降一点点，给蓝留出能加的余地"""
+        size = (u.shape[1], u.shape[0])
+        near = cv2.GaussianBlur(cv2.resize(y, size, interpolation=cv2.INTER_AREA).astype(np.float32), (0, 0), 3 * self.k)
+        u2 = np.clip(np.rint(u + np.where(near > 64 + 876 * .42, -self.lit, self.dark)), 0, 1023).astype(np.uint16)
+        # 又亮又没颜色的才算白
+        gray = 1 - np.clip((np.maximum(np.abs(u.astype(np.float32) - 512), np.abs(v.astype(np.float32) - 512)) - 12) / 60, 0, 1)
+        white = room(y.astype(np.float32) - 64, 876) * cv2.resize(gray, (y.shape[1], y.shape[0]), interpolation=cv2.INTER_LINEAR)
+        return np.clip(np.rint(y - white * self.drop), 0, 1023).astype(np.uint16), u2
 
 
 def save(a, path, q=90):

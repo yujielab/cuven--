@@ -56,8 +56,9 @@ def one(j):
     while len(buf := take.stdout.read(one_)) == one_:
         if put:
             y = np.frombuffer(buf, np.uint16, n).reshape(H, W)
-            u = np.frombuffer(buf, np.uint16, n // 4, n * 2).reshape(H // 2, W // 2)
-            buf = buf[:n * 2] + put(y, u).tobytes() + buf[n * 2 + n // 2:]
+            u, v = (np.frombuffer(buf, np.uint16, n // 4, n * 2 + i * n // 2).reshape(H // 2, W // 2) for i in (0, 1))
+            y, u = put(y, u, v)
+            buf = y.tobytes() + u.tobytes() + buf[n * 2 + n // 2:]
         for p in (a, b):
             p.stdin.write(buf)
     for p in (a, b):
