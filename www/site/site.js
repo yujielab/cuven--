@@ -1,0 +1,148 @@
+// www.cuven.us 的动效。没有脚本时：文字都在，视频换成封面图，看影片的按钮是普通链接。
+(() => {
+  const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const calm = matchMedia('(prefers-reduced-motion: reduce)'), phone = matchMedia('(max-width: 734px)');
+  const save = navigator.connection?.saveData === true;
+  const clamp = v => Math.min(1, Math.max(0, v));
+  document.documentElement.classList.add('js');
+  /** 影片在 /film/ 下的文件夹：换了片子就换名字，存着的旧的不会混进来 */
+  const FILMS = { max: 'max-45', cloud: 'cloud-1' };
+
+  // ── 随滚动走的几处：位置只在版面变了的时候量一次，滚动时只算数
+  const bar = $('#bar'), scenes = $$('[data-scene]').map(el => ({ el, kind: el.dataset.scene, last: {} }));
+  const darks = $$('[data-dark]').map(el => ({ el })), parts = $$('.bar-links a[href^="#"]').map(a => ({ a, el: $(a.hash) }));
+  let vh = innerHeight, nav = 52, tick = 0;
+  const top = el => el.getBoundingClientRect().top + scrollY;
+  function measure() {
+    vh = innerHeight; nav = bar.offsetHeight;
+    for (const s of scenes) {
+      s.top = top(s.el); s.h = s.el.offsetHeight;
+      const t = $('.title', s.el);
+      // 标题自己的位置：量的时候把「浮上来」的那段位移去掉
+      if (t) { s.el.style.setProperty('--rise', 0); s.last = {}; const h = $('h2', t); s.say = top(h); s.sayH = h.offsetHeight; }
+    }
+    for (const d of darks) { d.top = top(d.el); d.h = d.el.offsetHeight; }
+    for (const p of parts) p.top = top(p.el);
+    draw();
+  }
+  function set(s, k, v) { v = Math.round(v * 1000) / 1000; if (s.last[k] !== v) s.el.style.setProperty(k, s.last[k] = v); }
+  function draw() {
+    tick = 0;
+    const y = scrollY;
+    if (!calm.matches) for (const s of scenes) {
+      if (s.top > y + vh * 1.2 || s.top + s.h < y - vh * .2) continue;
+      if (s.kind === 'hero') set(s, '--p', clamp(y / (vh * .72)));
+      else if (!phone.matches) {
+        // 进来时标题走得比画面快一点，越来越慢，到位时正好和滚动一样快
+        const enter = clamp((y + vh - s.top) / (vh - nav)), at = s.say - y;
+        set(s, '--rise', (1 - enter) ** 2);
+        // 标题在的时候压暗一点，走了就把画面还给你
+        set(s, '--shade', clamp((at + s.sayH * .6) / (vh * .42)));
+      }
+    }
+    bar.classList.toggle('off', y > 4);
+    bar.classList.toggle('dark', darks.some(d => d.top <= y + nav && d.top + d.h > y + nav / 2));
+    let now = null;
+    for (const p of parts) if (p.top <= y + vh * .45) now = p;
+    for (const p of parts) if ((p === now) !== p.a.hasAttribute('aria-current')) p === now ? p.a.setAttribute('aria-current', 'true') : p.a.removeAttribute('aria-current');
+  }
+  const ask = () => { tick ||= requestAnimationFrame(draw); };
+  addEventListener('scroll', ask, { passive: true });
+  let again = 0;
+  new ResizeObserver(() => { clearTimeout(again); again = setTimeout(measure, 60); }).observe(document.body);
+  addEventListener('resize', () => { clearTimeout(again); again = setTimeout(measure, 60); });
+  measure();
+
+  // ── 视频：快到了才下载，看得见才放，放完停在最后一帧
+  const RING = '<svg viewBox="0 0 44 44" aria-hidden="true"><circle class="track" cx="22" cy="22" r="19"/><circle class="ring" cx="22" cy="22" r="19" pathLength="100"/><path class="i-pause" d="M16.5 15h3.6v14h-3.6zM23.9 15h3.6v14h-3.6z"/><path class="i-play" d="M18 14.6l12 7.4-12 7.4z"/><path class="i-again" d="M28.6 18.2A8 8 0 1 0 30 22M29.2 13.6v4.9h-4.9"/></svg>';
+  const SAY = { playing: '暂停', paused: '播放', ended: '重新播放' };
+  const clips = new Map();
+  for (const v of $$('video.clip')) {
+    const name = v.dataset.clip, box = v.parentElement, c = { v, name, box, seen: 0, by: false };
+    if (v.dataset.at) box.style.setProperty('--at', v.dataset.at);
+    c.cover = Object.assign(new Image(), { className: 'cover', alt: '', decoding: 'async', loading: 'lazy' });
+    c.cover.src = `/clip/${name}.webp`;
+    v.after(c.cover);
+    v.loop = 'loop' in v.dataset;
+    v.disablePictureInPicture = true;
+    c.ctl = Object.assign(document.createElement('button'), { type: 'button', className: 'ctl', innerHTML: RING });
+    box.append(c.ctl);
+    const is = s => { c.ctl.dataset.is = s; c.ctl.setAttribute('aria-label', SAY[s]); };
+    is('paused');
+    c.go = () => { load(c); if (v.ended) v.currentTime = 0; v.play().then(() => box.classList.add('on'), () => { is('paused'); c.ctl.classList.add('ready'); }); };
+    c.ctl.addEventListener('click', () => { c.by = true; if (v.paused || v.ended) { c.stop = false; c.go(); } else { c.stop = true; v.pause(); } });
+    v.addEventListener('playing', () => { is('playing'); ring(c); });
+    v.addEventListener('pause', () => is(v.ended ? 'ended' : 'paused'));
+    v.addEventListener('ended', () => is('ended'));
+    v.addEventListener('loadeddata', () => c.ctl.classList.add('ready'));
+    v.addEventListener('error', () => { box.classList.remove('on'); c.ctl.classList.remove('ready'); });
+    clips.set(v, c);
+    if (calm.matches || save) c.ctl.classList.add('ready');
+  }
+  function load(c) { if (!c.v.src) { c.v.src = `/clip/${c.name}.mp4`; c.v.load(); } }
+  function ring(c) { if (c.v.paused) return; c.ctl.style.setProperty('--t', clamp(c.v.currentTime / (c.v.duration || 1))); requestAnimationFrame(() => ring(c)); }
+  const auto = () => !calm.matches && !save;
+  const near = new IntersectionObserver(l => { for (const e of l) if (e.isIntersecting && auto()) { load(clips.get(e.target)); near.unobserve(e.target); } }, { rootMargin: '70% 20%' });
+  const watch = new IntersectionObserver(l => {
+    for (const e of l) {
+      const c = clips.get(e.target);
+      if (e.intersectionRatio >= .5) { if (auto() && !c.stop && !document.hidden && (c.v.paused || c.v.ended) && !(c.v.ended && c.seen)) { c.seen = 1; c.go(); } }
+      else if (!e.isIntersecting) { c.seen = 0; if (!c.v.paused) c.v.pause(); }
+    }
+  }, { threshold: [0, .5] });
+  for (const v of clips.keys()) { near.observe(v); watch.observe(v); }
+  document.addEventListener('visibilitychange', () => { for (const c of clips.values()) if (document.hidden) { if (!c.v.paused) { c.v.pause(); c.back = true; } } else if (c.back) { c.back = false; c.go(); } });
+
+  // ── 横滑的卡片：两颗箭头，一次一张
+  for (const g of $$('[data-gallery]')) {
+    const rail = $('.rail', g), cards = $$('li', rail), row = document.createElement('div');
+    row.className = 'paddles';
+    row.innerHTML = '<button type="button" aria-label="上一张"><svg viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6"/></svg></button><button type="button" aria-label="下一张"><svg viewBox="0 0 10 16" aria-hidden="true"><path d="M2 2l6 6-6 6"/></svg></button>';
+    g.append(row);
+    const [prev, next] = row.children, step = () => cards[1] ? cards[1].offsetLeft - cards[0].offsetLeft : rail.clientWidth;
+    const sync = () => { const end = rail.scrollWidth - rail.clientWidth; row.hidden = end < 8; prev.disabled = rail.scrollLeft < 8; next.disabled = rail.scrollLeft > end - 8; };
+    const move = d => rail.scrollTo({ left: Math.round(rail.scrollLeft / step() + d) * step(), behavior: calm.matches ? 'auto' : 'smooth' });
+    prev.addEventListener('click', () => move(-1));
+    next.addEventListener('click', () => move(1));
+    rail.addEventListener('scroll', sync, { passive: true });
+    new ResizeObserver(sync).observe(rail);
+    sync();
+  }
+
+  // ── 几处文字浮上来一次
+  const rise = new IntersectionObserver(l => { for (const e of l) if (e.isIntersecting) { e.target.classList.add('seen'); rise.unobserve(e.target); } }, { threshold: .2, rootMargin: '0px 0px -8%' });
+  for (const e of $$('.rise')) rise.observe(e);
+
+  // ── 菜单（手机）
+  const more = $('.bar-more');
+  const menu = on => { bar.classList.toggle('open', on); more.setAttribute('aria-expanded', on); more.setAttribute('aria-label', on ? '关闭菜单' : '打开菜单'); };
+  more.addEventListener('click', () => menu(!bar.classList.contains('open')));
+  $('.bar-links').addEventListener('click', e => { if (e.target.closest('a')) menu(false); });
+  addEventListener('keydown', e => { if (e.key === 'Escape') menu(false); });
+
+  // ── 看完整影片：盖满屏幕放。放不出来的浏览器照链接去单独的那一页
+  const theater = $('.theater'), film = $('video', theater);
+  if (theater.showModal) {
+    for (const a of $$('[data-film]')) a.addEventListener('click', e => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+      e.preventDefault();
+      const at = `/film/${FILMS[a.dataset.film]}/`;
+      if (film.dataset.at !== at) {
+        film.dataset.at = at;
+        film.poster = at + 'poster.webp';
+        film.replaceChildren(...[['master.m3u8', 'application/vnd.apple.mpegurl'], ['film.mp4', 'video/mp4']].map(([f, type]) => Object.assign(document.createElement('source'), { src: at + f, type })));
+        film.load();
+      }
+      for (const c of clips.values()) if (!c.v.paused) { c.v.pause(); c.back = true; }
+      theater.showModal();
+      document.documentElement.style.overflow = 'hidden';
+      film.play().catch(() => {});
+    });
+    $('.shut', theater).addEventListener('click', () => theater.close());
+    theater.addEventListener('close', () => {
+      film.pause();
+      document.documentElement.style.overflow = '';
+      for (const c of clips.values()) if (c.back) { c.back = false; c.go(); }
+    });
+  }
+})();
