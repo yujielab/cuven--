@@ -219,6 +219,10 @@ struct AccountView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(PlayerCoordinator.autoplayKey) private var autoplayNext = true
+    /// 自动跳过片头（PlayerSkip）：没开过的是关着
+    @AppStorage(PlayerSkip.autoKey) private var autoSkipIntro = false
+    /// 网速撑不住原画时放小一点的（ExternalEase）：没动过的是开着
+    @AppStorage(ExternalEase.key) private var autoEase = true
     /// 流畅插帧（Core/FrameInterpolation.swift）：关闭 / 自研引擎 / 仅系统插帧；诊断小字；HDR 实验项
     @AppStorage(FrameInterpolation.key) private var interpolationMode = FrameInterpolation.Mode.off.rawValue
     @AppStorage(FrameInterpolation.diagnosticsKey) private var interpolationDiagnostics = FrameInterpolation.Diagnostics.off.rawValue
@@ -448,7 +452,7 @@ struct AccountView: View {
                         .dsSoftTopEdge()
                         .blurPopPage()
                 } label: {
-                    AccountRow(icon: "sparkles.rectangle.stack", title: "Cuven Smart Library", subtitle: "WebDAV · Emby · Jellyfin") { AccountChevron() }
+                    AccountRow(icon: "sparkles.rectangle.stack", title: "Cuven Smart Library", subtitle: "Emby · Jellyfin · Plex · WebDAV") { AccountChevron() }
                 }
                 .buttonStyle(AccountRowPress())
                 .accessibilityIdentifier("account-servers")
@@ -516,6 +520,25 @@ struct AccountView: View {
                     .labelsHidden()
                     .accessibilityHint(L("一集播完后自动播放下一集"))
                     .tint(.green)
+            }
+            // 片头的标记是用户自己的服务器给的，片库的影片没有：没加过这样的服务器，开了也没有用，不列
+            if ExternalStore.shared.servers.contains(where: { $0.kind.isMediaServer }) {
+                AccountDivider()
+                AccountRow(icon: "forward", title: L("自动跳过片头"), subtitle: L("自动跳过片头和前情提要")) {
+                    Toggle(L("自动跳过片头"), isOn: $autoSkipIntro)
+                        .labelsHidden()
+                        .accessibilityHint(L("自动跳过片头和前情提要"))
+                        .tint(.green)
+                        .accessibilityIdentifier("account-skip-intro")
+                }
+                AccountDivider()
+                AccountRow(icon: "dial.low", title: L("自动降低画质"), subtitle: L("网络较慢时播放较低的画质")) {
+                    Toggle(L("自动降低画质"), isOn: $autoEase)
+                        .labelsHidden()
+                        .accessibilityHint(L("网络较慢时播放较低的画质"))
+                        .tint(.green)
+                        .accessibilityIdentifier("account-auto-ease")
+                }
             }
             AccountDivider()
             // 流畅插帧（用户要求「自研管线和思路，最大化利用插帧」；「仅系统插帧」是先做的那一版，留着对比）：整行是一颗系统弹出菜单

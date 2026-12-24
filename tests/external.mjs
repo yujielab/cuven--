@@ -4,7 +4,7 @@
 // 查的是：TS、AVI、WMV… 由引擎拆的那条路，登录（Basic、Digest）、口令不外泄、跳到网盘直链、传一半断掉、原文件和放出来的一帧不差、外挂字幕、拖动进度、服务器转码那条路的字幕。
 // 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书、几种音轨、大文件读得慢时按不按得住：这些 Linux 上没有。
 // 各家服务器的目录、认名字、Emby / Jellyfin 的接口、MKV 和 MP4 的细节各有自己的测试。没有 swiftc 或 ffmpeg 就跳过。
-//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / discs / copies / tracks / online / refused：只查引擎、光盘镜像、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
+//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / discs / copies / tracks / online / refused / heads / ahead：只查引擎、光盘镜像、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
 //   CUVENTX_LIB：libCuvenTx.a 在哪个目录（ios/Vendor/CuvenTx/build.sh 编的，Mac 上 CUVENTX_SLICES=macosx），有就连本机转音轨一起查
 //   CUVENVX_LIB：libCuvenVx.a 在哪个目录（ios/Vendor/CuvenVx/build.sh，同上），有就连 TS、AVI、WMV… 一起查
 import crypto from 'node:crypto';
@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { Dav } from './external/dav.mjs';
 import { WORDS, sup } from './external/caption.mjs';
 import * as Disc from './external/disc.mjs';
+import { ahead } from './external/ahead.mjs';
 
 const MAC = process.platform === 'darwin', LIB = process.env.CUVENTX_LIB && path.resolve(process.env.CUVENTX_LIB), VX = process.env.CUVENVX_LIB && path.resolve(process.env.CUVENVX_LIB);
 const HERE = path.dirname(fileURLToPath(import.meta.url)), EXT = path.join(HERE, '../ios/Cuven/External');
@@ -319,7 +320,8 @@ async function digest() {
 
 // ── 跳到网盘直链：口令不跟过去；直链用几次就作废，要回来重新拿 ──
 async function redirect() {
-  const app = new App(), dav = await new Dav(FILES, { cdn: true }).listen(), t = '网盘直链';
+  // 文件头留着不再去要以后，总共要的次数少了：直链用两次就作废，才真的碰得上
+  const app = new App(), dav = await new Dav(FILES, { cdn: true, uses: 2 }).listen(), t = '网盘直链';
   const f = await enter(app, dav, t);
   const o = await plays(app, dav, f.mkv, 'mkv', t);
   await plays(app, dav, f.mp4, 'mp4', t);
@@ -468,7 +470,9 @@ async function relay() {
   const net = await new Finder({ late: 1, subs: [MAIN], texts: { '': vttOf(NET) } }).listen();
   const o = await app.ask('raw', { transcode: `${base}/videos/7/master.m3u8?k=ts&ApiKey=${secret}`, headers: { 'X-Emby-Token': secret }, duration: 36, subtitles: [{ url: `${base}/en.srt`, ext: 'srt', lang: 'en' }], online: { url: net.url, tmdb: 5, name: 'a.WEB-DL.mkv' } });
   const l = media_((await get(o.url)).text), c = await cues(new URL(l[0].URI, o.url).href);
-  ok(l.map(x => `${x.LANGUAGE} ${x.NAME} ${x.DEFAULT}`).join() === 'zh-Hans 简体中文-(智能) YES,en 英语（备用） NO' && near(c.cues, NET) && Math.abs(c.clock - 900_000) <= 9000, '转码：在线字幕也列、时间跟着画面', [l, c.clock, c.cues.slice(0, 2)]);
+  ok(l.map(x => `${x.LANGUAGE} ${x.NAME} ${x.DEFAULT}`).join() === 'zh-Hans 简体中文-(智能) YES,en 英语（备用） NO,mul 简体中文 + English NO' && near(c.cues, NET) && Math.abs(c.clock - 900_000) <= 9000, '转码：在线字幕也列、时间跟着画面', [l, c.clock, c.cues.slice(0, 2)]);
+  const both = await cues(new URL(l[2].URI, o.url).href);
+  ok(both.cues.length === NET.length && both.cues.every((x, i) => Math.abs(x[0] - NET[i][0]) < 0.01 && x[2].startsWith(NET[i][2])) && both.cues.filter(x => /\nThis is what they said/.test(x[2])).length > 12 && Math.abs(both.clock - 900_000) <= 9000, '转码：两种语言并成的那条', [both.clock, both.cues.slice(0, 3)]);
   ok(JSON.stringify(net.lists[0].q) === JSON.stringify({ kind: 'movie', id: '5', dur: '36', rel: 'web' }) && net.gets.length === 2, '转码：按编号、片长找', net.log.map(e => e.q));
   net.close();
   ok(seen.every(e => e.token === secret), '转码：令牌放在请求头里', seen.filter(e => e.token !== secret).slice(0, 3));
@@ -477,6 +481,57 @@ async function relay() {
   ok(blank.length > 1, '转码：最后一段头一次是空的，等一下再要', blank);
   if (process.env.EXTERNAL_LOUD) console.log('转码：服务器收到', seen.length, '次请求，只要一截的', JSON.stringify(seen.filter(e => e.range).map(e => [path.basename(e.url.split('?')[0]), e.range])));
   app.end(); s.closeAllConnections(); s.close();
+}
+
+// ── MP4 的文件头：看过一遍就留着，播放器来要、再打开时都不再去要 ──
+async function heads() {
+  const app = new App(), log = [], files = {}, md5 = b => crypto.createHash('md5').update(b).digest('hex'), whole = async u => md5((await get(u)).b);
+  const span = async (u, range) => { const r = await fetch(u, { signal: limit(), headers: { range } }); return { b: Buffer.from(await r.arrayBuffer()), size: +r.headers.get('content-range').split('/')[1] }; };
+  const s = http.createServer((q, r) => {
+    const f = files[path.basename(q.url)], n = f.length, m = /bytes=(\d+)-(\d*)/.exec(q.headers.range || ''), a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], n - 1) : n - 1;
+    const e = { a, sent: 0 }; log.push(e);
+    r.writeHead(m ? 206 : 200, { 'accept-ranges': 'bytes', 'content-length': b - a + 1, ...(m && { 'content-range': `bytes ${a}-${b}/${n}` }) });
+    r.end(f.subarray(a, b + 1)); e.sent = b - a + 1;
+  });
+  await new Promise(r => s.listen(0, '127.0.0.1', r));
+  // moov 在前、在后；要修（hev1）、不用修；moov 比开头那一截（64 KB、512 KB）大的
+  const film = fs.readFileSync(at('film.mp4')), box = (t, n) => { const b = Buffer.alloc(n); b.writeUInt32BE(n); b.write(t, 4); return b; };
+  const top = []; for (let o = 0; o < film.length;) { const n = film.readUInt32BE(o); top.push({ t: film.toString('latin1', o + 4, o + 8), at: o, n }); o += n; }
+  const moov = top.find(x => x.t === 'moov'), own = film.subarray(moov.at, moov.at + moov.n), fine = Buffer.from(own); fine.write('hvc1', fine.indexOf('hev1'), 'latin1');
+  // 把 moov 撑大：末尾垫一个 free 盒子
+  const fat = Buffer.concat([own, box('free', 700_000)]); fat.writeUInt32BE(fat.length);
+  const swap = m => Buffer.concat([film.subarray(0, moov.at), m, film.subarray(moov.at + moov.n)]);
+  Object.assign(files, { 'tail.mp4': film, 'fine.mp4': swap(fine), 'fat.mp4': swap(fat) });
+  await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', at('film.mp4'), '-c', 'copy', '-movflags', '+faststart', at('front.mp4')]);
+  files['front.mp4'] = fs.readFileSync(at('front.mp4'));
+  for (const n of Object.keys(files)) {
+    const url = `http://127.0.0.1:${s.address().port}/${n}`, size = files[n].length;
+    const plain = await app.ask('raw', { url }), want = await whole(plain.url);
+    let o = await app.ask('raw', { url, size, notes: true });
+    const seen = (await get(plain.url)).b, m = seen.indexOf('moov') - 4, e = m + seen.readUInt32BE(m);
+    // 播放器开头这么问：前两个字节（看多大），再要 moov
+    log.length = 0;
+    const two = await span(o.url, 'bytes=0-1'), back = await span(o.url, `bytes=${m}-${e - 1}`);
+    ok(two.size === seen.length && back.b.equals(seen.subarray(m, e)) && log.length === 0, `${n}：播放器来要文件头，从手上给`, log);
+    ok(await whole(o.url) === want, `${n}：整份一个字节不差`);
+    log.length = 0;
+    o = await app.ask('raw', { url, size, notes: true });
+    ok(o.how && log.length === 0, `${n}：再打开，一个请求都不发`, [o, log]);
+    ok(await whole(o.url) === want, `${n}：再打开也一个字节不差`);
+    // 服务器没说多大的：读一次开头，知道多大以后还是用存着的
+    log.length = 0;
+    await app.ask('raw', { url, notes: true });
+    ok(log.length === 1, `${n}：不知道多大的只问开头一次`, log);
+  }
+  // 服务器还没扫到、文件其实换过了：真去读时认得出来，丢掉记着的，再打开照新的放
+  const url = `http://127.0.0.1:${s.address().port}/fine.mp4`, size = files['fine.mp4'].length;
+  files['fine.mp4'] = Buffer.concat([files['front.mp4'], box('free', 4096)]);
+  let o = await app.ask('raw', { url, size, notes: true });
+  await get(o.url).catch(() => {});
+  o = await app.ask('raw', { url, size, notes: true });
+  const now = await app.ask('raw', { url });
+  ok(o.how && await whole(o.url) === await whole(now.url), '文件换过了：再打开照新的放', o);
+  s.close(); s.closeAllConnections?.();
 }
 
 // ── 字幕、音轨、章节、m3u8（取不到的字幕只问一次、忙的隔一会儿再来、.sup、换音轨、转发 .strm 指到的列表） ──
@@ -548,7 +603,8 @@ async function tracks() {
   for (let i = 0; i < 9; i++) delay[`m${i}.srt`] = 1300;
   let t0 = Date.now(), o = await app.ask('raw', { url: dav.address + '/a.mp4', subtitles: [...Array(8).keys()].map(i => sub(`m${i}.srt`, ['fr', 'en', 'zh-Hant', 'de', 'zh-Hans', 'it', 'es', 'ja'][i])) });
   const spent = Date.now() - t0, probe = async u => JSON.parse((await sh('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', u])).out).streams.filter(x => x.codec_type === 'subtitle').length;
-  ok(hits.slice(0, 4).map(h => h.n).join() === 'm4.srt,m2.srt,m1.srt,m0.srt' && most === 2, 'MP4：默认的先取，再繁体、英文，一次两条', [hits.map(h => h.n), most]);
+  // 头两条是一起发的，谁先到不一定
+  ok(hits.slice(0, 2).map(h => h.n).sort().join() === 'm2.srt,m4.srt' && hits.slice(2, 4).map(h => h.n).join() === 'm1.srt,m0.srt' && most === 2, 'MP4：默认的先取，再繁体、英文，一次两条', [hits.map(h => h.n), most]);
   const first = await probe(o.url);
   ok(spent < 5500 && first >= 4 && first < 8, 'MP4：最多等四秒', [spent, first]);
   await sleep(2500);
@@ -615,7 +671,29 @@ async function tracks() {
   o = await app.ask('raw', { url: base + '/plain.m3u8', list: true, duration: 36, subtitles: [sub('zh.srt', 'zh-Hans')] });
   const l = media_((await get(o.url)).text), c = await (async () => { await packets(o.url); return cues(new URL(l[0].URI, o.url).href); })();
   ok(l.length === 1 && near(c.cues, LINES) && Math.abs(c.clock - 900_000) <= 9000, 'm3u8：只有一层列表的，外挂字幕照样有，时间跟着画面', [l, c.clock, c.cues.slice(0, 2)]);
-  app.end(); dav.close(); for (const x of [s, far]) { x.closeAllConnections(); x.close(); }
+
+  // 接着放的，主列表里写上从哪一秒起；别处的列表自己写了的照它的，不写第二行（写两行播放器整个不认）。
+  // 转码的一段段地来：时间花在等它转出来的，是服务器转不过来；花在传的，是网慢。刚开始转那一下总要等，不算
+  const calm = http.createServer(async (q, r) => {
+    const u = new URL(q.url, 'http://x'), how = u.searchParams.get('how') ?? '', n = +/(\d)\.ts$/.exec(u.pathname)?.[1];
+    if (u.pathname === '/master.m3u8') return r.end(`#EXTM3U\n${how === 'own' ? '#EXT-X-START:TIME-OFFSET=2\n' : ''}#EXT-X-STREAM-INF:BANDWIDTH=1000000\nv.m3u8?how=${how}\n`);
+    if (u.pathname === '/v.m3u8') return r.end('#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n' + [0, 1, 2, 3].map(i => `#EXTINF:3,\n${i}.ts?how=${how}\n`).join('') + '#EXT-X-ENDLIST\n');
+    if (how === 'server' || n === 0) await sleep(1300);
+    r.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': '4000' });
+    for (let i = 0; i < 4; i++) { r.write(Buffer.alloc(1000)); if (how === 'net') await sleep(400); }
+    r.end();
+  });
+  const from = await new Promise(r => calm.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${calm.address().port}`)));
+  const begins = async (kind, how) => { const o = await app.ask('raw', { ...kind, duration: 36 }); return [...(await get(o.url + '?t=12.500')).text.matchAll(/^#EXT-X-START:TIME-OFFSET=(.*)$/gm)].map(x => x[1]).join(); };
+  ok(await begins({ transcode: from + '/master.m3u8' }) === '12.500' && await begins({ url: from + '/master.m3u8', list: true }) === '12.500' && await begins({ url: from + '/master.m3u8?how=own', list: true }) === '2', '从哪一秒起：只写一行');
+  const lates = await Promise.all(['server', 'net', 'fine'].map(async how => {
+    const o = await app.ask('raw', { transcode: `${from}/master.m3u8?how=${how}`, duration: 12 }), l = await list((await list(o.url))[0]), out = [];
+    for (const u of l) { await get(u); out.push((await app.ask('late', { token: o.token })).late); }
+    return out.join();
+  }));
+  ok(lates.join('|') === 'false,false,true,true|false,false,false,false|false,false,false,false', '服务器转不过来，还是网慢', lates);
+
+  app.end(); dav.close(); for (const x of [s, far, calm]) { x.closeAllConnections(); x.close(); }
 }
 
 // ── 本机转成 AC-3 的音轨：声音和原文件对得上，段和段接得严 ───────
@@ -1172,6 +1250,47 @@ async function online() {
   s.close(); d2.close(); app.end(); dav.close();
 }
 
+/** 两种语言并成一条：影片里的两条、一条在里一条在外；跨着分段的那句两段里一样；没人选就不去取；时间对不上的只给中文 */
+async function duet() {
+  const app = new App(), unit = await app.ask('unit');
+  ok(unit.passed > 50 && !unit.wrong?.length, '并字幕、对编号的小函数', unit.error ?? unit.wrong);
+  // 每两秒一句，正好压着分段的边
+  const say = Array.from({ length: 30 }, (_, i) => [i * 2 + 0.3, i * 2 + 2.1]);
+  const zh = say.map(([a, b], i) => [a, b, `第 ${i + 1} 句：这是说话的内容`]), en = say.map(([a, b], i) => [a + 0.2, b + 0.1, `This is line number ${i + 1}`]);
+  fs.writeFileSync(at('duo.zh.srt'), srt(zh)); fs.writeFileSync(at('duo.en.srt'), srt(en)); fs.writeFileSync(at('duo.far.srt'), srt(zh.map(([a, , t]) => [a + 1.92, a + 2.18, t])));
+  const r = await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24', '-f', 'lavfi', '-i', 'sine=440:sample_rate=48000', '-i', at('duo.en.srt'), '-i', at('duo.zh.srt'), '-t', '62', '-map', '0:v', '-map', '1:a', '-map', '2:s', '-map', '3:s',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '48', '-c:a', 'aac', '-c:s', 'srt', '-metadata:s:a:0', 'language=eng', '-metadata:s:s:0', 'language=eng', '-metadata:s:s:1', 'language=chi', '-metadata:s:s:1', 'title=简体', at('duo-raw.mkv')]);
+  // 索引里要写着每句字幕在哪儿：mkvmerge 才写
+  const m = r.code ? r : await sh('mkvmerge', ['-q', '-o', at('duo.mkv'), at('duo-raw.mkv')]), one = m.code ? m : await sh('mkvmerge', ['-q', '-o', at('duo-en.mkv'), '-s', '2', at('duo-raw.mkv')]);
+  if (m.code === 'ENOENT') { app.end(); return; }
+  ok(m.code === 0 && one.code === 0, '双语：样片做得出来', [m.err, m.out, one.out]);
+  const dav = await new Dav({ 'both.mkv': at('duo.mkv'), 'en.mkv': at('duo-en.mkv'), 'zh.srt': at('duo.zh.srt'), 'far.srt': at('duo.far.srt'), 'en.srt': at('duo.en.srt'), 'film.mp4': at('film.mp4') }, { auth: 'none' }).listen();
+  const menu = async u => media_((await get(u)).text), sub = (n, lang) => ({ url: `${dav.address}/${n}`, ext: 'srt', lang }), names = l => l.map(s => `${s.LANGUAGE} ${s.NAME} ${s.DEFAULT}`).join();
+  const whole = c => c.length === 30 && c.every((x, i) => Math.abs(x[0] - zh[i][0]) < 0.01 && Math.abs(x[1] - zh[i][1]) < 0.01 && x[2] === `${zh[i][2]}\n${en[i][2]}`);
+  let o = await app.ask('raw', { url: dav.address + '/both.mkv' }), l = o.error ? [] : await menu(o.url);
+  ok(names(l) === 'en 英语 NO,zh-Hans 简体 YES,mul 简体中文 + English NO', '双语：影片里的两条', o.error ?? l);
+  let c = l[2] ? (await cues(new URL(l[2].URI, o.url).href)).cues : [];
+  ok(whole(c), '双语：时间照中文的，中文在上，跨段的两段里一样', c.slice(0, 4));
+  o = await app.ask('raw', { url: dav.address + '/en.mkv', subtitles: [sub('zh.srt', 'zh-Hans')] }); l = o.error ? [] : await menu(o.url);
+  ok(names(l) === 'en 英语 NO,zh-Hans 简体中文 YES,mul 简体中文 + English NO', '双语：一条在影片里，一条在旁边', o.error ?? l);
+  ok(!dav.log?.some(e => /zh\.srt/.test(e.url ?? e.path ?? '')), '双语：没人选就不去取');
+  c = l[2] ? (await cues(new URL(l[2].URI, o.url).href)).cues : [];
+  ok(whole(c), '双语：里外各一条', c.slice(0, 4));
+  o = await app.ask('raw', { url: dav.address + '/en.mkv', subtitles: [{ ...sub('far.srt', 'zh-Hans') }] }); l = o.error ? [] : await menu(o.url);
+  c = l[2] ? (await cues(new URL(l[2].URI, o.url).href)).cues : [];
+  ok(l.length === 3 && c.length > 25 && c.every(x => /^第 \d+ 句：这是说话的内容$/.test(x[2])), '双语：时间对不上的只给中文', [l.length, c.slice(0, 3)]);
+  // MP4：两份都在手上了才有
+  o = await app.ask('raw', { url: dav.address + '/film.mp4', subtitles: [sub('zh.srt', 'zh-Hans'), sub('en.srt', 'en')] });
+  const s = JSON.parse((await sh('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', o.url])).out || '{}').streams?.filter(x => x.codec_type === 'subtitle').map(x => x.tags?.language) ?? [];
+  const t = (await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', o.url, '-map', '0:s:2', '-f', 'srt', '-'])).out;
+  ok(s.join() === 'zho,eng,mul' && /第 1 句：这是说话的内容\r?\nThis is line number 1/.test(t), '双语：MP4 多一条轨', o.error ?? [s, t.slice(0, 200)]);
+  app.end(); dav.close();
+}
+
+const reading = () => ahead({ App, ok, sh, at, get, VX });
+if (process.env.EXTERNAL_ONLY === 'ahead') { await part(reading); finish(); }
+if (process.env.EXTERNAL_ONLY === 'duet') { await part(duet); finish(); }
+if (process.env.EXTERNAL_ONLY === 'heads') { await part(heads); finish(); }
 if (process.env.EXTERNAL_ONLY === 'tracks') { await part(tracks); finish(); }
 if (process.env.EXTERNAL_ONLY === 'online') { await part(online); finish(); }
 if (process.env.EXTERNAL_ONLY === 'refused') { await part(refused); finish(); }
@@ -1181,6 +1300,9 @@ if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await Promise.all([rough, odd, post, relay, online, refused].map(part));
   await part(kept);
   await part(tracks);
+  await part(duet);
+  await part(heads);
+  await part(reading);
   if (LIB) await part(sound);
 }
 if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') { await part(engine); await part(discs); } await part(engineKept); }

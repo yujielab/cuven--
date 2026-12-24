@@ -1,0 +1,139 @@
+// 音轨、字幕：亲手选过的一部一部记着（TrackMemory），播放器里的「跳过片头」「自动跳过片头」（PlayerSkip）
+export default ({ read, code, cut, ok, swift }) => {
+  const prefs = code('Cuven/Core/TrackPrefs.swift'), player = code('Cuven/Core/Player.swift'), skip = code('Cuven/UI/Player/PlayerSkip.swift'), memory = read('Cuven/Core/TrackMemory.swift');
+
+  swift.push([null, `
+    func a(_ tag: String, _ name: String = "", _ m: TrackLabel.Marks = .init()) -> TrackLabel { TrackLabel(tag: tag, name: name, audio: true, m) }
+    func s(_ tag: String, _ name: String = "", _ m: TrackLabel.Marks = .init()) -> TrackLabel { TrackLabel(tag: tag, name: name, audio: false, m) }
+    // 认是哪一种
+    same([a("zh", "国语 · 5.1"), a("zh", "粤语"), a("yue"), a("chi", "台配"), a("cmn-TW"), a("eng"), a("und", "原声")].map(\\.lang), ["zh", "yue", "yue", "zh-TW", "zh-TW", "en", ""], "音轨的语言")
+    same([s("zh-Hans"), s("zh", "繁體"), s("chi", "简体中文"), s("zh_HK"), s("zh"), s("yue-Hans"), s("zh-Hans", "粤语（简体）"), s("mul", "繁体中文 + English"), s("eng")].map(\\.lang), ["zh-Hans", "zh-Hant", "zh-Hans", "zh-Hant", "zh", "yue-Hans", "yue-Hans", "zh-Hant", "en"], "字幕的语言")
+    same([a("en", "Director's Commentary"), a("en", "", .init(described: true)), a("en", "", .init(auxiliary: true)), a("en")].map(\\.kind), [.commentary, .described, .commentary, nil], "音轨：评论、口述影像")
+    same([s("en", "SDH"), s("en", "", .init(hearing: true)), s("en", "", .init(forced: true)), s("en", "英语（强制）"), s("zh-Hans", "简英双语"), s("mul", "简体中文 + English"), s("en", "Success")].map(\\.kind), [.hearing, .hearing, .forced, .forced, .dual, .dual, nil], "字幕：听障、强制、双语；词里碰巧有 cc 的不算")
+    // 换一集找同一种
+    same(a("ja", "日语").best([a("en"), a("ja", "解说"), a("ja", "日语 · 2.0"), a("ja", "日语")]), 3, "同名的先")
+    same(a("ja", "日语").best([a("en"), a("ja", "评论"), a("ja", "日语 · 2.0")]), 2, "没有同名的：同语言，不要评论")
+    same(a("en", "Commentary").best([a("en", "English"), a("ja")]), nil, "选过评论音轨，这一集没有：不硬凑")
+    same(a("yue").best([a("zh", "国语"), a("zh", "粤语 5.1")]), 1, "粤语")
+    same(a("yue").best([a("zh", "国语")]), nil, "粤语不拿国语顶")
+    same(a("und", "原声").best([a("und", "国配"), a("und", "原声")]), 1, "没写语言的只认名字")
+    same(a("und").best([a("und")]), nil, "什么都没写的不认")
+    same(s("zh-Hans").best([s("zh-Hant"), s("zh"), s("en")]), 1, "简体：没写简繁的也行，繁体不行")
+    same(s("zh-Hans").best([s("zh-Hant"), s("en")]), nil, "只有繁体：照首选项")
+    same(s("en", "SDH").best([s("en", "", .init(forced: true)), s("en")]), 1, "听障的没有：普通的")
+    same(s("mul", "简体中文 + English").best([s("en"), s("zh-Hans"), s("mul", "简体中文 + 日本語")]), 2, "并成的那条")
+    same(s("mul", "简体中文 + English").best([s("en"), s("zh-Hans")]), 1, "这一集凑不成双语：中文那条")
+    // 记几百部
+    var b = TrackBook()
+    b.change(["tv1", "ext:a/tv/9"], now: 1) { $0.audio = a("ja") }
+    same(b.choice(["ext:a/tv/9"])?.audio?.lang, nil, "只记在准的那个名下")
+    same(b.choice(["tv1"])?.audio?.lang, "ja", "记住了")
+    b.change(["ext:a/tv/9"], now: 1) { $0.off = true }
+    b.change(["tv2", "ext:a/tv/9"], now: 2) { $0.audio = a("en") }
+    same([b.choice(["tv2"])?.off, b.choice(["ext:a/tv/9"])?.off], [true, nil], "后来才认出编号：以前按路径记的搬过去")
+    b.change(["tv1"], now: 3) { $0.audio = nil }
+    same(b.choice(["tv1"]), nil, "选回首选项那条：忘掉")
+    b.change([], now: 3) { $0.off = true }
+    for i in 0..<400 { b.change(["m\\(i)"], now: Double(10 + i)) { $0.off = true } }
+    same(b.list.count, TrackBook.limit, "最多记这么多")
+    same([b.choice(["tv2"]) == nil, b.choice(["m99"]) == nil, b.choice(["m399"])?.off == true], [true, true, true], "丢最早的")
+    b.change(["ext:a/7"], now: 999) { $0.off = true }
+    b.drop(prefix: "ext:a/")
+    same(b.choice(["ext:a/7"]), nil, "移除了那台服务器")
+    let again = (try? JSONEncoder().encode(b)).flatMap { try? JSONDecoder().decode(TrackBook.self, from: $0) }
+    same(again, b, "存得下、读得回")
+  `, `${cut(memory, 'struct TrackLabel')}
+${cut(memory, 'struct TrackChoice')}
+${cut(memory, 'struct TrackBook')}
+enum TrackPrefs {
+${cut(prefs, 'static func canonical(')}
+${prefs.slice(prefs.indexOf('    private static let iso639_2'), prefs.indexOf('    ]\n', prefs.indexOf('    private static let iso639_2')) + 6)}
+}
+enum ExternalTongue {
+${cut(code('Cuven/External/ExternalText.swift'), 'static func isDual(')}
+}`]);
+
+  // 系统、App 自己换的，一起看里换的，不当成人选的
+  const watch = code('Cuven/Core/TrackWatch.swift');
+  ok(/guard armed else \{ return \}/.test(watch) && /guard !isBusy\(\)/.test(watch), '放起来以后才看；重连、一起看时变了不记');
+  ok(/trackWatch\.isBusy = .*recovering.*reloadTask != nil.*WatchParty\.shared\.inRoom/.test(player), '什么时候不算人选的');
+  ok(/trackWatch\.stop\(flush: true\)[\s\S]{0,400}TrackMemory\.shared\.begin\(trackKeys\(req\)\)/.test(cut(player, 'private func begin(')) || cut(player, 'private func begin(').indexOf('trackWatch.stop(flush: true)') < cut(player, 'private func begin(').indexOf('TrackMemory.shared.begin('), '换集：先把上一集刚选的记完，再换到这一集名下');
+  ok(/isExtra\(req\.path\)/.test(cut(player, 'private func trackKeys(')), '预告片、花絮不记');
+  ok(/TrackMemory\.shared\.forgetAll\(\)/.test(cut(code('Cuven/Core/Account.swift'), 'private func clearLocal(')), '退出登录就清掉');
+  ok(/TrackMemory\.shared\.forget\(server: id\)/.test(cut(code('Cuven/External/ExternalStore.swift'), 'func remove(')), '移除服务器：它的那几部不留');
+  const sync = code('Cuven/Core/CloudSync.swift');
+  ok(!/cuven_track_choices|auto_skip_intro/.test(sync), '记着的、自动跳过片头都只在这台设备上');
+
+  // 自动跳过片头
+  ok(/AppStorage\(PlayerSkip\.autoKey\) private var autoSkipIntro = false/.test(code('Cuven/UI/AccountView.swift')), '默认关着');
+  const check = cut(skip, 'func check(');
+  ok(/bool\(forKey: Self\.autoKey\), !WatchParty\.shared\.inRoom/.test(check) && check.indexOf('isInPictureInPicture') < check.indexOf('auto.skip'), '一起看里不自己跳；看不见「返回片头」的地方也不跳');
+
+  // 小窗里放着、点了别的又不要了：小窗里那一部是哪种、从哪儿来的都换回来
+  const begin = cut(player, 'private func begin('), drop = cut(player, 'private func cancelLoading(');
+  ok(begin.indexOf('aside = (cur.path, external, source') > 0 && begin.indexOf('aside = (cur.path') < begin.indexOf('external = ExternalPath.isExternal(req.path)'), '点了别的：清掉以前先留着');
+  ok(drop.indexOf('(external, source, serverConvert, bypassPrecache) = ') > 0 && drop.indexOf('trackWatch.follow(') < drop.indexOf('observe(item)') && drop.indexOf('PlayerSkip.shared.follow(') < drop.indexOf('observe(item)'), '不要了：换回来再接着看它');
+  ok(/aside = nil/.test(cut(player, 'private func show(')), '换上了就不留');
+  // 靠手上存着的放到片尾、那会儿没有网：下一集、下一季等网回来再问
+  ok(/prefetchTask == nil, asks\(next\.path\)/.test(player) && /seasonAsked != cur\.path, asks\(cur\.path\)/.test(player), '没有网时不问，不然网回来也不再问');
+
+  // 被别的设备遥控着：正在换片、重新接的那一会儿里说的也算数，不动手上马上要换掉的那一部
+  swift.push([null, `
+    let c = Remote()
+    func now(_ path: String, _ s: Remote.Item.S = .readyToPlay) { c.reset(); c.current = PlayRequest(path: path); c.beganPath = path; c.player = Remote.Player(.init(s)); c.observedItem = c.player!.currentItem; c.startedPlaying = true }
+    now("ext:a/1"); c.player!.timeControlStatus = .playing
+    c.obey(.seek(300), from: "a"); c.obey(.pause, from: "a"); c.obey(.seek(9), from: "b")
+    same([c.player!.at, c.resumeOverride], [300, nil], "放着时：跳就是跳，别的服务器说的不听"); same(c.player!.timeControlStatus, .paused, "停")
+    c.obey(.toggle, from: "a"); same(c.player!.timeControlStatus, .playing, "接着放")
+    // 点名了下一部，片源还没挂上
+    now("ext:a/1"); (c.beganPath, c.observedItem, c.startedPlaying) = ("ext:a/2", nil, false)
+    c.obey(.seek(700), from: "a"); c.obey(.resume, from: "a"); c.obey(.toggle, from: "a")
+    same([c.player!.at, c.resumeOverride], [0, 700], "正在换片：上一部不动，新的从那儿放起"); same(c.player!.timeControlStatus, .paused, "上一部不出声")
+    // 挂上了，还没准备好
+    now("ext:a/2", .unknown); (c.startedPlaying, c.pendingSeek) = (false, 100)
+    c.obey(.seek(700), from: "a"); c.obey(.pause, from: "a")
+    same([c.player!.at, c.pendingSeek], [0, 700], "准备好了跳到新说的那一处"); same(c.holdPaused, false, "还没开播的不停：加载画面收不起来")
+    // 正在重新接
+    now("ext:a/1", .failed); (c.recovering, c.reloadTask, c.resumeOverride) = (true, Task {}, 50)
+    c.obey(.seek(700), from: "a"); c.obey(.pause, from: "a")
+    same([c.resumeOverride], [700], "正在重新接：接上以后从新说的那一处放"); same(c.recoverWantsPlay, false, "接上以后停着")
+    c.obey(.toggle, from: "a"); same(c.recoverWantsPlay, true, "又说接着放")
+    // 分成两段的，放着第二段
+    now("ext:a/1p2"); c.current!.part = FilmPart(before: 3600)
+    c.obey(.seek(600), from: "a"); same(c.player!.at, 600, "第二段在服务器上是另一个条目：说的就是这一段里的")
+    now("ext:a/9"); (c.beganPath, c.observedItem) = ("ext:a/split", nil)
+    c.obey(.seek(4000), from: "a"); same(c.resumeOverride, nil, "还不知道从哪一段放起的不管")
+    MaintenanceLock.shared.isUp = true
+    now("ext:a/1"); c.player!.timeControlStatus = .playing
+    c.obey(.pause, from: "a"); same(c.player!.timeControlStatus, .playing, "整屏锁着：遥控不听")
+    MaintenanceLock.shared.isUp = false
+  `, `struct FilmPart { var before: Double }
+struct PlayRequest { var path: String, part: FilmPart? = nil }
+enum EmbyClient { enum RemoteOrder { case pause, resume, toggle, stop, seek(Double) } }
+enum ExternalPath { static func server(of p: String) -> String? { p.hasPrefix("ext:") ? String(p.dropFirst(4).prefix { $0 != "/" }) : nil } }
+@MainActor final class ExternalStore { static let shared = ExternalStore(); func isSplit(_ p: String) -> Bool { p.hasSuffix("split") } }
+@MainActor final class WatchParty { static let shared = WatchParty(); var inRoom = false }
+@MainActor final class MaintenanceLock { static let shared = MaintenanceLock(); var isUp = false }
+struct CMTime { static let zero = CMTime(seconds: 0, preferredTimescale: 1); var seconds: Double; init(seconds: Double, preferredTimescale: Int32) { self.seconds = seconds } }
+@MainActor final class Remote {
+    final class Item { enum S { case unknown, readyToPlay, failed }; var status: S; init(_ s: S) { status = s } }
+    @MainActor final class Player {
+        enum S { case paused, playing }
+        var currentItem: Item?, timeControlStatus = S.paused, at = 0.0
+        init(_ i: Item) { currentItem = i }
+        func play() { timeControlStatus = .playing }
+        func pause() { timeControlStatus = .paused }
+        func seek(to t: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime, completionHandler: @escaping @Sendable (Bool) -> Void) { at = t.seconds }
+    }
+    final class Screen { var presentingViewController: Int?; func dismiss(animated: Bool) {} }
+    var player: Player?, controller: Screen?, current: PlayRequest?, beganPath: String?, observedItem: Item?, reloadTask: Task<Void, Never>?
+    var gaveUp = false, startedPlaying = false, recovering = false, recoverWantsPlay = true, holdPaused = false, pendingSeek: Double?, resumeOverride: Double?
+    func reset() { (reloadTask, recovering, recoverWantsPlay, holdPaused, pendingSeek, resumeOverride) = (nil, false, true, false, nil, nil) }
+    func saveProgress() {}
+    func plog(_ s: String) {}
+${cut(player, 'func obey(')}
+}`]);
+  const summon = cut(player, 'func summoned(');
+  ok(summon.indexOf('resumeOverride = e.position') > summon.indexOf('resume(e, model: model)'), '叫它放的就是手上这一部：从说的那一处放，不被现在的位置盖掉');
+  ok(/onFetching = \{ \[weak self\] path, on in\s*guard let self, self\.beganPath == path/.test(player), '头一次打开、片源还没挂上时，也说正在下载到此设备');
+};

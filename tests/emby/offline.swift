@@ -77,6 +77,9 @@ enum Offline {
         addresses()
         await identify()
         await signIn()
+        await codes()
+        await rows()
+        arranged()
         await account()
         lenient()
         for kind in [ExternalKind.jellyfin, .emby] { await recorded(kind, dir) }
@@ -324,6 +327,118 @@ enum Offline {
         func lines(_ r: Fake.Reply) async -> String { await client(.emby, Fake { $0.line == "GET /emby/System/Ext/ServerDomains" ? r : nil }).domains().map { "\($0.name)=\($0.url)" }.joined(separator: " ") }
         same([await lines(Fake.Reply(["data": [["name": "甲", "url": "https://a.example.com"], ["name": "没有地址"], ["url": "b.example.com:8096"]], "ok": true])), await lines(Fake.Reply(["https://c.example.com"])), await lines(Fake.Reply("<html>")), await lines(Fake.Reply("", 404))],
              ["甲=https://a.example.com =b.example.com:8096", "=https://c.example.com", "", ""], "服务器自己列的线路")
+    }
+
+    // MARK: 播放列表、推荐、随机、换着次序排
+
+    private static func rows() async {
+        func ask(_ kind: ExternalKind, _ root: ExternalRoot, _ sort: ExternalSort, _ reversed: Bool = false) async -> String {
+            let f = Fake { _ in page([]) }
+            _ = try? await client(kind, f).page(in: root, sort: sort, reversed: reversed, at: 0)
+            return f.asks.map { "\($0["ParentId"]) \($0["StudioIds"]) \($0["SortBy"]) \($0["SortOrder"])" }.joined(separator: ";")
+        }
+        let films = ExternalRoot(id: "m", name: "电影", type: "movies"), shows = ExternalRoot(id: "t", name: "剧", type: "tvshows")
+        same([await ask(.emby, films, .played), await ask(.jellyfin, shows, .played), await ask(.emby, films, .runtime, true), await ask(.emby, films, .name, true)],
+             ["m  DatePlayed,SortName Descending", "t  SeriesDatePlayed,SortName Descending", "m  Runtime,SortName Ascending", "m  SortName Descending"], "最近观看、片长、反着排")
+        same(await ask(.jellyfin, ExternalRoot(id: "9", name: "某厂", type: "studio"), .released), " 9 PremiereDate,ProductionYear,SortName Descending", "一家出品方")
+        func on(_ kind: ExternalKind, _ v: String, _ loose: Bool? = nil) -> ExternalServer { var s = ExternalServer(id: "a", kind: kind, name: "", base: "http://a", username: "", version: v); s.loose = loose; return s }
+        same([films.sorts(on: on(.emby, "4.7.14.0")).count, shows.sorts(on: on(.emby, "4.7.14.0")).count, shows.sorts(on: on(.emby, "4.10.3.0")).count, shows.sorts(on: on(.jellyfin, "10.11.0")).count, shows.sorts(on: on(.jellyfin, "12.4.0")).count,
+              films.sorts(on: on(.emby, "4.9.0.0", true)).count, ExternalRoot.playlists.sorts(on: on(.emby, "4.9.0.0")).count], [6, 4, 5, 4, 5, 4, 0], "哪几种次序看服务器认不认")
+
+        // 播放列表：歌单不要；Emby 不说是哪一种，各看一眼
+        for kind in [ExternalKind.emby, .jellyfin] {
+            let f = Fake { a in
+                if a["IncludeItemTypes"] == "Playlist" {
+                    return page([item("Playlist", "p1", "片单", nil, kind == .jellyfin ? ["MediaType": "Video", "ImageTags": ["Primary": "x"]] : ["ImageTags": ["Primary": "x"]]), item("Playlist", "p2", "歌单", nil, kind == .jellyfin ? ["MediaType": "Audio"] : [:]), item("Movie", "9", "乱回的")])
+                }
+                if a["Ids"] == "s" { return page([item("Series", "s", "剧")]) }
+                if a["Limit"] == "1" { return page(a["ParentId"] == "p1" ? [item("Movie", "1", "甲")] : []) }
+                if a["ParentId"] == "p1" {
+                    return page(a["StartIndex"].isEmpty ? [item("Movie", "3", "丙"), item("Episode", "e1", "第一集", nil, ["SeriesId": "s"]), item("Audio", "a", "歌"), item("Movie", "1", "甲"), item("Episode", "e2", "第二集", nil, ["SeriesId": "s"]), item("Video", "v", "家里")] : [])
+                }
+                return nil
+            }
+            let l = try? await client(kind, f).page(in: .playlists, sort: .added, at: 0, limit: 20)
+            same(l?.sets.map { "\($0.id) \($0.root.type ?? "") \($0.poster != nil)" }, ["p1 playlist true"], "\(kind) 放影片的播放列表")
+            same(f.asks.count, kind == .jellyfin ? 1 : 3, "\(kind) 问了几句")
+            f.forget()
+            let p = try? await client(kind, f).page(in: l?.sets.first?.root, sort: .added, at: 0)
+            same(p?.titles.map(\.key), ["3", "s", "1", "v"], "\(kind) 照列表的先后，一集集的换成那部剧，歌不要")
+            ok(p?.next == 6 && f.asks[0]["SortBy"].isEmpty && f.asks[0]["Recursive"].isEmpty && f.asks[0]["IncludeItemTypes"].isEmpty, "\(kind) 不加次序，翻页照原来的条数", p as Any)
+        }
+
+        // 因为你看过
+        func row(_ type: String, _ name: String, _ n: Int, seen: Int = 0) -> JSON {
+            ["RecommendationType": type, "BaselineItemName": name, "Items": (0..<n).map { item("Movie", "\(name)\($0)", "片\($0)", nil, ["UserData": ["Played": $0 < seen]]) }]
+        }
+        let f = Fake { a in a.line.hasSuffix("/Movies/Recommendations") ? Fake.Reply([row("SimilarToRecentlyPlayed", "沙丘 (2021)", 6, seen: 1), row("HasDirectorFromRecentlyPlayed", "某导演", 5), row("SimilarToRecentlyPlayed", "太少", 4, seen: 2)]) : nil }
+        let r = try? await client(.emby, f).picks(in: nil)
+        same(r?.map { "\($0.name) \($0.titles.count)" }, ["沙丘 5"], "看过的不推，凑不满三部的、按导演的不出")
+        ok(f.asks[0]["CategoryLimit"] == "2" && f.asks[0]["ItemLimit"] == "12" && f.asks[0]["ParentId"].isEmpty, "只要两类、各十二部")
+        same(try? await client(.jellyfin, Fake { _ in nil }).picks(in: nil).count, 0, "没有这一样的服务器：空的")
+        same(await trap { try await client(.emby, Fake { _ in Fake.Reply("<html>") }).picks(in: nil) }, "bad response", "回的是网页")
+
+        // 随机
+        var filter = ExternalFilter()
+        filter.unplayed = true
+        let g = Fake { _ in page([item("Movie", "7", "庚")]) }, one = try? await client(.emby, g).surprise(in: films, filter: filter)
+        ok(one?.key == "7" && g.asks[0]["SortBy"] == "Random" && g.asks[0]["Limit"] == "1" && g.asks[0]["IsPlayed"] == "false" && g.asks[0]["ParentId"] == "m", "随机一部，照着筛的条件")
+        _ = try? await client(.emby, g).surprise(in: .favorites, filter: ExternalFilter())
+        ok(g.asks.last?["IsFavorite"] == "true" && g.asks.last?["ParentId"] == "", "收藏里随机一部")
+        same(try? await client(.emby, Fake { _ in page([]) }).surprise(in: films, filter: filter)?.key, nil as String??, "一部都没有")
+    }
+
+    /// 用户在 Emby 主页上排过的
+    private static func arranged() {
+        let libs = [("3", "电影", "movies"), ("7", "混合", "mixed"), ("5", "剧集", "tvshows")].map { ExternalRoot(id: $0.0, name: $0.1, type: $0.2) }
+        func rows(_ l: [JSON]) -> [String]? { EmbySection.arranged(decoded(l) ?? [], libs)?.map { "\($0.id.prefix(4)) \($0.name) \($0.type ?? "")" } }
+        func latest(_ id: String, _ name: String? = nil) -> JSON { var o: JSON = ["Id": "latestmedia_" + id, "SectionType": "latestmedia", "Name": "最新", "ParentId": id]; o["CustomName"] = name; return o }
+        let plain: [JSON] = [["Id": "smalllibrarytiles", "SectionType": "userviews", "Name": "我的媒体"], ["Id": "resume", "SectionType": "resume", "Name": "继续观看"], latest("3"), latest("7"), latest("5"), latest("9")]
+        let own = String(repeating: "ab", count: 16)
+        same(rows(plain), nil, "没动过：照原来的样子")
+        same(rows([latest("3"), latest("5")]), nil, "只是有的库不看「最新」：不算排过")
+        same(rows([]), nil, "空的")
+        same(rows([latest("5"), latest("3")]), ["5 剧集 tvshows", "3 电影 movies", "7 混合 mixed"], "换了先后；没列的库接在后面")
+        same(rows([["Id": own, "SectionType": "items", "Name": "Movies", "CustomName": "周末看", "ItemTypes": ["Movie"]], latest("3", "新片")] + plain.prefix(2)), ["abab 周末看 section", "3 新片 movies", "7 混合 mixed", "5 剧集 tvshows"], "自己加的一排、改了名字的")
+        same(rows([["Id": own, "SectionType": "items", "Name": "电台", "CollectionType": "livetv"], ["Id": own, "SectionType": "resume", "Name": "接着看"], ["Id": own, "SectionType": "items"], latest("3")]), ["3 电影 movies", "7 混合 mixed", "5 剧集 tvshows"], "直播、音乐、没名字的不要")
+    }
+
+    // MARK: 使用代码登录
+
+    private static func codes() async {
+        let on = Box(true), yes = Box(false), old = Box(false)
+        let f = Fake { a in
+            switch a.line {
+            case "GET /QuickConnect/Enabled": return Fake.Reply(on.value ? "true" : "false")
+            case "POST /QuickConnect/Initiate" where !old.value, "GET /QuickConnect/Initiate" where old.value:
+                return on.value ? Fake.Reply(["Code": "123456", "Secret": "s 1", "Authenticated": false] as JSON) : Fake.Reply("", 401)
+            case "POST /QuickConnect/Initiate": return Fake.Reply("", 405)
+            case "GET /QuickConnect/Connect": return a["secret"] == "s 1" ? Fake.Reply(["Authenticated": yes.value]) : Fake.Reply("Unknown secret", 404)
+            case "POST /QuickConnect/Authorize": yes.value = a["code"] == "123456"; return Fake.Reply("true")
+            case "POST /Users/AuthenticateWithQuickConnect" where yes.value: return Fake.Reply(["User": ["Id": "u1", "Name": "小明", "Policy": ["EnableContentDownloading": false]] as JSON, "AccessToken": "t9"] as JSON)
+            default: return nil
+            }
+        }
+        let c = client(.jellyfin, f)
+        ok((try? await c.offersCode()) == true, "开着「快速连接」")
+        guard let k = try? await c.newCode() else { return ok(false, "要到代码") }
+        same([k.code, k.secret], ["123456", "s 1"], "代码")
+        same(try? await c.isApproved(k), false, "还没批准")
+        same(await trap { try await c.enter(k) }, "not found", "没批准的换不了")
+        ok(!f.asks.contains { $0.headers["Authorization"]?.contains("Token=") == true }, "这几句都不带令牌")
+        let twin = try? await c.enter(approvedBy: c)
+        ok(twin?.userId == "u1" && twin?.name == "小明" && twin?.token == "t9" && twin?.policy?.downloads == false, "自己批准的另一次登录", twin as Any)
+        ok(f.asks.last { $0.line == "POST /QuickConnect/Authorize" }?.headers["Authorization"]?.contains("Token=") == true, "批准要带着自己的令牌")
+        same(try? await c.isApproved(k), true, "批准了")
+        old.value = true
+        same((try? await c.newCode())?.code, "123456", "老版本只认 GET")
+        on.value = false
+        same(try? await c.offersCode(), false, "没开")
+        same(await trap { try await c.newCode() }, "sign-in", "没开还要")
+        let none = Fake { _ in nil }
+        same(try? await client(.jellyfin, none).offersCode(), false, "老得没有这一样")
+        same(try? await client(.emby, none).offersCode(), false, "Emby 没有")
+        same(none.asks.count, 1, "Emby 不去问")
     }
 
     // MARK: 登录
@@ -1425,6 +1540,11 @@ enum Offline {
         same([title("沙丘", 2021), title("Dune (2021) [tmdbid-438631]"), title("Dune.Part.Two.2024", 2024), title("S.W.A.T."), title("1917 (2019)"), title("(500) Days of Summer (2009)", 2009), title("Film (1999)", 2001), title("(2019)"), title("流浪地球（2019）"), title("")],
              ["沙丘|2021", "Dune|2021", "Dune Part Two 2024|2024", "S.W.A.T.|-", "1917|2019", "(500) Days of Summer|2009", "Film (1999)|2001", "(2019)|-", "流浪地球|2019", "|-"], "片名")
         same([EmbyNaming.tmdb(in: "/m/Dune {tmdb-438631}/a.mkv"), EmbyNaming.tmdb(in: "/m/Dune [tmdbid=12]/a.mkv"), EmbyNaming.tmdb(in: "/m/Dune (tmdb 5)/a.mkv"), EmbyNaming.tmdb(in: "/m/tmdb/5.mkv"), EmbyNaming.tmdb(in: nil)], [438631, 12, 5, nil, nil], "文件夹名里的编号")
+        same([EmbyNaming.shared("Dune (2021) - 1080p", "/m/Dune (2021)/Dune (2021) - 1080p.mkv"), EmbyNaming.shared("Dune (2021) - 1080p", "D:\\m\\Dune (2021)\\Dune (2021) - 1080p.mkv"),
+              EmbyNaming.shared("沙丘", "/m/Dune (2021)/Dune (2021).mkv"), EmbyNaming.shared("Dune", "/m/Dune/Dune.mkv"), EmbyNaming.shared("Dune", "Dune.mkv"), EmbyNaming.shared("x", nil)],
+             ["Dune (2021)", "Dune (2021)", nil, nil, nil, nil], "不当头的那个版本写的是文件名：取文件夹名")
+        same([EmbyNaming.shared("Dune (2021) [tmdbid-438631] - 1080p", nil), EmbyNaming.shared("Dune (2021) - Director's Cut - 4K", nil), EmbyNaming.shared("Mission - Impossible", nil), EmbyNaming.shared("Alien 3", nil)],
+             ["Dune (2021) [tmdbid-438631]", "Dune (2021)", nil, nil], "列表里没有路径：照名字的写法看")
         same([EmbyNaming.year(in: "/tv/Dark (2017)"), EmbyNaming.year(in: "D:\\tv\\Dark (2017).mkv"), EmbyNaming.year(in: "/tv/Dark"), EmbyNaming.year(in: nil)], [2017, 2017, nil, nil], "文件夹名里的年份")
 
         func lang(_ c: String?, _ h: String?...) -> String { EmbyNaming.language(c, hints: h) ?? "-" }
@@ -1469,7 +1589,7 @@ enum Offline {
         ok(r.stream?.url?.absoluteString == nas + "/emby" + direct && to?.absoluteString == nas + "/emby" + hls, "服务器写的地址前面补上 /emby", [r.stream as Any, to as Any])
         ok(r.stream?.playSession == "play1" && r.stream?.duration == 60 && r.stream?.size == 123_456 && r.stream?.item == "1" && r.stream?.source == "src" && r.stream?.headers["X-Emby-Token"] == "TOKEN", "取流的几样", r.stream as Any)
         let asks = r.fake.asks, plain = asks.first { !$0.isConverted }?.body ?? [:], conv = asks.first { $0.isConverted }?.body ?? [:]
-        ok(asks.count == 2 && r.fake.peak == 1 && plain["SubtitleStreamIndex"] as? Int == -1 && conv["SubtitleStreamIndex"] as? Int == -1 && plain["MediaSourceId"] as? String == "src" && plain["UserId"] as? String == "USER", "问的两句", plain)
+        ok(asks.count == 2 && r.fake.peak == 1 && plain["SubtitleStreamIndex"] == nil && conv["SubtitleStreamIndex"] as? Int == -1 && plain["MediaSourceId"] as? String == "src" && plain["UserId"] as? String == "USER", "问的两句", plain)
         let both = plain["DeviceProfile"] as? JSON ?? [:]
         ok(((conv["DeviceProfile"] as? JSON)?["DirectPlayProfiles"] as? [Any])?.isEmpty == true && conv["EnableDirectPlay"] as? Bool == false && plain["EnableTranscoding"] as? Bool == true
             && ["DirectPlayProfiles", "TranscodingProfiles"].allSatisfy { (both[$0] as? [Any])?.count == 1 } && (both["CodecProfiles"] as? [Any])?.isEmpty == true, "头一句三种都说能，要用时那一句只要转码", both)
@@ -1499,6 +1619,15 @@ enum Offline {
         ok(r.stream?.url == nil && r.stream?.transcode != nil && r.fake.asks.count == 1, "Emby 限了码率：嘴上还说能直接放，地址是转码的", r.stream as Any)
         r = await run(.emby, info(source(no)), can)
         ok(r.error == "no stream" && r.fake.asks.count == 1, "两样都不给：停下，不硬取原文件", [r.error, r.fake.asks.count])
+        // 默认的那条字幕它放不了：不给原文件，或者转码的画面里烧着字。说好不要字幕再问一次，选过哪条照头一次说的
+        let texts: JSON = ["MediaStreams": video + [["Type": "Audio", "Index": 1], ["Type": "Subtitle", "Index": 2, "IsDefault": true, "Codec": "arib_caption"], ["Type": "Subtitle", "Index": 3, "Codec": "arib_caption"]], "DefaultSubtitleStreamIndex": 3]
+        for burnt in [["TranscodingUrl": hls + "&SubtitleStreamIndex=3", "SupportsTranscoding": true], [:]] as [JSON] {
+            for free in [true, false] {
+                let calm = info(source(free ? texts : texts.merging(no) { _, b in b }.merging(["TranscodingUrl": hls]) { _, b in b }))
+                r = await run(.jellyfin, info(source(texts.merging(no) { _, b in b }.merging(burnt) { _, b in b })), nil, more: { q in (q.body["SubtitleStreamIndex"] as? Int == -1 ? Fake.Reply(calm) : nil) })
+                ok((r.stream?.url != nil) == free && r.stream?.transcode?.query?.contains("SubtitleStreamIndex") != true && r.stream?.picked?.subtitle == 3 && r.fake.asks.count == 2 && !r.fake.asks[1].isConverted, "字幕放不了的 \(burnt.count) \(free)", r.stream as Any)
+            }
+        }
         // 不许转码的账户、反代说不能转却留着地址的、限流
         r = await run(.emby, info(source(["DirectStreamUrl": direct])), can, policy: ExternalPolicy(converts: false))
         can1 = await r.stream?.converts()
@@ -2041,6 +2170,32 @@ enum Offline {
         }
         a = await say(.jellyfin, .stopped, 9)
         same(a.map(\.line), ["POST /Sessions/Playing/Stopped"], "放的是原文件：不去停转码")
+        // 在放哪条音轨、字幕：对得准才写，三条都写（少写一条，服务器记着的就没了）
+        for e in [EmbyClient.PlaybackEvent.started, .progress, .stopped] {
+            let f = Fake { _ in Fake.Reply("", 204) }, s = ExternalStream(url: url, container: "mkv", item: "1", source: "s")
+            await client(.emby, f).report(e, stream: s, position: 30, paused: false, audio: 2, subtitle: -1)
+            await client(.emby, f).report(e, stream: s, position: 30, paused: false, subtitle: 4)
+            ok(f.asks.first?.body["AudioStreamIndex"] as? Int == 2 && f.asks.first?.body["SubtitleStreamIndex"] as? Int == -1, "在放哪条 \(e)", f.asks.first?.body ?? [:])
+            ok(f.asks.last?.body["AudioStreamIndex"] == nil && f.asks.last?.body["SubtitleStreamIndex"] as? Int == 4, "对不准的不写 \(e)", f.asks.last?.body ?? [:])
+        }
+        // 服务器说的默认，哪些是人选过的
+        func pick(_ audio: Int?, _ sub: Int?, subs: [(Int, Bool, Bool)] = [(3, true, false), (4, false, false), (5, false, true)], beside: Set<Int> = []) -> ExternalServerPick? {
+            var j: JSON = ["Id": "s", "MediaStreams": [["Type": "Audio", "Index": 1, "IsDefault": true, "Language": "eng"], ["Type": "Audio", "Index": 2, "IsDefault": true, "Language": "chi"]]
+                + subs.map { ["Type": "Subtitle", "Index": $0.0, "IsDefault": $0.1, "IsForced": $0.2, "IsExternal": beside.contains($0.0), "IsTextSubtitleStream": true, "Codec": "subrip", "Language": "eng"] }]
+            j["DefaultAudioStreamIndex"] = audio
+            j["DefaultSubtitleStreamIndex"] = sub
+            return (try? JSONDecoder().decode(EmbySource.self, from: JSONSerialization.data(withJSONObject: j))).flatMap(EmbyClient.picked)
+        }
+        same(pick(1, 3), nil, "和文件自己标的默认一样：看不出是人选的")
+        same(pick(2, 4), ExternalServerPick(audio: 2, subtitle: 4), "两样都不是默认的")
+        same(pick(nil, nil), nil, "没说")
+        same(pick(9, 9), nil, "说的那条不在单子里")
+        same(pick(1, 5), nil, "强制字幕不算")
+        same(pick(1, -1), ExternalServerPick(audio: nil, subtitle: -1), "有默认的字幕、却说不开：人关的")
+        let loose = [(3, false, true), (4, false, false), (5, false, false), (6, false, false)]
+        same([4, 5, 6].map { pick(1, $0, subs: loose, beside: [3, 5, 6])?.subtitle }, [nil, nil, 6], "一条默认的都没标：服务器自己会开头一条外挂的，说的是它不算人选的")
+        same(pick(1, 5, subs: loose + [(7, true, false)], beside: [3, 5, 6])?.subtitle, 5, "标了默认的，却说外挂的那条：人选的")
+        same(pick(1, -1, subs: [(4, false, false)]), nil, "本来就没有默认的字幕：不开不是人关的")
         // 下载在本机的那一份：条目记得住，每打开一次一个新的会话编号；以前下载的没有这一项
         var copy = ExternalCopy(size: 5, container: "mkv")
         (copy.item, copy.source, copy.entry) = ("28", "s", "27")
@@ -2074,6 +2229,45 @@ enum Offline {
                                                        (2500, .credits), (2697, .credits), (2698.5, nil), (.nan, nil)]
         for (t, p) in want { same(m.prompt(at: t), p, "放到 \(t) 秒") }
         same(m.edges, [30, 93, 2500, 2698], "要重新看一眼的几处")
+        // 前情提要、广告、下集预告
+        func part(_ a: C.Kind, _ b: C.Kind, _ x: Double, _ y: Double) -> [C] { [C(kind: a, start: x), C(kind: b, start: y)] }
+        func recap(_ a: Double, _ b: Double) -> [C] { part(.recapStart, .recapEnd, a, b) }
+        func ad(_ a: Double, _ b: Double) -> [C] { part(.adStart, .adEnd, a, b) }
+        func preview(_ a: Double, _ b: Double) -> [C] { part(.previewStart, .previewEnd, a, b) }
+        func prompts(_ l: [C], _ at: [Double]) -> [ExternalMarks.Prompt?] { let m = ExternalMarks(l, duration: 2700); return at.map { m.prompt(at: $0) } }
+        same(prompts(recap(0, 60) + intro(60, 95), [0, 30, 59.5, 60, 80, 93, 95]), [.recap(95), .recap(95), .recap(95), .intro(95), .intro(95), nil, nil], "前情提要挨着片头：一次跳过两截")
+        same(prompts(intro(10, 40) + recap(42.5, 80), [10, 41, 50, 78.5]), [.intro(80), .intro(80), .recap(80), nil], "片头在前，隔着两秒多也算挨着")
+        same(prompts(recap(0, 60) + intro(70, 95), [30, 58.5, 65, 80]), [.recap(60), nil, nil, .intro(95)], "隔着十秒：各跳各的")
+        same(prompts(recap(0, 100) + intro(40, 60), [10, 50, 99]), [.recap(100), .intro(100), nil], "叠在一起的")
+        same(prompts(ad(600, 690) + ad(690, 780), [599, 600, 650, 689, 690, 700, 779]), [nil, .ad(690), .ad(690), nil, .ad(780), .ad(780), nil], "挨着的两段广告")
+        same(prompts(intro(30, 95) + ad(94, 200), [100]), [nil], "和片头叠着的广告不要")
+        same(prompts(preview(2600, 2690), [2599, 2600, 2697]), [nil, .credits, .credits], "片尾的下集预告：算片尾")
+        same(ExternalMarks([C(kind: .credits, start: 2500)] + preview(2560, 2690), duration: 2700).credits, 2500, "片尾字幕在预告前面")
+        same(ExternalMarks([C(kind: .credits, start: 2592)] + preview(2500, 2590), duration: 2700).credits, 2500, "预告接着就是片尾字幕")
+        for l in [preview(10, 60), preview(1500, 1560), preview(2400, 2500)] { same(ExternalMarks(l, duration: 2700).credits, nil, "不在片尾的预告不管 \(l[0].start)") }
+
+        // 自动跳过片头
+        do {
+            typealias R = ClosedRange<Double>
+            let m = ExternalMarks(recap(20, 60) + intro(60, 95) + ad(600, 660), duration: 2700), head = ExternalMarks(intro(0, 60), duration: 2700)
+            func go(_ m: ExternalMarks, _ f: (inout ExternalAutoSkip) -> R?) -> R? { var a = ExternalAutoSkip(); return f(&a) }
+            same(go(m) { a in _ = a.skip(at: 5, m); return a.skip(at: 20.01, m) }, 20...95, "自己放到的：连着片头一起跳")
+            same(go(m) { $0.skip(at: 40, m) }, nil, "从中间接着放的不跳")
+            same(go(m) { a in a.jumped(to: 22); return a.skip(at: 22, m) }, nil, "人拖进去的不跳")
+            same(go(m) { a in a.jumped(to: 10); return a.skip(at: 20, m) }, 20...95, "拖到前面一点，自己放到的照跳")
+            same(go(m) { $0.skip(at: 600, m) }, nil, "广告不自己跳")
+            same(go(m) { a in _ = a.skip(at: 20, m); a.refuse(); a.jumped(to: 20); return a.skip(at: 20, m) }, nil, "点了返回片头：不再跳")
+            same(go(m) { a in _ = a.skip(at: 20, m); a.jumped(to: 0); return a.skip(at: 20, m) }, nil, "跳过以后自己拖回来：不再跳")
+            same(go(m) { a in _ = a.skip(at: 20, m); a.jumped(to: 95); a.jumped(to: 800); return a.isOver ? 0...1 : nil }, nil, "跳过以后往后拖：不算回来")
+            same(go(head) { a in a.jumped(to: 0); return a.skip(at: 0.1, head) }, 0...60, "一开头就是片头：开播那一下不算人拖的")
+            same(go(head) { a in a.jumped(to: 0.9); return a.skip(at: 1, head) }, 0...60, "开播那一下，手机忙，过了快一秒才看")
+            same(go(head) { a in _ = a.skip(at: 0.2, head); a.jumped(to: 0.3); return a.skip(at: 0.4, head) }, nil, "刚跳过又拖回最开头：想看")
+            same(go(head) { a in a.jumped(to: 500); a.jumped(to: 0); return a.skip(at: 0.1, head) }, nil, "接着看的，拖回开头：想看")
+            same(go(head) { a in _ = a.skip(at: 500, head); a.jumped(to: 0); return a.skip(at: 0.1, head) }, nil, "看到后面又拖回开头：想看")
+            same(go(head) { $0.skip(at: 6, head, fresh: true) }, 0...60, "标记晚到几秒")
+            same(go(head) { $0.skip(at: 6, head) }, nil, "不是刚到手的")
+            same(go(head) { $0.skip(at: .nan, head) }, nil, "不是数")
+        }
         // 离谱的当没有
         let bad: [(String, [C])] = [("只有起点", [C(kind: .introStart, start: 30)]), ("只有终点", [C(kind: .introEnd, start: 95)]), ("终点在起点前", intro(95, 30)), ("长得不像话", intro(10, 400)),
                                     ("短得没必要跳", intro(10, 13)), ("比片子还长", intro(2650, 2900)), ("不是数", intro(.nan, 90)), ("负的", intro(-5, 60)), ("片尾从头开始", [C(kind: .credits, start: 0)]),
@@ -2112,10 +2306,14 @@ enum Offline {
         let j = Fake { a in
             guard a.line.hasPrefix("GET /MediaSegments/") else { return Fake.Reply(["Id": "j1", "Chapters": [["StartPositionTicks": 0, "Name": "甲"]], "MediaSources": [["Id": "j1", "HasSegments": has.value]]]) }
             return Fake.Reply(["Items": [["Type": "Outro", "StartTicks": 6_500_000_000, "EndTicks": 7_000_000_000], ["Type": "Intro", "StartTicks": 300_000_000, "EndTicks": 950_000_000],
-                                         ["Type": "Recap", "StartTicks": 0, "EndTicks": 300_000_000], ["Type": "Intro", "StartTicks": 5]]], status.value)
+                                         ["Type": "Recap", "StartTicks": 0, "EndTicks": 300_000_000], ["Type": "Commercial", "StartTicks": 3_000_000_000, "EndTicks": 3_600_000_000],
+                                         ["Type": "Preview", "StartTicks": 7_000_000_000, "EndTicks": 7_200_000_000], ["Type": "Unknown", "StartTicks": 1, "EndTicks": 9], ["Type": "Intro", "StartTicks": 5]]], status.value)
         }
         let k = client(.jellyfin, j)
-        same((try? await k.chapters(of: "j1", source: "j1"))?.map(\.kind), [.chapter, .introStart, .introEnd, .credits], "Jellyfin 的片头片尾")
+        let all = (try? await k.chapters(of: "j1", source: "j1")) ?? []
+        same(all.map { "\($0.start) \($0.kind.rawValue)" }.sorted(), ["0.0 chapter", "0.0 recapStart", "30.0 introStart", "30.0 recapEnd", "300.0 adStart", "360.0 adEnd", "650.0 credits", "700.0 previewStart", "720.0 previewEnd", "95.0 introEnd"], "Jellyfin 的几种标记")
+        let m = ExternalMarks(all, duration: 725)
+        ok(m.prompt(at: 5) == .recap(95) && m.prompt(at: 40) == .intro(95) && m.prompt(at: 310) == .ad(360) && m.credits == 650, "理好以后", m)
         same(j.asks.map(\.line), ["GET /Items/j1", "GET /MediaSegments/j1"], "两条都问")
         status.value = 500
         same((try? await k.chapters(of: "j1", source: "j1"))?.map(\.kind), [.chapter], "片头片尾没问成：章节照样有")
@@ -2204,6 +2402,13 @@ enum Offline {
         same(merge([far("12", 900, at: 300, ep: 2), far("18", 0, at: nil, ep: 8)], dates: ["9": 900]).put.count, 2, "第 2 集是很早以前没看完的：后来看到的下一集照样排上")
         same(merge([far("12", 0, at: nil, ep: 2)], [mine("12", 900, at: 500, ep: 2)], dates: ["9": 200]), ExternalMerge(), "本机后来已经放过一截的：不清零")
         same(merge([far("76", 900, at: 100, ep: 2)], [mine("77", 30, at: 5, ep: 2)]).put.map(\.path), ["ext:nas/77"], "两处给的编号不一样：按集号沿用本机的路径")
+        // 上一集是在这台设备上看完的：服务器记的是开始的时间（200），本机记的是停下的（2900）
+        let done = mine("11", 6000, at: 2900, ep: 1)
+        same(at(merge([far("12", 0, at: nil, ep: 2)], [done], dates: ["9": 200]).put.first), 2900, "下一集接在看完的那一集后面，不然这部剧还是停在看完的那一集")
+        same(at(merge([far("12", 0, at: nil, ep: 2)], [done, mine("12", 0, 0, at: 200, ep: 2, queued: true)], dates: ["9": 200]).put.first), 2900, "以前排在前面、列不出来的：挪过来")
+        same(merge([far("12", 0, at: nil, ep: 2)], [done, mine("12", 0, 0, at: 2901, ep: 2, queued: true)], dates: ["9": 200]), ExternalMerge(), "已经接上了：不动")
+        same(merge([far("12", 0, at: nil, ep: 2)], [done, mine("12", 0, 0, at: 200, ep: 2, queued: true, hidden: true)], dates: ["9": 200]), ExternalMerge(), "拿掉了的：不挪回来")
+        same(at(merge([far("12", 0, at: nil, ep: 2)], [mine("13", 6000, at: 2900, ep: 3)], dates: ["9": 200]).put.first), 200, "已经看到后面去了：不顶到前面")
 
         // 列表里没有的
         let one = [mine("1", 1200, at: 50)]
@@ -2260,9 +2465,20 @@ enum Offline {
             ok(r?.list.first?.item == "1" && r?.list.first?.position == 1200 && r?.list.first?.duration == 6000 && r?.whole == true, "\(kind) 解得出，坏的只丢那一条", r as Any)
             same(r?.list.map(\.item), kind == .emby ? ["1"] : ["1", "12"], "\(kind) 位置是 0 的电影不要；Jellyfin 的下一集另问")
             let q = f.asks.first
-            ok(q?["ParentId"] == "lib" && q?["Limit"] == "30" && q?["IncludeItemTypes"] == "Movie,Episode" && q?["EnableTotalRecordCount"] == "false" && q?["Fields"] == "UserDataLastPlayedDate", "\(kind) 怎么问的", f.asks.map(\.url))
+            ok(q?["ParentId"] == "lib" && q?["Limit"] == "30" && q?["IncludeItemTypes"] == "Movie,Episode" && q?["EnableTotalRecordCount"] == "false" && q?["Fields"] == "UserDataLastPlayedDate,DateCreated", "\(kind) 怎么问的", f.asks.map(\.url))
             // 假服务器的钟停在 2026-12-22 21:00：换成本机的钟以后，还是「一小时以前」
             ok(r?.list.first?.at.map { abs(Date().timeIntervalSince1970 - $0 - 3600) < 5 } == true, "\(kind) 两边的钟差校正", r?.list.first?.at as Any)
+        }
+        // 最近看完的是哪一集；在后台只要下一集，一个请求
+        func seen(_ i: String, _ show: String, _ n: Int, _ at: String) -> JSON { row(i, "Episode", ["Played": true, "LastPlayedDate": at], ["SeriesId": show, "ParentIndexNumber": 1, "IndexNumber": n]) }
+        let ends = Fake { _ in page([seen("a", "9", 3, "2026-12-22T19:00:00Z"), seen("b", "9", 5, "2026-12-22T20:00:00Z"), seen("c", "9", 4, "2026-12-22T20:00:00Z"), seen("d", "8", 1, "2026-12-01T20:00:00Z")]) }
+        let last = try? await client(.emby, ends).lately(30, show: "9")
+        ok(last?["9"]?.episode == 5 && last?["8"]?.episode == 1 && ends.asks.first?["ParentId"] == "9", "每部剧最近看完的一集，一起标的算后面那一集", last as Any)
+        let fresh = page([row("12", "Episode", ["PlaybackPositionTicks": 0], ["SeriesId": "9", "ParentIndexNumber": 1, "IndexNumber": 2, "DateCreated": "2026-12-22T20:00:00.0000000Z"]), row("13", "Episode", ["PlaybackPositionTicks": 9_000_000_000], ["SeriesId": "7"])])
+        for kind in [ExternalKind.emby, .jellyfin] {
+            let f = Fake { _ in fresh }, r = try? await client(kind, f).upNext(30)
+            ok(r?.map(\.item) == ["12"] && r?.first?.added.map { abs(Date().timeIntervalSince1970 - $0 - 3600) < 5 } == true, "\(kind) 下一集带着进库的时间（换成本机的钟）", r as Any)
+            same(f.asks.map(\.line), [kind == .emby ? "GET /emby/Users/USER/Items/Resume" : "GET /Shows/NextUp"], "\(kind) 一个请求")
         }
         let list = (1...23).map { ExternalLate(item: "\($0)", path: "ext:nas/\($0)", position: $0 == 23 ? 5900 : 700, length: $0 == 23 ? 6000 : nil, began: t0, saved: t0) }
         let f = Fake { q in Fake.Reply("", 204) }

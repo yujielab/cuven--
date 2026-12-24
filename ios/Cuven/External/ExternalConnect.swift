@@ -23,6 +23,8 @@ enum ExternalConnect {
         var secret: ExternalSecret
         let http: ExternalHTTP
         let device: ExternalDevice
+        /// 令牌是从正在用的那台带过来的（ExternalStore.carried）：没收进来也不能让它作废
+        var isCarried = false
 
         /// 有哪些媒体库；WebDAV 是一个文件夹里的文件夹（nil = 最上面那一层）
         func roots(in folder: String? = nil) async throws -> [ExternalRoot] {
@@ -35,7 +37,7 @@ enum ExternalConnect {
         func discard() {
             let me = self
             Task {
-                if me.server.kind.isMediaServer {
+                if me.server.kind.isMediaServer, !me.isCarried {
                     await EmbyClient(kind: me.server.kind, base: me.server.base, transport: me.http, device: me.device,
                                      userId: me.server.userId, token: me.secret.token).signOut()
                 }
@@ -111,6 +113,39 @@ enum ExternalConnect {
         return Draft(server: s, secret: secret, http: http, device: device)
     }
 
+    // MARK: 「文件」里的文件夹
+
+    /// 选取器给的那个文件夹：记下书签就能收进来，没有地址、没有登录。known：已经加过的几个，挑的是同一个的，编号、名字、挑过的都照旧
+    static func folder(_ url: URL, gate: FolderGate = FolderSystem.gate, known: [(server: ExternalServer, bookmark: Data)] = [], device: ExternalDevice) async throws -> Draft {
+        let got: (mark: Data, seed: String, name: String)
+        do {
+            got = try await FolderLane().run(within: 30) { _ in
+                let spot = FolderSpot(url, gate)
+                return try withExtendedLifetime(spot) { (try gate.bookmark(url), gate.seed(url), gate.name(url)) }
+            }
+        } catch { throw error as? ExternalError ?? (error is CancellationError ? .cancelled : .unpicked) }
+        var host = ExternalPath.hash("folder|" + got.seed), s: ExternalServer?
+        let name = got.name.replacingOccurrences(of: "/", with: ":")
+        // 编号对得上的先问。改过名、换了地方挂的，编号对不上：照书签找一遍。没插着的那几个问不到，不等
+        for k in known.filter({ $0.server.host == host }) + known.filter({ $0.server.host != host }) {
+            let at = try? await FolderLane().run(within: 5) { _ -> String in
+                let spot = FolderSpot(try gate.resolve(k.bookmark).url, gate)
+                return withExtendedLifetime(spot) { gate.seed(spot.url) }
+            }
+            // 编号对得上、可是重新选取过，现在指着别处：那一条不能动，这个另起一条
+            guard at == got.seed || at == nil && k.server.host == host else { continue }
+            s = k.server
+            break
+        }
+        if s == nil { while known.contains(where: { $0.server.host == host }) { host = ExternalPath.hash("folder|" + host) } }
+        if Task.isCancelled { throw ExternalError.cancelled }
+        let base = "folder://\(host)/" + WebDAVClient.encode(name.isEmpty ? "Folder" : name)
+        let server = s ?? ExternalServer(id: ExternalPath.serverID(kind: .folder, base: "folder://" + host, username: "", serverId: nil), kind: .folder, name: name, base: base, username: "")
+        let http = ExternalHTTP(base: server.base, login: nil, trusted: nil)
+        http.disk = FolderDisk(got.mark, gate: gate)
+        return Draft(server: server, secret: ExternalSecret(bookmark: got.mark), http: http, device: device)
+    }
+
     // MARK: 一个地址
 
     private static func probe(_ kind: ExternalKind, _ base: String, trusted: String?, device: ExternalDevice) async -> Result<Found, ExternalError> {
@@ -178,7 +213,7 @@ enum ExternalConnect {
         case .notFound: return 6
         case .badResponse: return 7
         case .unreachable: return 8
-        case .badAddress, .unsupported, .refused, .noDownload, .limited, .noStream, .lent, .cancelled: return 9
+        case .badAddress, .unsupported, .refused, .noDownload, .limited, .noStream, .lent, .away, .ended, .unplugged, .unpicked, .removed, .fetching, .cancelled: return 9
         }
     }
 }

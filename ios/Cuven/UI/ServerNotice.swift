@@ -29,7 +29,7 @@ enum ServerNotice {
     /// 打开它的页面时看一眼，每台只说一次；没有那个入口的过三十天再问。added：刚加进来的，说过也再说。
     /// 上面正盖着别的（添加的那一页还没收起来、数据单子开着）：等它走了再说。放着片子就不说了
     static func check(_ id: String, added: Bool = false) {
-        guard let s = ExternalStore.shared.server(id), s.kind.isMediaServer, added || Date.now.timeIntervalSince1970 >= (quiet[id] ?? 0) else { return }
+        guard let s = ExternalStore.shared.server(id), s.kind.isMediaServer, s.kind.joinsCloud, added || Date.now.timeIntervalSince1970 >= (quiet[id] ?? 0) else { return }
         waiting?.cancel()
         waiting = Task {
             // 刚加进来时，数据单子排在前面（ExternalCloud.offer）
@@ -126,9 +126,14 @@ struct ServerNoticeSheet: View {
     /// 画面底下说到第几句了
     @State private var beat = 0
     @State private var turned = false
-    @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 72
-    @ScaledMetric(relativeTo: .caption) private var dot: CGFloat = 16
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 52
+    @ScaledMetric(relativeTo: .callout) private var tick: CGFloat = 13
+    /// 清单一行至少多高；有地方就松到 1.26 倍（折起的 iPhone Duo 上约 45，手机上 48）
+    @ScaledMetric(relativeTo: .callout) private var row: CGFloat = 38
+    /// 卡片宽（iPhone Duo、iPad）的时候清单多宽
+    @ScaledMetric(relativeTo: .callout) private var list: CGFloat = 320
+    @State private var wide = false
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     fileprivate static let red = Color(red: 0.984, green: 0.216, blue: 0.047), deep = Color(red: 0.863, green: 0.188, blue: 0.031)
@@ -317,29 +322,56 @@ struct ServerNoticeSheet: View {
             .animation(.easeInOut(duration: 0.42).delay(beat == n ? delay : 0), value: beat)
     }
 
-    /// 左右一对；字调得特别大时上下摞着
-    private func pair<V: View>(@ViewBuilder _ content: () -> V) -> some View {
-        let row = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        return row { content() }
-    }
-
-    /// 在这边用得上的（清单和说法是用户定的，2026-12-24）：引擎单独一条，别的两两一对，前面那截写小
+    /// 在这边用得上的（清单是用户定的，2026-12-24）：一行一项，只用细线隔开。
+    /// 七行写得一样长（用户要求「扩展文字让他们长度一致」）：中文都是十三个字的宽，带英文的差一点点，用字距匀到最长的那行；差得多的（别的语言）不硬撑
     private var features: some View {
-        VStack(spacing: 8) {
-            reveal(engine(1.62), 1.62)
-            pair {
-                reveal(tile("Cuven", L("深度训练的神经网络"), 1.7), 1.7)
-                reveal(tile("Cuven", L("字幕清洗技术"), 1.76), 1.76)
-            }
-            pair {
-                reveal(tile(L("Cuven 提供的"), L("Apple 原生色准管理"), 1.82), 1.82)
-                reveal(tile(L("Cuven 提供的"), L("Apple 原生音频校准"), 1.88), 1.88)
-            }
-            pair {
-                reveal(tile("Cuven Max", L("Cloud 云端扩展"), 1.94), 1.94)
-                reveal(tile("Cuven", L("全部的扩展功能"), 2), 2)
+        let all = [L("Cuven Max 原生解码播放引擎"), L("经过反复深度训练的神经网络"), L("字幕自动清洗与乱码修复技术"), L("Apple 原生广色域与色准管理"),
+                   L("Apple 原生多声道与音频校准"), L("Cloud 云端多设备同步与扩展"), L("以及全部已经推出的扩展功能")]
+        let font = UIFontMetrics(forTextStyle: .callout).scaledFont(for: .systemFont(ofSize: 16, weight: .semibold))
+        let widths = all.map { NSAttributedString(string: $0, attributes: [.font: font]).size().width }
+        let widest = widths.max() ?? 0
+        return VStack(spacing: 0) {
+            ForEach(Array(all.enumerated()), id: \.offset) { i, name in
+                let at = 1.62 + Double(i) * 0.06, short = widest - widths[i]
+                feature(name, Font(font), short < widest * 0.1 ? short / CGFloat(max(1, name.count - 1)) : 0, at)
+                    .overlay(alignment: .top) {
+                        if i > 0 { rule(at) }
+                    }
             }
         }
+    }
+
+    private func feature(_ name: String, _ font: Font, _ extra: CGFloat, _ at: Double) -> some View {
+        reveal(HStack(spacing: 12) {
+            Text(name)
+                .font(font)
+                .tracking(extra)
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
+            ServerNoticeTick()
+                .trim(from: 0, to: turned ? 1 : 0)
+                .stroke(.white, style: StrokeStyle(lineWidth: tick * 0.15, lineCap: .round, lineJoin: .round))
+                .animation(reduceMotion ? .easeInOut(duration: 0.25) : .easeOut(duration: 0.26).delay(at + 0.16), value: turned)
+                .frame(width: tick, height: tick * 0.78)
+                // 笔画有粗细：收进来半笔，右边才和细线齐
+                .padding(.trailing, tick * 0.075)
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: row, idealHeight: row, maxHeight: row * 1.26)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(L("支持")), at)
+    }
+
+    /// 细线从左往右划出来
+    private func rule(_ at: Double) -> some View {
+        Rectangle()
+            .fill(.white.opacity(0.3))
+            .frame(height: 1 / max(1, displayScale))
+            .scaleEffect(x: turned || reduceMotion ? 1 : 0, anchor: .leading)
+            .opacity(turned ? 1 : 0)
+            .animation(reduceMotion ? .easeInOut(duration: 0.25) : .easeOut(duration: 0.55).delay(at), value: turned)
     }
 
     /// 红的：在这边怎么放
@@ -360,19 +392,24 @@ struct ServerNoticeSheet: View {
                 .accessibilityHidden(true)
             reveal(title(L("由 Cuven Max 播放"), .white), 1.43)
             reveal(Text(L("以呈现正确的色彩和声音"))
-                .font(.subheadline)
+                .font(.callout)
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
-                .padding(.top, 6), 1.53)
+                .padding(.top, 7), 1.53)
             features
-            .padding(.top, 18)
+                // 卡片宽的时候两边收进来，和白的那一屏的说明一样宽（用户要求「duo上设置左右边距」）；手机上和按钮对齐
+                .frame(maxWidth: wide ? list : .infinity)
+                .padding(.top, 24)
         } button: {
-            VStack(spacing: 18) {
+            // 和白的那一屏最下面一样的两格：「好」在「继续」的位置，这一句在「关闭」的位置。
+            // 翻过去按钮不跳，上面的地方全留给清单（用户要求「调开行距和其他间距…保持充足留白」）
+            VStack(spacing: 0) {
+                reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 2.2)
                 reveal(Text(L("版本可以被复现，迭代的历史无法被复制。"))
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.88))
-                    .multilineTextAlignment(.center), 2.2)
-                reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 2.3)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 48), 2.3)
             }
         }
     }
@@ -383,63 +420,25 @@ struct ServerNoticeSheet: View {
     private func page<C: View, B: View>(@ViewBuilder _ content: () -> C, @ViewBuilder button: () -> B) -> some View {
         let c = VStack(spacing: 0, content: content).frame(maxWidth: .infinity), b = button()
         return ViewThatFits(in: .vertical) {
-            VStack(spacing: 0) { c; Spacer(minLength: 16); b }
+            // 清单先往松里排，剩下的留白
+            VStack(spacing: 0) { c.layoutPriority(1); Spacer(minLength: 22); b }
             VStack(spacing: 0) { ScrollView { c }.scrollIndicators(.hidden); b.padding(.top, 12) }
         }
         .padding(.horizontal, 24)
-        .padding(.top, 46)
-        .padding(.bottom, 24)
+        .padding(.top, 40)
+        .padding(.bottom, 6)
         .frame(maxWidth: 460)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Bool.self) { $0.size.width > 430 } action: { wide = $0 }
     }
 
     private func title(_ t: String, _ c: Color) -> some View {
         Text(t)
-            .font(.title2.bold())
+            .font(.title.bold())
             .foregroundStyle(c)
             .multilineTextAlignment(.center)
             .accessibilityAddTraits(.isHeader)
             .padding(.top, 18)
-    }
-
-    private func engine(_ at: Double) -> some View {
-        HStack(spacing: 12) {
-            Text(L("Cuven Max 引擎")).font(.headline).foregroundStyle(.white)
-            Spacer(minLength: 0)
-            mark(dot * 1.25, at + 0.1)
-        }
-        .padding(14)
-        .background(.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(L("支持"))
-    }
-
-    private func tile(_ lead: String, _ name: String, _ at: Double) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(lead).font(.caption).foregroundStyle(.white.opacity(0.78))
-            Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.75)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .overlay(alignment: .topTrailing) { mark(dot, at + 0.1).padding(10) }
-        .background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(L("支持"))
-    }
-
-    /// 小的白圆勾，和顶上那个大的一样：圆弹出来，勾画出来
-    private func mark(_ size: CGFloat, _ delay: Double) -> some View {
-        Circle().fill(.white)
-            .overlay {
-                ServerNoticeCheck(zoom: 1.55)
-                    .trim(from: 0, to: turned ? 1 : 0)
-                    .stroke(Self.red, style: StrokeStyle(lineWidth: size * 0.11, lineCap: .round, lineJoin: .round))
-                    .animation(reduceMotion ? .easeInOut(duration: 0.25) : .easeOut(duration: 0.24).delay(delay + 0.14), value: turned)
-            }
-            .frame(width: size, height: size)
-            .scaleEffect(turned || reduceMotion ? 1 : 0.2)
-            .animation(.spring(response: 0.3, dampingFraction: 0.6).delay(delay), value: turned)
-            .accessibilityHidden(true)
     }
 
     private func button(_ t: String, _ ink: Color, _ fill: Color, _ act: @escaping () -> Void) -> some View {
@@ -638,15 +637,22 @@ private struct ServerNoticeBowl: Shape {
 }
 
 private struct ServerNoticeCheck: Shape {
-    /// 圆小的时候勾画大一些
-    var zoom: CGFloat = 1
-
     func path(in r: CGRect) -> Path {
-        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.midX + r.width * x * zoom, y: r.midY + r.height * y * zoom) }
-        return Path { p in
-            p.move(to: at(-0.135, 0.01))
-            p.addLine(to: at(-0.04, 0.105))
-            p.addLine(to: at(0.14, -0.085))
+        Path { p in
+            p.move(to: CGPoint(x: r.minX + r.width * 0.365, y: r.minY + r.height * 0.51))
+            p.addLine(to: CGPoint(x: r.minX + r.width * 0.46, y: r.minY + r.height * 0.605))
+            p.addLine(to: CGPoint(x: r.minX + r.width * 0.64, y: r.minY + r.height * 0.415))
+        }
+    }
+}
+
+/// 清单里的勾：没有圆，占满给它的地方
+private struct ServerNoticeTick: Shape {
+    func path(in r: CGRect) -> Path {
+        Path { p in
+            p.move(to: CGPoint(x: r.minX, y: r.minY + r.height * 0.52))
+            p.addLine(to: CGPoint(x: r.minX + r.width * 0.36, y: r.maxY))
+            p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
         }
     }
 }

@@ -56,7 +56,7 @@
 | `GET /v1/rooms/<房间码>[?key=][&x=2]` | 房间信息（加入前的确认页用） |
 | `GET /v1/rooms/<房间码>/ws[?key=][&x=2]` | WebSocket：同步和聊天 |
 | `POST /v1/rooms/<房间码>/invite` | @ 邀请（`{to}`：用户名或电子邮件）：账户服务认人、发邮件；记进房间的「已邀请」，推到对方收件箱 |
-| `GET /v1/inbox/ws[?x=2]` | 收件箱 WebSocket（App 在前台时连着，每 15 秒心跳）：`invites`（连上时还有效的）、`invite`（新的；卡片上的 `media` 带 `title`、`subtitle`、`poster`、`kind`，以及 `path`、`seriesPath`——对方的 App 拿路径在自己的片库里认出这一部，按自己的界面语言显示片名）、`removed`（在哪台设备上处理了、进了房间、一起看结束了）；发 `dismiss{code,declined?}` 收起（`declined`：点了「×」，房间会收到 `declined`）。邀请的是分享的影片：带 `x=2` 的卡片多 `key`、`expires`（跟那一份的期限，最多 30 天），一起看结束后不收起，发 `over{code}`（卡片记 `over`），点开是那部影片；不带的只看到 2 小时内、没结束的 |
+| `GET /v1/inbox/ws[?x=2][&n=1&d=<设备编号>]` | 收件箱 WebSocket（App 在前台时连着，每 15 秒心跳）：`invites`（连上时还有效的）、`invite`（新的；卡片上的 `media` 带 `title`、`subtitle`、`poster`、`kind`，以及 `path`、`seriesPath`——对方的 App 拿路径在自己的片库里认出这一部，按自己的界面语言显示片名）、`removed`（在哪台设备上处理了、进了房间、一起看结束了）；发 `dismiss{code,declined?}` 收起（`declined`：点了「×」，房间会收到 `declined`）。邀请的是分享的影片：带 `x=2` 的卡片多 `key`、`expires`（跟那一份的期限，最多 30 天），一起看结束后不收起，发 `over{code}`（卡片记 `over`），点开是那部影片；不带的只看到 2 小时内、没结束的。`n=1` 见下面「几台设备互相叫一声」 |
 | `/v1/servers…`、`/v1/shares…`、`/v1/share…`、`/v1/pool…` | 见「Cuven Max Cloud」 |
 | `GET /v1/health` | 体检 |
 | `POST /v1/admin/test`、`GET /v1/admin/test/<房间码>`、`POST /v1/admin/test/<房间码>/<操作>` | 后台发起的一起看测试（见下面「后台测试」）：带 `X-Watch-Admin-Key`，不用账户令牌 |
@@ -82,6 +82,18 @@ WebSocket 消息（`t` 是类型）：
   App 每 10 秒 ping 一次，连着 3 次没有回声就当连接断了、重连（Wi-Fi 还连着但不通时系统要很久才报错）。
   状态先发再存（播放状态不用等写盘确认）。
 - `x=2` 表示这个 App 会放分享的影片。放着分享影片的房间，没带的连上只收到 `error{update_required}` 就断开；换集换到清单外的 `ext:` 路径回 `error{not_shared}`。
+
+## 几台设备互相叫一声
+
+App 在前台时收件箱本来就连着：带 `n=1&d=<设备编号>` 连上的，一台改了什么，这个账户别的开着的设备马上去拉那几份，不用等下次回到前台。
+
+- 服务器发 `peers{n}`：还有几台别的设备连着（有人来、有人走时说；同一台重连、断的那条还没关的不算两台，90 秒没有心跳的不算）。`n` 是 0 时 App 不发 `changed`。
+- App 发 `changed{what}`：`watchlist`、`progress`、`playback`、`preferences`、`external`（账户数据里刚写过的那几份）、`state:<服务器的 8 位编号>`（在这台媒体服务器上看到哪儿变了）。
+  原样转给别的设备。只认这几个词，一条 1000 字节、一次 20 个词以内，一条连接一分钟 30 次；多的、写错的不转也不报错。
+- 云端自己发的 `changed`：`servers`（加了、改了、移除了一台，或者监控看到在线没有变了、有新加入的）、`shares`（我分享的变了）、`gifts`（朋友分享来的变了：打开了一份、不要了，对方改了有效期、停止分享）。
+  请求带着 `X-Watch-Device: <设备编号>` 的，不叫那一台。只换了令牌、版本的不叫。
+- 里面没有片名、路径、地址，什么都不存；漏掉的（在后台、断着）App 回到前台时照旧自己拉。收件箱照样休眠：只在有人说话的那一下醒来。
+- 老版本的 App 不带 `n=1`，收不到这两样；后台还是老的，App 收不到 `peers`，就一直不发。
 
 ## 谁进得来
 
@@ -199,6 +211,9 @@ n 个 varint   TMDB 编号，服务器写的或者靠片名认出来的；0 是�
 
 **监控**：每台 6 小时一次（错开），一次最多两个小请求：在不在线；是 https、有令牌、编号对得上的，再问最新加入的 20 部（挑过库的一次问一个，轮着来）。
 只在家里连得上的不查，http 的不带令牌。401：令牌不再用，不拿密码去登录，等 App 交新的；403、人机验证：隔 24 小时；连不上：1、3、6 小时后再试。
+主要的那条连不上时，存着的别的公网地址按先后再问最多三条（只问 `/System/Info/Public`，不带令牌；自签证书的不问），头一条通的、编号对得上的记下是第几条，
+`GET /v1/servers` 里写成 `status.line`（那条地址的散列，和 App 的 `ExternalPath.hash` 一样），App 先试它。主要的那条好了就不再写。
+App 存一台时带 `proved: true`：刚拿这个令牌问过、服务器认，云端再用它查。
 30 天没有 App 来过就停，来了接着（分享不受影响）。只带令牌、不带客户端和设备名：带了会把用户手机在服务器上的设备名改掉（Emby 4.10、Jellyfin 12 上量过）。
 
 **安全**
@@ -250,7 +265,7 @@ n 个 varint   TMDB 编号，服务器写的或者靠片名认出来的；0 是�
   开播 / 换集一起准备、聊天、掉线重连、同账户多设备、@ 邀请与收件箱、回绝、快速重连算回来、结束时收起邀请、
   缓冲和重连 / 换集的边界、人都走了时间线停住、没人在看时（时限缩短到四十分之一：断开、都锁屏、都没准备好）、落地页（微信里、中文 / 英文浏览器）、结束、满员（掉线的人回来时位置还在）、
   后台测试（密钥、建房和邀请、每个操作、中途加入、只认测试房间）。
-- 发布：`CLOUDFLARE_API_TOKEN=… python3 watch/deploy.py`（迁移 v2 加收件箱，v3 加 `ServerVault`、`ServerIndex`，v4 加 `ServerPool`；`--check` 只看线上状态）。
+- 发布：`CLOUDFLARE_API_TOKEN=… python3 watch/deploy.py`（迁移 v2 加收件箱，v3 加 `ServerVault`、`ServerIndex`，v4 加 `ServerPool`；以后加了新的类，线上停在哪一版都接得上，标签按数字比；`--check` 只看线上状态）。
   绑定：Durable Object `WATCH`、`INBOX`、`VAULT`、`SERVERS`、`POOL`，服务绑定 `SECURITY`（`cuven-security`），限次 `KNOCK`（60 秒 30 次）。
   兼容日期 `2026-12-01`，标志 `global_fetch_strictly_public`（去用户的服务器只走公网）；`limits.cpu_ms` 300000（转发大影片，要 Workers 付费版）；
   日志开着但不记每次请求，不开追踪。

@@ -166,6 +166,22 @@ console.log('\n■ H.264 / AV1 / 字幕 / 异常');
   const nc = await H.call(`/hls/${H.token('/Movies/nocues.mkv')}/master.m3u8`);
   ok(nc.status === 422, `没有 Cues 的文件 → ${nc.status}`);
   const b = `/hls/${H.token('/Movies/hdr10_multi.mkv')}/`;
+  // v25.50：接着放的带 ?t=秒：主列表多一行起点，先取的是那一段；不带、写错了、在头尾的和以前一模一样
+  {
+    const at = async q => (await (await H.call(b + 'master.m3u8' + q)).text());
+    const settle = async () => { while (H.pending.length) await Promise.all(H.pending.splice(0)); };
+    await settle(); caches.default.m.clear();
+    const plain = await at('');
+    await settle();
+    const segs = () => [...caches.default.m.keys()].map(k => /seg2\/[^/]+\/v\/(\d+)$/.exec(k)).filter(Boolean).map(m => +m[1]).sort((x, y) => x - y);
+    const first = segs();
+    caches.default.m.clear();
+    const later = await at('?t=13.5');
+    await settle();
+    ok(!plain.includes('EXT-X-START') && later.includes('\n#EXT-X-START:TIME-OFFSET=13.500\n') && later.replace('#EXT-X-START:TIME-OFFSET=13.500\n', '') === plain, '接着放：主列表只多一行起点');
+    ok(first[0] === 0 && segs().length > 0 && !segs().includes(0), `接着放：先取的是断点那一段 ${first} → ${segs()}`);
+    ok((await Promise.all(['?t=0', '?t=1', '?t=abc', '?t=99999', '?t=-5', '?t=1e3', '?t='].map(at))).every(x => x === plain), '写错的、开头的、片尾以后的不算');
+  }
   ok((await H.call(b.replace(/\.([0-9a-f]{8})/, '.deadbeef') + 'master.m3u8')).status === 401, '错误签名 → 401');
   ok((await H.call(b + 'zzzz/v.m3u8')).status === 410, '过期播放列表 → 410');
   const idh = /\n([^/\n]+)\/v\.m3u8/.exec(await (await H.call(b + 'master.m3u8')).text())[1];
@@ -397,12 +413,13 @@ console.log('\n■ OpenSubtitles 自动补字幕（模拟接口）');
   ];
   H.os.files = { 1001: { text: srt(SIMP, 12) }, 1002: { text: srt(['错的那一份'.repeat(2)], 12) }, 1003: { text: srt(['机翻'], 12) } };
   await info('/Movies/dv81.mkv'); await settle();
-  const sc = calls('/subtitles'), dl = calls('/download');
+  // 不带 languages 的是问「都有哪些语言」（v25.17 的目录），另算
+  const sc = calls('/subtitles').filter(c => c.q.languages), dl = calls('/download');
   ok(sc.some(c => c.q.moviehash === h81) && sc.some(c => c.q.query === 'dv81'), `先按文件哈希（${h81}）再按片名搜`);
   const keys = c => c.search.split('&').map(kv => kv.split('=')[0]);
   ok(sc.every(c => keys(c).join() === keys(c).sort().join() && Object.values(c.q).every(v => v === v.toLowerCase())) && sc.every(c => c.q.languages === 'en,ze,zh-cn,zh-tw'),
     `查询参数按名字排好、全小写；一条字幕都没有 → 也要英文兜底（${sc[0] && sc[0].q.languages}）`);
-  ok(calls('/login').length === 1 && sc.every(c => c.key === 'test-key' && c.auth === 'Bearer tok-os' && /^CuvenStream v25$/.test(c.ua)), '带 Api-Key / User-Agent，登录一次后带 token');
+  ok(calls('/login').length <= 2 && sc.every(c => c.key === 'test-key' && c.auth === 'Bearer tok-os' && /^CuvenStream v25$/.test(c.ua)), '带 Api-Key / User-Agent，登录后带 token（找字幕、问目录同时起，各登录一次）');
   ok(dl.length === 1 && dl[0].body.file_id === 1001 && dl[0].body.sub_format === 'srt' && dl[0].body.in_fps === 25 && dl[0].body.out_fps === 23.976,
     `挑中哈希命中的那条（不是下载量 9 万的、也不是机翻的），帧率 25 → 23.976 换算：${JSON.stringify(dl[0] && dl[0].body)}`);
   m = await master('/Movies/dv81.mkv');
@@ -423,7 +440,7 @@ console.log('\n■ OpenSubtitles 自动补字幕（模拟接口）');
   ];
   H.os.files = { 1010: { text: srt(TRAD, 25) } };
   await info('/Movies/subscan.mkv'); await settle();
-  ok(calls('/subtitles').every(c => c.q.languages === 'ze,zh-cn,zh-tw'), '已有英文字幕：只找中文');
+  ok(calls('/subtitles').filter(c => c.q.languages).every(c => c.q.languages === 'ze,zh-cn,zh-tw'), '已有英文字幕：只找中文');
   m = await master('/Movies/subscan.mkv');
   const v1 = await vtt('/Movies/subscan.mkv', m, 0);
   ok(/NAME="简体中文-\(智能\)"/.test(subLine(m, /o0/)) && v1.includes('这个问题很简单') && !v1.includes('這個'), `只有繁体：转成简体再给（${(v1.split('\n').find(l => /问题/.test(l)) || '').slice(0, 20)}）`);
@@ -470,7 +487,7 @@ console.log('\n■ OpenSubtitles 自动补字幕（模拟接口）');
   await info('/Movies/av1_hdr.mkv'); await settle();
   m = await master('/Movies/av1_hdr.mkv');
   const x0 = subLine(m, /x0\.m3u8/), o0 = subLine(m, /o0\.m3u8/);
-  ok(/LANGUAGE="zh-Hant"/.test(x0) && /NAME="繁体中文"/.test(x0) && /DEFAULT=NO/.test(x0) && /DEFAULT=YES/.test(o0),
+  ok(/LANGUAGE="zh-Hant"/.test(x0) && /NAME="繁体中文（备用）"/.test(x0) && /DEFAULT=NO/.test(x0) && /DEFAULT=YES/.test(o0),
     '「中文」外挂抽样认出是繁体：改标繁体中文，在线简体默认打开');
   fs.unlinkSync(S('av1_hdr.zh.srt'));
 
@@ -1182,11 +1199,11 @@ console.log('\n■ v25.5：/api/auto/sync 与剧集表 —— /auto 没变不重
   const iso = async () => (await import(`${WURL}?v255=${++isoN}`)).default;
   // R2 / KV 替身：put 回 etag、head 带 customMetadata（和真绑定一样）
   const r2 = () => {
-    const m = new Map(), st = { get: 0, head: 0, put: 0, bytes: 0, keys: [] }; let n = 0;
+    const m = new Map(), st = { get: 0, head: 0, put: 0, bytes: 0, keys: [], got: [] }; let n = 0;
     const meta = v => ({ etag: v.etag, httpEtag: `"${v.etag}"`, uploaded: v.at, size: v.body.length, customMetadata: { ...v.cm } });
     return { m, st,
       json: k => (m.get(k) ? JSON.parse(m.get(k).body) : null),
-      async get(k) { st.get++; const v = m.get(k); return v ? { ...meta(v), json: async () => JSON.parse(v.body), text: async () => v.body } : null; },
+      async get(k) { st.get++; st.got.push(k); const v = m.get(k); return v ? { ...meta(v), json: async () => JSON.parse(v.body), text: async () => v.body } : null; },
       async head(k) { st.head++; const v = m.get(k); return v ? meta(v) : null; },
       async put(k, body, o = {}) { st.put++; st.bytes += String(body).length; st.keys.push(k);
         const v = { body: String(body), etag: 'e' + (++n), at: new Date(), cm: { ...(o.customMetadata || {}) } }; m.set(k, v); return meta(v); },
@@ -1211,7 +1228,7 @@ console.log('\n■ v25.5：/api/auto/sync 与剧集表 —— /auto 没变不重
     if (net.hook) { const r = await net.hook(u, k, req); if (r) return r; }
     return baseFetch(req);
   };
-  const reset = (...envs) => { net.by = {}; H.tmdb.calls.length = 0; for (const e of envs) Object.assign(e.FILE_CACHE.st, { get: 0, head: 0, put: 0, bytes: 0, keys: [] }); };
+  const reset = (...envs) => { net.by = {}; H.tmdb.calls.length = 0; for (const e of envs) Object.assign(e.FILE_CACHE.st, { get: 0, head: 0, put: 0, bytes: 0, keys: [], got: [] }); };
   const call = async (W, E, u, method = 'GET', headers = {}, { wait = true } = {}) => {
     const t0 = realNow();
     const r = await W.fetch(new Request('https://w.test' + u, { method, headers }), E, H.ctx);
@@ -1257,7 +1274,7 @@ console.log('\n■ v25.5：/api/auto/sync 与剧集表 —— /auto 没变不重
       const s2 = await call(A, E, '/api/auto/sync?' + q, 'POST');
       const lists = Object.entries(net.by).filter(([k]) => k.startsWith('list:'));
       ok(s2.status === 200 && Object.values(s2.body.has).every(Boolean) && s2.body.where['500'] && s2.body.where['600'] &&
-        lists.length === 1 && net.by['list:/auto'] === 1 && E.FILE_CACHE.st.put === 0 && E.FILE_CACHE.st.get === 0 && !H.tmdb.calls.length,
+        lists.length === 1 && net.by['list:/auto'] === 1 && E.FILE_CACHE.st.put === 0 && !E.FILE_CACHE.st.got.some(k => k === SNAPK || k === TVK) && !H.tmdb.calls.length,
         `一分钟后的催促（什么都没变）：只列一次 /auto，剧集目录不重扫、R2 不写也不读整份（${E.FILE_CACHE.st.head} 次 head）、不查 TMDB`, { by: net.by, r2: E.FILE_CACHE.st });
       off += 11_000; reset(E);
       const s3 = await call(A, E, '/api/auto/sync?code=500&code=601&tmdb=tv900s1&tmdb=m701', 'POST');

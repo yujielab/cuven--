@@ -40,7 +40,7 @@ struct CloudDataSheet: View {
                 Kind(icon: "play.rectangle.fill", title: L("观看记录"), lines: [L("观看进度"), L("想看"), L("影片名称和文件名")]),
             ]),
             Purpose(title: L("后台监控"), kinds: [
-                Kind(icon: "antenna.radiowaves.left.and.right", title: L("服务器状态"), lines: [L("是否在线")]),
+                Kind(icon: "antenna.radiowaves.left.and.right", title: L("服务器状态"), lines: [L("是否在线"), L("响应时间")]),
                 Kind(icon: "film.fill", title: L("新加入的影片"), lines: [L("影片名称和年份")]),
             ]),
             Purpose(title: L("封面和标志"), kinds: [
@@ -56,7 +56,7 @@ struct CloudDataSheet: View {
                 Kind(icon: "person.2.fill", title: L("打开分享的人"), lines: [L("Cuven 账户名称"), L("打开时间")]),
             ]),
             Purpose(title: L("诊断和改进"), kinds: [
-                Kind(icon: "gearshape.fill", title: L("诊断"), lines: [L("登录、播放和下载是否成功"), L("错误代码和用时"), L("影片格式"), L("App 版本")]),
+                Kind(icon: "gearshape.fill", title: L("诊断"), lines: [L("登录、载入影片列表、播放和下载是否成功"), L("错误代码和用时"), L("影片格式"), L("App 版本")]),
             ]),
         ]
     }

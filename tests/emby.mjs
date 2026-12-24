@@ -33,11 +33,11 @@ const cut = (file, head) => { const s = fs.readFileSync(path.join(IOS, file), 'u
 let spec = cut('UI/DetailAbout.swift', 'struct MediaSpec');
 const [a, b] = span(spec, 'static func series(');       // 这个要用到片库的类型
 spec = spec.slice(0, a) + spec.slice(b);
-fs.writeFileSync(path.join(DIR, 'App.swift'), 'import Foundation\nfunc L(_ s: String) -> String { s }\n' + cut('Core/FileName.swift', 'enum FileName') + cut('Core/FileName.swift', 'enum AutoTag') + cut('Core/Stores.swift', 'struct WatchEntry')
+fs.writeFileSync(path.join(DIR, 'App.swift'), 'import Foundation\nfunc L(_ s: String) -> String { s }\nfunc L(_ s: String, _ context: String) -> String { s }\n' + cut('Core/FileName.swift', 'enum FileName') + cut('Core/FileName.swift', 'enum AutoTag') + cut('Core/Stores.swift', 'struct WatchEntry')
   + cut('Core/Models.swift', 'extension KeyedDecodingContainer {') + cut('Core/Models.swift', 'struct EpisodeFile:') + spec);
 const X = f => path.join(IOS, 'External', f), parts = fs.readdirSync(path.join(IOS, 'External')).filter(f => /^EmbyClient.*\.swift$/.test(f));
 const built = spawnSync(swiftc, ['-swift-version', '5', '-o', path.join(DIR, 'emby'), ...['main', 'offline', 'live'].map(f => path.join(HERE, `emby/${f}.swift`)), path.join(DIR, 'App.swift'),
-  X('ExternalModels.swift'), X('ExternalAddress.swift'), X('ExternalKept.swift'), X('ExternalCopy.swift'), X('ExternalNaming.swift'), X('WebDAVClient.swift'), X('WebDAVXML.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
+  X('ExternalModels.swift'), X('ExternalAddress.swift'), X('PlexIdentity.swift'), X('ExternalKept.swift'), X('ExternalAutoSkip.swift'), X('ExternalCopy.swift'), X('ExternalNaming.swift'), X('WebDAVClient.swift'), X('WebDAVXML.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
 if (built.status !== 0) { console.log(built.stderr || built.stdout); console.log('emby: 编不过'); process.exit(1); }
 
 // ── 不连服务器的 ──────────────────────────────────────────────────
@@ -240,6 +240,20 @@ async function server(kind, url, env) {
     ok(!r.error && called(r.all) === want && r.asks.every(light), n('只要 ' + JSON.stringify(q)), [r.error, called(r.all), want]);
   }
 
+  // 反着排、片长、最近观看：和平常的一样多，方向对
+  const flip = await turn({ sort: 'name', reversed: true });
+  ok(!flip.error && keys(flip.all) === keys(list.all) && flip.all[0].title === order.name.at(-1).title, n('片名反着排'), [flip.error, flip.all.map(t => t.title)]);
+  for (const sort of ['runtime', 'played']) { const r = await turn({ sort, root: libs.value.find(l => l.name === '电影') }); ok(!r.error && r.all.length > 8 && (sort !== 'runtime' || ['Concert', 'Arrival'].includes(r.all[0].title)), n('按 ' + sort), [r.error, r.all.map(t => t.title)]); }
+
+  // 播放列表（自己建一个，用完删掉）、推荐、随机、主页上排过的
+  const tag = '片单 ' + Math.random().toString(36).slice(2, 8), some = ['Heat', '沙丘', 'Arrival'].map(t => film(t).key), post = (p, body) => get(base + p, { ...me.value.headers, 'content-type': 'application/json' }, { method: 'POST', body: JSON.stringify(body ?? {}) });
+  const made = JSON.parse((await (jf ? post('/Playlists', { Name: tag, Ids: some, UserId: me.value.user, MediaType: 'Video' }) : post(`/Playlists?Name=${encodeURIComponent(tag)}&Ids=${some.join()}&MediaType=Video&UserId=${me.value.user}`))).body).Id;
+  try {
+    const r = await E.go({ do: 'lists', as: 'v', name: tag });
+    ok(!r.error && r.lists.includes(tag) && r.films.join() === 'Heat,沙丘,Arrival' && r.random === true, n('播放列表照自己的先后，随机一部'), r.error ?? [r.lists, r.films, r.random]);
+    if (!jf && version >= 4.1) ok(r.home.includes('latestmedia') && r.mine.length === 0, n('主页没排过'), [r.home, r.mine]);
+  } finally { await get(`${base}/Items/${made}`, me.value.headers, { method: 'DELETE' }); }
+
   // 只选几个库
   const pick = l => libs.value.filter(r => l.includes(r.name));
   for (const [l, m, s, asks] of [[['电影'], cat.movies.length - 1, 0, 1], [['剧集'], 0, all - 1, 1], [['混合'], 1, 1, 2], [['电影', '剧集'], cat.movies.length - 1, all - 1, 2]]) {
@@ -282,11 +296,12 @@ async function server(kind, url, env) {
   }
   for (const [what, w] of Object.entries({ 年份不对的: { movie: true, names: ['Arrival'], year: 1996 }, 剧拿电影的编号问: { movie: false, tmdb: 438631, names: ['沙丘'], year: 2021 } })) ok(called((await E.go({ do: 'matching', as: 'v', wanted: [w] })).value) === '', n('不是同一部：' + what));
 
-  // 一部片的几个版本各有各的编号，拿哪个来问都是它、问的那一份在最前；先后点开过，清单里也只有一条，用过的键都还在
+  // 一部片的几个版本各有各的编号，拿哪个来问都是它、问的那一份在最前；先后点开过，清单里也只有一条，用过的键都还在。
+  // Jellyfin 10.11 及以前，不当头的那个版本没有自己的片名，写的是文件名：取文件夹名
   const opened = [];
   for (const [id, name] of own) {
     const [f, b] = [await titles([id]), await titles([id], true)];
-    ok(f.length === 1 && b.length === 1 && [f[0], b[0]].every(m => m.key === id && m.files[0].key === id && m.title === '沙丘') && f[0].files[0].name.startsWith(name) && f[0].files[0].name.startsWith(stem(b[0].files[0].name)), n('按另一个版本的编号问 ' + name), [f.map(m => m.files), b.map(m => m.files)]);
+    ok(f.length === 1 && b.length === 1 && [f[0], b[0]].every(m => m.key === id && m.files[0].key === id && (m.title === '沙丘' || jf && version < 12 && m.title === 'Dune' && m.year === 2021)) && f[0].files[0].name.startsWith(name) && f[0].files[0].name.startsWith(stem(b[0].files[0].name)), n('按另一个版本的编号问 ' + name), [f, b].map(l => l.map(m => [m.key, m.title, m.year, m.files.map(x => [x.key, x.name])])));
     ok(f[0]?.files.length === 2 || jf && version < 12 && f[0]?.brief, n('几个版本都在 ' + name), f[0]?.files.map(x => x.name));
     opened.push(f[0]);
   }
@@ -372,6 +387,20 @@ async function server(kind, url, env) {
   const once = await E.go({ do: 'stream', as: 'v', name: 'a', file: film('Arrival').files[0], plain: true });
   ok(once.value?.url && !once.value.transcode && once.requests.filter(q => /PlaybackInfo/.test(q.url)).length === 1, n('能直接取的，只问一句'), [once.error, once.requests]);
   ok(await say('started', 0, { bare: true, length: 720 }) && await say('progress', 150, { length: 720 }) && await at() === 150 && await say('stopped', 260, { length: 720 }) && await at() === 260, n('自己编的会话编号'), await at());
+  // 在放哪条音轨、字幕：一台上选的，另一台打开时看得到；和文件自己的默认一样的看不出来，当没选过
+  {
+    await user('w', 'VIEWER', 'cuven-test-w');
+    const file = dune.files.find(f => /mkv$/.test(f.name)) ?? dune.files[0], got = [];
+    const open = async as => (await E.go({ do: 'stream', as, name: 't' + as, file, plain: true })).value;
+    const list = (await open('v'))?.tracks ?? [];
+    for (const [audio, subtitle] of [[2, 4], [1, 3], [1, -1], [2, 4], [undefined, undefined]]) {
+      await open('v');
+      for (const event of ['started', 'progress', 'stopped']) await E.go({ do: 'report', as: 'v', name: 'tv', event, at: 9, audio, subtitle });
+      await sleep(400);
+      got.push((await open('w'))?.picked?.join() ?? '');
+    }
+    ok(list.join() === 'a1 en,a2 zh,s3 en,s4 zh-Hans' && got.slice(0, 4).join('|') === `2,4||${jf ? '-9,-1' : ''}|2,4`, n('选过的音轨、字幕，换一台看得到'), [list, got]);
+  }
   // 放的是第二个版本：片库里列着的那一部算看过
   const twin = dune.files[1], state = async id => JSON.parse((await get(jf ? `${base}/Items?ids=${id}&userId=${me.value.user}` : `${base}/Users/${me.value.user}/Items?Ids=${id}`, me.value.headers)).body).Items[0].UserData;
   const v2 = await E.go({ do: 'stream', as: 'v', name: 'a', file: twin });

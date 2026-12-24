@@ -1,6 +1,8 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.49 · 2026-12-23)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.50 · 2026-12-24)
  *
+ * v25.50 —— 接着看开得更快：主列表收 ?t=秒，写上 EXT-X-START，播放器直接从断点那一段读起（以前先把开头下一遍才算准备好，再跳过去），
+ *   主列表一到先取的也换成那一段。不带 t 的（老版本 App、网页版）和以前一模一样。
  * v25.49 —— 用户自己服务器上的影片（App「我的服务器」：Emby、Jellyfin、WebDAV）也有在线字幕：/api/subs/ext、/api/subs/ext/vtt。
  *   App 只报 TMDB 编号、季集、文件哈希、片长、帧率；找、挑、下载、清洗和片库的是同一套。服务器地址、文件夹、文件名不收也不记
  * v25.48 —— 片子自带的图形字幕转文字，有几部总差几段、永远做不完（《真人快打2》《龙猫》《帕丁顿熊2》……，一天半里失败 1386 次）：
@@ -2075,7 +2077,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.49';
+const STREAM_VER = 'v25.50';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -16173,9 +16175,19 @@ function hlsTarget(idx, env) {
   return Math.max(1, max);
 }
 
-function hlsMaster(idx, xs, env, os, pg) {
+/** 主列表带的 ?t=秒：接着放的那一刻在第几段。没带、写错了、落在第 0 段或片尾以后 → null（照旧从头） */
+function hlsStartAt(idx, q) {
+  const t = /^\d{1,6}(\.\d{1,3})?$/.test(q || '') ? +q : 0;
+  if (!(t > 1) || t >= idx.dur) return null;
+  let k = 0;
+  while (k + 1 < idx.segs.length && hlsSegWindow(idx, k)[1] <= t) k++;
+  return k > 0 ? { t, k } : null;
+}
+
+function hlsMaster(idx, xs, env, os, pg, start = null) {
   const V = idx.video, idh = idx.idh;
   const L = ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-INDEPENDENT-SEGMENTS'];
+  if (start) L.push(`#EXT-X-START:TIME-OFFSET=${start.t.toFixed(3)}`);
   const codecs = [V.codecs];
   const used = new Set();
   const uniq = s => { let n = s, i = 2; while (used.has(n)) n = `${s} (${i++})`; used.add(n); return n; };
@@ -17571,8 +17583,9 @@ async function handleHls(url, request, env, ctx) {
       return new Response(JSON.stringify(hlsInfo(idx, xs, env, os)), { headers: hlsHeaders('application/json; charset=utf-8', 'no-store') });
     }
     // 起播：播放器拿到主列表后还要取二级列表与 init 才来要第 0 段 —— 这几个来回里先在后台
-    // 把第 0 段取进缓存，它来了等一下就从缓存出（只是预取：不跟车、不共享流）
-    if (hlsCacheOn(cx)) hlsFlight(cx, idx, 0);
+    // 把第 0 段取进缓存，它来了等一下就从缓存出（只是预取：不跟车、不共享流）。v25.50：接着放的，先取的是断点那一段
+    const start = hlsStartAt(idx, url.searchParams.get('t'));
+    if (hlsCacheOn(cx)) hlsFlight(cx, idx, start ? start.k : 0);
     // 在线字幕：详情页打开时多半已经查好了；还在查就最多等 OS_WAIT_MS
     let [os, pg] = await Promise.all([
       osOn(env) ? Promise.race([hlsOnline(cx, idx, xs, OS_WAIT_MS).catch(() => null),
@@ -17583,7 +17596,7 @@ async function handleHls(url, request, env, ctx) {
       const cat = await osCatLoad(env, await osKeyOf(osIdentity(filePath, meta))).catch(() => null);
       if (cat && cat.status === 'ok') os = { ...(os || {}), cat };
     }
-    return hlsOut(hlsMaster(idx, xs, env, os, pg), HLS_M3U8, 'no-store');
+    return hlsOut(hlsMaster(idx, xs, env, os, pg, start), HLS_M3U8, 'no-store');
   }
   // 文件被替换 / 引擎升级 → 旧播放列表作废，让播放页重新取主列表
   if (rest[0] !== idx.idh) return hlsFail(410, 'playlist expired');

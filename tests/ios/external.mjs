@@ -11,7 +11,7 @@ export const shelfKit = ({ code, cut }) => {
 @MainActor final class Model {
     var ownVideos: [Video] = [], ownSeries: [Series] = [], shelf = ExternalShelf(), metaPair = MetaPair(), seriesPair = MetaPair()
     var videos: [Video] = [], series: [Series] = [], metas: [String: Meta] = [:], seriesMetas: [String: Meta] = [:]
-    var dataVersion = 0, derivedVersion = -1, cachedMovies: [Video] = [], cachedYearGroups: [(Int, [Video])] = [], cachedSlots: [Int: Int] = [:]
+    var isPadded = false, dataVersion = 0, derivedVersion = -1, cachedMovies: [Video] = [], cachedYearGroups: [(Int, [Video])] = [], cachedSlots: [Int: Int] = [:]
     var guestMetas: [String: Meta] = [:], guestSeriesMetas: [String: Meta] = [:], indexedVideos: [Video] = [], pathIndex: [String: Int] = [:]
     func memoized(_ key: String, _ f: () -> [Series]) -> [Series] { f() }
     static func preferredSeason(_ a: Series, over b: Series) -> Bool { AppModel.preferredSeason(a, over: b) }
@@ -24,6 +24,7 @@ ${cut(md, 'struct AnyKey')}
 ${cut(md, 'extension KeyedDecodingContainer {')}
 ${['struct Video:', 'struct CastMember:', 'struct Still:', 'struct Meta:', 'struct Series:'].map(m => cut(md, m)).join('\n')}
 enum L10n { static let isEnglish = false; static func t(_ s: String) -> String { s } }
+@MainActor final class OfflineKit { static let shared = OfflineKit(); var films: [Video] = [], shows: [String: Meta] = [:]; func meta(_ p: String) -> Meta? { nil } }
 enum FileName { static func year(_ s: String) -> Int? { nil } }
 struct MediaSpec { var rank: Int; init(name: String) { rank = name.contains("2160p") ? 40 : name.contains("1080p") ? 20 : 0 } }
 enum AppModel {
@@ -179,6 +180,16 @@ ${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: Wa
     try? await Task.sleep(nanoseconds: 60_000_000)
     s.servers = []
     same(await gone.value, ["cancelled", "cancelled"], "登录到一半把它删了：作罢"); same(ExternalVault.kept.token, "t1", "不再往钥匙串里写")
+    // 用代码登录的没有密码：令牌不认了就等人来，不拿空的去试；一时的 401（令牌其实还认）不当成作废
+    s.servers = [nas]; s.status = [:]
+    await Server.shared.change("x")
+    ExternalVault.kept = ExternalSecret(password: nil, token: "t0")
+    let before = await Server.shared.logins
+    same(await both(), ["signIn", "signIn"], "代码登录的令牌作废了"); same(await Server.shared.logins, before, "没有密码，一次都不登录")
+    same(ExternalVault.kept, ExternalSecret(password: nil, token: "t0", stale: true), "记下来"); ok(s.status["a"] == .failed(.signIn), "要重新登录")
+    ExternalVault.kept = ExternalSecret(password: nil, token: "ok"); await Server.shared.give("ok")
+    same(await { do { return try await s.media(nas) { _ in throw ExternalError.signIn } as String } catch { return "\\(error)" } }(), "signIn", "只是这一句不让问")
+    same(ExternalVault.kept.stale, nil, "令牌还认：不算作废")
   `, `
 @MainActor final class ExternalStore {
     enum Status: Equatable { case failed(ExternalError) }
@@ -191,7 +202,10 @@ ${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: Wa
     func http(_ s: ExternalServer) -> Link { Link() }
     // 换线路、搬家在 tests/login.mjs 里对着假的服务器走
     static func isLineDown(_ e: ExternalError) -> Bool { false }
+    func worked(_ s: ExternalServer) {}
     func reroute(_ s: ExternalServer) async -> ExternalServer? { nil }
+    func near(_ s: ExternalServer) async -> ExternalServer { s }
+    func trustImages() {}
     func relocate(_ s: ExternalServer, _ to: String) async throws -> ExternalServer? { nil }
 ${['func media<T: Sendable>(', 'private func attempt<T: Sendable>(', 'private func rejected(', 'private func login('].map(m => plain(cut(xs, m))).join('\n')}
 }
@@ -203,6 +217,7 @@ actor Server {
     static let shared = Server()
     var valid = "", password = "p", logins = 0
     func change(_ p: String) { password = p; valid = "" }
+    func give(_ t: String) { valid = t }
     func signIn(_ p: String) throws -> (userId: String, token: String) {
         logins += 1
         guard p == password else { throw ExternalError.signIn }
@@ -218,6 +233,7 @@ struct EmbyClient: Sendable {
         let r = try await Server.shared.signIn(password)
         return (r.userId, r.token, ExternalPolicy(downloads: false))
     }
+    func me() async throws { _ = try await Server.shared.list(token, userId) }
     func list() async throws -> String {
         try await Task.sleep(nanoseconds: 10_000_000)
         return try await Server.shared.list(token, userId)
@@ -290,6 +306,21 @@ struct EmbyClient: Sendable {
     m.refresh()
     same(m.series.filter(\\.isExternal).map(\\.path), ["ext:jelly001/tv/w"], "整部剧一张卡；片库里有的、WebDAV 上没有集的不出")
     ok(m.series.first { $0.isExternal }?.isWhole == true, "是整部剧的那种卡")
+
+    // 清过缓存、又没有网：先垫上下载好的那几部；片库取到了、存着的还在，就不用它
+    do {
+        let c = Model()
+        OfflineKit.shared.films = [Video(name: "x.mkv", path: "/x.mkv")]
+        c.refresh()
+        same(c.videos.count, 0, "还在取：不垫，照旧先出占位")
+        c.isPadded = true
+        c.refresh()
+        same(c.videos.map(\\.path), ["/x.mkv"], "没取到：有下载好的")
+        c.ownVideos = [Video(name: "y.mkv", path: "/y.mkv")]
+        c.refresh()
+        same(c.videos.map(\\.path), ["/y.mkv"], "存着的片库还在：照它的")
+        OfflineKit.shared.films = []
+    }
 
     // 没有编号的：和片库里同名同年的是同一部（中文名、原名、差一年都算）；分不清的不认
     let films = ["a.mkv": Meta(id: 11, title: "英雄", en: "Hero", year: "2002", poster: "p", type: "movie"), "b.mkv": Meta(id: 21, title: "同名", year: "2010", type: "movie"), "c.mkv": Meta(id: 22, title: "同名", year: "2010", type: "movie")]

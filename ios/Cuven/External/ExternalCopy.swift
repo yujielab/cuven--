@@ -113,6 +113,21 @@ struct ExternalCopy: Codable, Equatable, Sendable {
         ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value
     }
 
+    // MARK: 片头、片尾、章节
+
+    /// 服务器上的标记也存在旁边：没有网也跳得了片头。说没有的是空的一份
+    private static let note = "marks.json"
+
+    static func hasMarks(in dir: URL) -> Bool { FileManager.default.fileExists(atPath: dir.appendingPathComponent(note).path) }
+
+    static func marks(in dir: URL) -> [ExternalChapter] {
+        (try? Data(contentsOf: dir.appendingPathComponent(note))).flatMap { try? JSONDecoder().decode([ExternalChapter].self, from: $0) } ?? []
+    }
+
+    func keep(marks: [ExternalChapter], in dir: URL) {
+        if let d = try? JSONEncoder().encode(marks) { try? d.write(to: dir.appendingPathComponent(Self.note), options: .atomic) }
+    }
+
     // MARK: 还是不是那一份
 
     /// 两个记号，两边都给了的里头有一个对得上就是同一份：放在几台机器上的，ETag 常常各给各的，日期还是一样的
@@ -168,6 +183,7 @@ struct ExternalCopy: Codable, Equatable, Sendable {
             s.subtitles.append(ExternalStreamSubtitle(url: dir.appendingPathComponent(Found.file), ext: "vtt", lang: f.lang, name: f.label, isOnline: true))
         }
         (s.item, s.source, s.duration, s.entry, s.playSession) = (item, source, duration, entry, ExternalStream.newSession())
+        s.chapters = Self.marks(in: dir)
         return s
     }
 

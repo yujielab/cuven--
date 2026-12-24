@@ -75,7 +75,7 @@ enum Live {
                     let years = c["years"] as? [Int], genres = c["genres"] as? [String], p: ExternalPage
                     if years != nil || genres != nil {
                         p = try await e.page(in: root, years: years ?? [], genres: genres ?? [], movies: c["movies"] as? Bool ?? true, shows: c["shows"] as? Bool ?? true, at: at, limit: limit)
-                    } else { p = try await e.page(in: root, sort: ExternalSort(rawValue: s("sort")) ?? .added, at: at, limit: limit) }
+                    } else { p = try await e.page(in: root, sort: ExternalSort(rawValue: s("sort")) ?? .added, reversed: c["reversed"] as? Bool ?? false, at: at, limit: limit) }
                     out["value"] = try p.titles.map(flat)
                     out["next"] = p.next ?? NSNull()
                 case "search":
@@ -108,7 +108,8 @@ enum Live {
                     streams[s("name")] = t
                     out["value"] = ["url": t.url?.absoluteString ?? NSNull(), "headers": t.headers, "container": t.container, "size": t.size ?? NSNull(),
                                     "transcode": t.transcode?.absoluteString ?? NSNull(), "session": t.playSession ?? NSNull(), "item": t.item ?? NSNull(), "entry": t.entry ?? NSNull(),
-                                    "source": t.source ?? NSNull(), "duration": t.duration ?? NSNull(),
+                                    "source": t.source ?? NSNull(), "duration": t.duration ?? NSNull(), "tracks": t.tracks.map { "\($0.isAudio ? "a" : "s")\($0.index)\($0.isExternal ? "x" : "") \($0.lang ?? "-")" },
+                                    "picked": t.picked.map { [$0.audio ?? -9, $0.subtitle ?? -9] } ?? [],
                                     "subtitles": t.subtitles.map { ["url": $0.url.absoluteString, "ext": $0.ext, "lang": $0.lang ?? NSNull(), "name": $0.name ?? NSNull(),
                                                                     "forced": $0.forced, "default": $0.isDefault, "embedded": $0.isEmbedded] as [String: Any] }] as [String: Any]
                 case "sound":
@@ -124,7 +125,8 @@ enum Live {
                     let e: EmbyClient.PlaybackEvent = s("event") == "started" ? .started : s("event") == "progress" ? .progress : .stopped
                     // bare：像下载在本机的那一份，没有服务器给的会话编号
                     if c["bare"] as? Bool == true { t.playSession = ExternalStream.newSession(); streams[s("name")] = t }
-                    let wrong = await (try need(clients[who])).report(e, stream: t, position: (c["at"] as? NSNumber)?.doubleValue ?? 0, paused: c["paused"] as? Bool ?? false, length: (c["length"] as? NSNumber)?.doubleValue)
+                    let wrong = await (try need(clients[who])).report(e, stream: t, position: (c["at"] as? NSNumber)?.doubleValue ?? 0, paused: c["paused"] as? Bool ?? false, length: (c["length"] as? NSNumber)?.doubleValue,
+                                                                             audio: c["audio"] as? Int, subtitle: c["subtitle"] as? Int)
                     if let wrong { throw wrong }
                 case "trim":
                     out["value"] = EmbyClient.trimmed(s("list"))
@@ -153,6 +155,15 @@ enum Live {
                     }
                     let head = try await take(map)
                     for (k, i) in order.enumerated() where parts.indices.contains(i) { try (head + (await take(parts[i]))).write(to: URL(fileURLWithPath: s("dir") + "/mend\(k).mp4")) }
+                case "lists":
+                    // 库以外的那几排：播放列表和里面的、推荐的、主页上排过的、随机一部
+                    let e = try need(clients[who]), l = try await e.page(in: .playlists, sort: .added, at: 0, limit: 50).sets.map(\.root), one = l.first { $0.name == s("name") }
+                    out["lists"] = l.map(\.name)
+                    out["films"] = try await one.asyncMap { try await e.page(in: $0, sort: .added, at: 0).titles.map(\.title) } ?? []
+                    out["picks"] = (try await e.picks(in: nil)).map(\.name)
+                    out["random"] = try await e.surprise(in: ExternalRoot(id: "", name: "", type: "movies"), filter: ExternalFilter())?.isMovie ?? false
+                    if e.kind == .emby { let all = try await e.sections(); out["home"] = all.map(\.type); out["mine"] = try json(EmbySection.arranged(all, try await e.libraries()) ?? []) }
+                    if let id = c["section"] as? String { out["section"] = try await e.page(in: ExternalRoot(id: id, name: "", type: "section"), sort: .added, at: 0).titles.map(\.title) }
                 default: break
                 }
             } catch let e as ExternalError { out["error"] = e.code } catch { out["error"] = "other: \(error)" }
@@ -174,4 +185,8 @@ enum Live {
         o["movie"] = t.isMovie
         return o
     }
+}
+
+private extension Optional {
+    func asyncMap<T>(_ f: (Wrapped) async throws -> T) async rethrows -> T? { if let v = self { return try await f(v) } else { return nil } }
 }

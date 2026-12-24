@@ -24,6 +24,10 @@ final class ExternalCloud {
     private(set) var user: String?
     /// 每台服务器在线没有：云端查的；只有家里连得上的是这台设备自己查的
     private(set) var health: [String: CloudHealth] = [:]
+    /// 云端被它拦在外面、这台设备自己去看也被拦的
+    private(set) var refused: Set<String> = []
+    /// 换设备刚摆出来、正排着登录的
+    private(set) var entering: [String: Entry] = [:]
 
     /// 按账户存在本机的。没有地址、口令
     struct State: Codable {
@@ -55,9 +59,25 @@ final class ExternalCloud {
         /// 每台新加入的里见过哪些
         var seen: [String: [String]] = [:]
         var events: [CloudEvent] = []
+        /// 云端说登录不认了、被拦了的，这台设备自己看过的是从什么时候起的那一次、结果怎样
+        var looked: [String: Look]?
+        /// 有新加入的、最新那一排还没重读的那几台
+        var fresh: Set<String>?
         /// 上次拿、上次带口令拿是什么时候（秒）
         var pulled = 0.0
         var opened = 0.0
+    }
+
+    struct Look: Codable, Equatable {
+        enum End: String, Codable { case looking, fine, refused, other }
+        var since: Int64
+        var end: End
+    }
+
+    /// 正登录着的这台：云端那一份是什么时候的；除了登录换来的那几项，内容是什么样子
+    struct Entry: Equatable {
+        var at: Int64
+        var bare: String
     }
 
     /// 每台服务器这份内容是什么时候改的、交上去没有。指纹是连口令一起算的：放钥匙串
@@ -96,6 +116,9 @@ final class ExternalCloud {
     private static func marksItem(_ user: String) -> String { "external-cloud-\(user)" }
     /// 现在的说明是哪一版。2（2026-12-23）：影片列表给同一台服务器的别的用户用（ExternalPool）
     private static let version = 2
+    /// 哪样功能从哪一版起能用：以后说明再出新的，以前同意过的那几样不跟着停
+    private static let poolsSince = 2
+    private var terms: Int { agreed ? state.terms ?? 1 : 0 }
 
     // MARK: 开始、停（CloudSync 叫）
 
@@ -106,11 +129,13 @@ final class ExternalCloud {
         if let d = UserDefaults.standard.data(forKey: Self.key(uid)), let s = try? JSONDecoder().decode(State.self, from: d) { state = s }
         if let d = Keychain.get(account: Self.marksItem(uid)), let l = try? JSONDecoder().decode([String: Mark].self, from: d) { marks = l }
         agreed = ExternalDoc.agreed(state.consent, state.withdrawn)
-        pools = agreed && (state.terms ?? 1) >= Self.version
+        pools = terms >= Self.poolsSince
         health = agreed ? state.health : [:]
+        sum()
         (entries, items) = mine()
         watch()
         kick(pull: true, after: 1)
+        freshen()
     }
 
     func signedOut() {
@@ -126,11 +151,20 @@ final class ExternalCloud {
         (timer, again, wantsPull, checked, quiet) = (nil, false, false, false, .distantPast)
         (state, marks, agreed, pools, health) = (State(), [:], false, false, [:])
         (listed, based, entries, items, copy) = ([], false, [:], [:], ExternalDoc())
+        refused = []
+        halt()
     }
 
     func appActive() {
         ExternalGifts.shared.refresh()
+        freshen()
         guard user != nil, state.erase != nil || state.sweep != nil || (Date().timeIntervalSince1970 - state.pulled > 600 && Date() >= quiet) else { return }
+        kick(pull: true)
+    }
+
+    /// 别的设备改了名单，或者云端看到变了（CloudNudge）：马上去拿
+    func nudged() {
+        guard agreed, Date() >= quiet else { return }
         kick(pull: true)
     }
 
@@ -171,11 +205,11 @@ final class ExternalCloud {
     func offer() async {
         guard user != nil, isUnasked else { return }
         await look()
-        guard user != nil, checked, isUnasked, ExternalStore.shared.user == user, !ExternalStore.shared.servers.isEmpty else { return }
+        guard user != nil, checked, isUnasked, ExternalStore.shared.user == user, ExternalStore.shared.servers.contains(where: \.kind.joinsCloud) else { return }
         _ = await ask()
     }
 
-    private var isUnasked: Bool { agreed ? !pools && (state.passed ?? 0) < Self.version : !state.declined }
+    private var isUnasked: Bool { agreed ? terms < Self.version && (state.passed ?? 0) < Self.version : !state.declined }
 
     /// 要交东西给云端之前（分享）：它记下同意了没有。刚点「同意」的那一下可能还在路上；again：它说没记着，再告诉它一次
     func confirmed(again: Bool = false) async -> Bool {
@@ -189,7 +223,7 @@ final class ExternalCloud {
 
     /// 刚登录：别的设备上也许同意过了，等一下
     private func look() async {
-        for _ in 0..<20 where !pools && !checked && !Task.isCancelled { try? await Task.sleep(nanoseconds: 200_000_000) }
+        for _ in 0..<20 where terms < Self.version && !checked && !Task.isCancelled { try? await Task.sleep(nanoseconds: 200_000_000) }
     }
 
     /// 开关打开了、要用「快速添加」：先给看交出去的是哪些，点了「同意」才算。同意着以前那一版的也再看一次（看 pools 变没变）
@@ -215,7 +249,7 @@ final class ExternalCloud {
     }
 
     func agree() async {
-        guard user != nil, !pools else { return }
+        guard user != nil, terms < Self.version else { return }
         // 同意着以前那一版的：还是那一次同意，换成新的一版。时间不动，别的设备不当成关掉又打开的
         if !agreed { state.consent = max(CloudClock.now, (state.withdrawn ?? 0) + 1) }
         state.terms = Self.version
@@ -230,7 +264,7 @@ final class ExternalCloud {
 
     /// 同意的是哪一版变了：影片列表那一份跟着开、跟着停
     private func pooled() {
-        let now = agreed && (state.terms ?? 1) >= Self.version
+        let now = terms >= Self.poolsSince
         guard now != pools else { return }
         pools = now
         if now { ExternalPool.shared.agreed() } else { ExternalPool.shared.stop() }
@@ -240,6 +274,7 @@ final class ExternalCloud {
     private func started() {
         agreed = true
         health = state.health
+        sum()
         (entries, items) = mine()
         stamp()
         save()
@@ -269,7 +304,8 @@ final class ExternalCloud {
         epoch += 1
         timer?.cancel()
         agreed = false
-        health = [:]
+        (health, refused) = ([:], [])
+        halt()
         marks = [:]
         saveMarks()
         var s = State()
@@ -305,14 +341,22 @@ final class ExternalCloud {
     @discardableResult
     private func stamp() -> Bool {
         guard agreed, ready, let user else { return false }
-        let store = ExternalStore.shared, now = CloudClock.now, before = marks, ids = Set(store.servers.map(\.id))
+        let store = ExternalStore.shared, now = CloudClock.now, before = marks, ids = Set(store.servers.filter(\.kind.joinsCloud).map(\.id))
         for id in listed.subtracting(ids) {
             state.removals[id] = max(now, (marks[id]?.at ?? 0) + 1)
             (marks[id], state.health[id], state.seen[id], health[id]) = (nil, nil, nil, nil)
+            entering[id] = nil
+            state.looked?[id] = nil
+            state.fresh?.remove(id)
         }
-        for s in store.servers {
-            let secret = ExternalVault.load(user, s.id) ?? ExternalSecret(), content = CloudServer(s, secret).mark
+        for s in store.servers where s.kind.joinsCloud {
+            let secret = ExternalVault.load(user, s.id) ?? ExternalSecret(), one = CloudServer(s, secret), content = one.mark
             state.removals[s.id] = nil
+            // 换设备刚登录好的：换来的令牌是这台自己的，不用又交一遍。这当中人改过的照样交
+            if let e = entering[s.id], e.bare == one.bare {
+                marks[s.id] = Mark(content: content, at: e.at, sent: true)
+                continue
+            }
             if let m = marks[s.id] {
                 // 密码不对、等人重新输的：手上这份口令是坏的，不拿它盖掉云端的
                 guard m.content != content, secret.stale != true else { continue }
@@ -373,10 +417,16 @@ final class ExternalCloud {
         let pull = wantsPull, now = flushing
         wantsPull = false
         flushing = false
+        held = nil
         guard agreed, pull || now || Date() >= quiet else { return }
-        if !state.told {
-            guard await tell(uid, live), live() else { return }
+        if !state.told, pull, state.tapped == nil {
+            guard await glance(uid, live), live() else { return }
         }
+        if !state.told {
+            guard await tell(uid, live), live() else { return held = nil }
+        }
+        // 正要移除的：刚拿来的名单里还有它，不能照着又加回来
+        held?.all.servers.removeAll { s in s.id.map { state.removals[$0] != nil } ?? false }
         for (id, at) in state.removals {
             let (code, _) = await send(uid, "DELETE", "/v1/servers/\(id)?at=\(at)", nil)
             guard live() else { return }
@@ -426,17 +476,38 @@ final class ExternalCloud {
         return true
     }
 
+    /// 同意是从账户里来的（刚换了设备）：保管处多半早就记着，名单也正要拿。先拿，记着的就不用再说一遍；
+    /// 这台设备上还一台都没有的，连口令一起拿，省两趟。回 false：没连上，先别往下做了
+    private func glance(_ uid: String, _ live: () -> Bool) async -> Bool {
+        let bare = ready && ExternalStore.shared.servers.isEmpty && state.opened == 0, now = Date().timeIntervalSince1970
+        if bare { state.opened = now; save() }
+        let (code, d) = await send(uid, "GET", bare ? "/v1/servers?secrets=1" : "/v1/servers", nil)
+        guard live() else { return false }
+        if bare, code == 429 { state.opened = now + 6 * 3600; save(); return true }
+        guard code == 200, let all = try? JSONDecoder().decode(CloudServers.self, from: d) else { return !rest(code) }
+        if let c = all.consent {
+            held = (all, bare)
+            // 记着的是更早的那一次、以前那一版的：名单照用，同意还要说一遍
+            if c >= state.consent ?? 0, all.terms ?? 1 >= state.terms ?? 1 { state.told = true }
+        } else if bare { state.opened = 0 }              // 没有同意，也就没给口令，不算拿过
+        save()
+        return true
+    }
+    /// 刚拿来、这一轮还没用的名单；full：带着口令
+    @ObservationIgnored private var held: (all: CloudServers, full: Bool)?
+
     /// 告诉保管处同意了。它关掉过的话，要说得出最后一次是什么时候关的才算数（几台设备的钟不一样，不拿时刻比先后）
     private func tell(_ uid: String, _ live: () -> Bool) async -> Bool {
         var seen = state.withdrawn
         for turn in 0..<2 {
             guard let at = state.consent else { return false }
-            var consent: [String: Any] = ["version": state.terms ?? 1, "at": at]
+            var version = state.terms ?? 1, consent: [String: Any] = ["version": version, "at": at]
             if let seen { consent["withdrawn"] = seen }
             var (code, d) = await send(uid, "PUT", "/v1/servers", Self.json(["consent": consent]))
-            if code == 400, state.terms != nil, live() {
-                // 后台还是老的，只认第 1 版：先照它的说，别的照常能用。要用到影片列表时再说一次（ExternalPool.ask）
-                consent["version"] = 1
+            while code == 400, version > 1, live() {
+                // 后台还是老的，不认这么新的：一版一版往回，说到它认得的，那一版的几样照常能用。要用到影片列表时再说一次（ExternalPool.ask）
+                version -= 1
+                consent["version"] = version
                 (code, d) = await send(uid, "PUT", "/v1/servers", Self.json(["consent": consent]))
             }
             guard live() else { return false }
@@ -464,11 +535,14 @@ final class ExternalCloud {
         guard ready else { return true }
         stamp()
         var clash = false
-        for s in ExternalStore.shared.servers.prefix(20) {
+        for s in ExternalStore.shared.servers.filter(\.kind.joinsCloud).prefix(20) {
             guard let m = marks[s.id], !m.sent, let secret = ExternalVault.load(uid, s.id), secret.stale != true else { continue }
-            let one = CloudServer(s, secret, updated: m.at)
+            var one = CloudServer(s, secret, updated: m.at)
             // 等着的这会儿又改了：下一轮再交
-            guard one.mark == m.content, let body = try? JSONEncoder().encode(one) else { continue }
+            guard one.mark == m.content else { continue }
+            let proved = proving.contains(s.id)
+            if proved { one.proved = true }
+            guard let body = try? JSONEncoder().encode(one) else { continue }
             let (code, d) = await send(uid, "PUT", "/v1/servers/\(s.id)", body)
             guard live() else { return false }
             let why = Self.trouble(d)
@@ -489,6 +563,7 @@ final class ExternalCloud {
                 if rest(code) { return false }
                 // 不收的（太多了、太大了）：改过以前不再交
             }
+            if proved { proving.remove(s.id) }
             if marks[s.id] == m { marks[s.id]?.sent = true; saveMarks(); ExternalPool.shared.handed(s.id) }
         }
         // 拿了一次还对不上的不接着试
@@ -501,7 +576,9 @@ final class ExternalCloud {
     // MARK: 拿回来：别的设备加的、改的、移除的，在线没有，新加入的
 
     private func pull(_ uid: String, _ live: () -> Bool) async -> Bool {
-        guard let all = await fetch(uid, live) else { return false }
+        let given = held
+        held = nil
+        guard let all = await fetch(uid, live, given?.all) else { return false }
         guard ready else { return true }
         let store = ExternalStore.shared
         await store.waitReady()
@@ -517,24 +594,33 @@ final class ExternalCloud {
         }
         state.gone = all.removed
         save()
+        attend(uid)
+        freshen()
         func wanted(_ c: CloudServer) -> Bool {
             guard let id = c.id, state.removals[id] == nil, ExternalKind(rawValue: c.kind) != nil else { return false }
             guard store.servers.contains(where: { $0.id == id }) else { return true }
             return c.updated ?? 0 > marks[id]?.at ?? 0
         }
         let now = Date().timeIntervalSince1970
-        // 带口令的一天只给拿十次
-        guard all.servers.contains(where: wanted), now - state.opened > 60 else { return true }
-        state.opened = now
-        save()
-        let (code, d) = await send(uid, "GET", "/v1/servers?secrets=1", nil)
-        guard live() else { return false }
-        guard code == 200, let full = try? JSONDecoder().decode(CloudServers.self, from: d) else {
-            // 今天的次数用完了
-            if code == 429 { state.opened = now + 6 * 3600; save() }
-            return true
+        guard all.servers.contains(where: wanted) else { return true }
+        var full = given?.full == true ? given?.all : nil
+        if full == nil {
+            // 带口令的一天只给拿十次
+            guard now - state.opened > 60 else { return true }
+            state.opened = now
+            save()
+            let (code, d) = await send(uid, "GET", "/v1/servers?secrets=1", nil)
+            guard live() else { return false }
+            guard code == 200, let got = try? JSONDecoder().decode(CloudServers.self, from: d) else {
+                // 今天的次数用完了
+                if code == 429 { state.opened = now + 6 * 3600; save() }
+                return true
+            }
+            full = got
         }
-        for c in full.servers where wanted(c) {
+        let list = (full?.servers ?? []).filter(wanted), had = Set(store.servers.map(\.id))
+        restore(list.filter { !had.contains($0.id ?? "") })
+        for c in list where had.contains(c.id ?? "") {
             await take(c, uid, live)
             guard live() else { return false }
         }
@@ -542,10 +628,15 @@ final class ExternalCloud {
     }
 
     /// 平时只问这一条：没有地址和口令
-    private func fetch(_ uid: String, _ live: () -> Bool) async -> CloudServers? {
-        let (code, d) = await send(uid, "GET", "/v1/servers", nil)
-        guard live() else { return nil }
-        guard code == 200, let all = try? JSONDecoder().decode(CloudServers.self, from: d) else { _ = rest(code); return nil }
+    private func fetch(_ uid: String, _ live: () -> Bool, _ given: CloudServers? = nil) async -> CloudServers? {
+        var got = given
+        if got == nil {
+            let (code, d) = await send(uid, "GET", "/v1/servers", nil)
+            guard live() else { return nil }
+            got = code == 200 ? try? JSONDecoder().decode(CloudServers.self, from: d) : nil
+            if got == nil { _ = rest(code) }
+        }
+        guard let all = got else { return nil }
         // 记下过这次同意（told）、现在却关着：是后来关掉的，不管两边的钟
         if all.consent == nil, let w = all.withdrawn {
             if state.told { closed(w) } else { again = true }
@@ -559,28 +650,96 @@ final class ExternalCloud {
             guard let id = c.id else { continue }
             // 分享用的那个登录，服务器不认了：重新登录一次
             if c.relogin == true { Task { await ExternalShare.shared.relogin(id) } }
-            if let h = c.status, h.state != "lan" { state.health[id] = h }
+            if let h = c.status, h.state != "lan" {
+                // 云端说不行、这台设备刚看过是好的：照这台的
+                let fine = h.since != nil && state.looked?[id] == Look(since: h.since ?? 0, end: .fine)
+                state.health[id] = fine ? CloudHealth(state: "up", since: h.since) : h
+            }
             if let n = c.news { arrived(n, id, c.name ?? "") }
         }
         if health != state.health { health = state.health }
+        sum()
         save()
         return all
     }
 
+    // MARK: 换设备：几台一起摆出来、一起登录
+
+    /// 行先全摆出来；要登录的最多三台同时登录，一台连不上不耽误别的，一台只登录一次
+    private func restore(_ list: [CloudServer]) {
+        let store = ExternalStore.shared
+        var queue: [String] = []
+        for c in list {
+            guard let s = c.server, let at = c.updated, !store.servers.contains(where: { $0.id == s.id }) else { continue }
+            // 在别的设备上用代码登录的：没有密码，这台等人自己登录，不拿空的去试
+            let bare = c.password == nil && s.kind.isMediaServer
+            let secret = bare ? ExternalSecret(stale: true) : ExternalSecret(password: c.password ?? "", token: nil), one = CloudServer(s, secret)
+            marks[s.id] = Mark(content: one.mark, at: at, sent: true)
+            listed.insert(s.id)
+            saveMarks()
+            guard s.kind.isMediaServer, !bare else { store.add(s, secret: secret); continue }
+            entering[s.id] = Entry(at: at, bare: one.bare)
+            store.place(s, secret: secret)
+            queue.append(s.id)
+        }
+        waits += queue
+        let mine = epoch
+        while lanes < 3, !waits.isEmpty {
+            let id = waits.removeFirst()
+            lanes += 1
+            Task { await lane(mine, id) }
+        }
+    }
+    /// 还没轮到登录的；几台正登录着
+    @ObservationIgnored private var waits: [String] = []
+    @ObservationIgnored private var lanes = 0
+
+    private func lane(_ mine: Int, _ first: String) async {
+        var next: String? = first
+        while let id = next {
+            let e = await ExternalStore.shared.enter(id)
+            guard mine == epoch else {
+                // 这当中关掉了：登录好了的照样读，不停在「正在更新」
+                if e == nil { ExternalStore.shared.entered(id) }
+                return
+            }
+            entering[id] = nil
+            if e == nil {
+                ExternalStore.shared.entered(id)
+                // 影片列表也从云端拿一份，一点进去就有
+                ExternalPool.shared.fill(id)
+            }
+            next = waits.isEmpty ? nil : waits.removeFirst()
+        }
+        lanes -= 1
+    }
+
+    /// 换了人、关掉了：没轮到的不登录了，等平常刷新时自己登
+    private func halt() {
+        for id in waits where ExternalStore.shared.status[id] == .syncing { ExternalStore.shared.status[id] = .idle }
+        (waits, lanes, entering, held, proving) = ([], 0, [:], nil, [])
+    }
+
+    /// 正排着登录、正登录着：别处先别去问它
+    func isEntering(_ id: String) -> Bool { entering[id] != nil }
+
     private func take(_ c: CloudServer, _ uid: String, _ live: () -> Bool) async {
-        guard var s = c.server, let at = c.updated else { return }
+        guard let s = c.server, let at = c.updated else { return }
         let store = ExternalStore.shared, given = c.password ?? ""
+        // 在别的设备上用代码登录的：没有密码，这台等人自己登录，不拿空的去试
+        let bare = c.password == nil && s.kind.isMediaServer
         if var mine = store.servers.first(where: { $0.id == s.id }) {
             // 本来就有的：名字、线路、挑过的库照新的。登录的那一份不动，除非它已经登录不上了
             mine.name = s.name
             mine.roots = s.roots
-            if var l = s.lines, !l.isEmpty {
+            if s.kind.isMediaServer {
+                var l = s.lines ?? [ExternalLine(base: s.base, name: nil, trusted: s.trusted)]
                 if !l.contains(where: { $0.base == mine.base }) { l.append(ExternalLine(base: mine.base, name: nil, trusted: mine.trusted)) }
-                mine.lines = l
+                mine.lines = l.count > 1 ? l : nil
             }
             var secret = ExternalVault.load(uid, s.id) ?? ExternalSecret(), broken = secret.stale == true
             if case .failed(let e)? = store.status[s.id], e.needsSignIn { broken = true }
-            if broken, given != secret.password ?? "" || c.username != mine.username {
+            if broken, !bare, given != secret.password ?? "" || c.username != mine.username {
                 var next = mine
                 next.username = s.username
                 let r = await signIn(next, given)
@@ -595,18 +754,8 @@ final class ExternalCloud {
             guard store.servers.contains(where: { $0.id == s.id }) else { return }
             marks[s.id] = Mark(content: CloudServer(mine, secret).mark, at: at, sent: true)
             saveMarks()
-            return store.update(mine)
+            return store.take(mine)
         }
-        let r = await signIn(s, given)
-        // 登录的这会儿人自己加上了同一台：听人的
-        guard live(), ready, !store.servers.contains(where: { $0.id == s.id }) else { return }
-        s = r.server
-        marks[s.id] = Mark(content: CloudServer(s, r.secret).mark, at: at, sent: true)
-        listed.insert(s.id)
-        saveMarks()
-        store.add(s, secret: r.secret)
-        // 影片列表也从云端拿一份，一点进去就有
-        if r.secret.token != nil { ExternalPool.shared.fill(s.id) }
     }
 
     /// 这台设备自己登录一次。服务器不认的记下来等人重新输，不反复试（会把账户锁住）；只是连不上的，以后连上了再登录
@@ -639,7 +788,7 @@ final class ExternalCloud {
         func live() -> Bool { mine == epoch && user == uid && agreed }
         _ = await fetch(uid, live)
         guard live(), ready, NetworkAuto.shared.currentPath?.kind != .cellular else { return }
-        for s in ExternalStore.shared.servers where s.kind.isMediaServer && CloudServer(s, ExternalSecret()).lan == true {
+        for s in ExternalStore.shared.servers where s.kind.isMediaServer && s.kind.joinsCloud && CloudServer(s, ExternalSecret()).lan == true {
             guard let u = URL(string: s.base + "/System/Info/Public") else { continue }
             let http = ExternalHTTP(server: s, secret: ExternalSecret())
             let up = (try? await http.send(URLRequest(url: u, timeoutInterval: 3), limit: 1 << 16)) != nil
@@ -654,9 +803,85 @@ final class ExternalCloud {
     private func heard(_ id: String, up: Bool) {
         let now = up ? "up" : "down"
         guard state.health[id]?.state != now else { return }
+        // 云端还会接着说被拦了：同一次的不再信
+        if up, state.health[id]?.state == "blocked", let since = state.health[id]?.since { state.looked = (state.looked ?? [:]).merging([id: Look(since: since, end: .fine)]) { $1 } }
         state.health[id] = CloudHealth(state: now, since: CloudClock.now)
         health[id] = state.health[id]
+        sum()
     }
+
+    private func sum() {
+        let now = Set(state.health.filter { $0.value.state == "blocked" && state.looked?[$0.key]?.end == .refused }.keys)
+        if now != refused { refused = now }
+    }
+
+    /// 云端说登录不认了、被拦了的那几台，这台设备自己看一眼（同一次只看一回）：令牌还行的交给云端接着用，不行的用存着的密码悄悄登录一次；
+    /// 主要的那条地址不通、这台设备正连不上的，照云端说的那条再试
+    private func attend(_ uid: String) {
+        let store = ExternalStore.shared, mine = epoch
+        for (id, h) in state.health where store.servers.contains(where: { $0.id == id }) && entering[id] == nil {
+            if h.state == "down", h.line != nil, store.status[id] == .failed(.unreachable), state.looked?[id]?.since != h.since {
+                state.looked = (state.looked ?? [:]).merging([id: Look(since: h.since ?? 0, end: .other)]) { $1 }
+                store.rerouted[id] = nil
+                store.refresh(id)
+                continue
+            }
+            guard h.state == "signin" || h.state == "blocked", let since = h.since, state.looked?[id]?.since != since else { continue }
+            state.looked = (state.looked ?? [:]).merging([id: Look(since: since, end: .looking)]) { $1 }
+            Task {
+                let e = await store.look(id)
+                guard mine == epoch, user == uid, state.looked?[id]?.since == since else { return }
+                switch e {
+                case nil:
+                    state.looked?[id]?.end = .fine
+                    if h.state == "signin" { prove(id) }
+                    heard(id, up: true)
+                case .forbidden, .blocked, .challenged, .denied: state.looked?[id]?.end = .refused
+                // 这会儿没连上：下次再看
+                case .unreachable, .server, .localNetworkDenied, .cancelled: state.looked?[id] = nil
+                default: state.looked?[id]?.end = .other
+                }
+                sum()
+                save()
+            }
+        }
+        save()
+    }
+
+    /// 这台设备的令牌是好的：交一次，让云端用它
+    private func prove(_ id: String) {
+        guard agreed, marks[id] != nil else { return }
+        marks[id]?.sent = false
+        proving.insert(id)
+        saveMarks()
+        kick(pull: false)
+    }
+    @ObservationIgnored private var proving: Set<String> = []
+
+    /// 云端试过还通的那条线路排到最前面
+    func leading(_ l: [ExternalLine], on id: String) -> [ExternalLine] {
+        guard let line = health[id]?.line, let i = l.firstIndex(where: { ExternalPath.hash($0.base) == line }) else { return l }
+        var l = l
+        l.insert(l.remove(at: i), at: 0)
+        return l
+    }
+
+    /// 有新加入的那几台重读最新的一小批：点通知进来，看到的那一排就是新的
+    private func freshen() {
+        guard state.fresh?.isEmpty == false, !waking else { return }
+        waking = true
+        let mine = epoch
+        Task {
+            let store = ExternalStore.shared
+            await store.waitReady()
+            waking = false
+            guard mine == epoch, ready, let ids = state.fresh else { return }
+            state.fresh = nil
+            save()
+            for id in ids where store.reachable.contains(where: { $0.id == id }) { store.refresh(id) }
+        }
+    }
+    @ObservationIgnored private var waking = false
 
     /// 新加入的：没见过、清单里也没有的发通知。头一次只记下，不发
     private func arrived(_ news: [CloudNews], _ id: String, _ name: String) {
@@ -668,16 +893,18 @@ final class ExternalCloud {
         state.seen[id] = Array((news.map(\.key).filter { !seen.contains($0) } + (known ?? [])).prefix(400))
         guard known != nil, !new.isEmpty else { return }
         let c = store.catalogs[id] ?? DiskCache.load(ExternalCatalog.self, "external-\(id).json")
-        NewTitles.arrived(on: name, new.filter { n in n.kind == "movie" ? c?.movie(n.key) == nil : c?.show(n.key) == nil })
+        let lacks = new.filter { n in n.kind == "movie" ? c?.movie(n.key) == nil : c?.show(n.key) == nil }
+        if !lacks.isEmpty { state.fresh = (state.fresh ?? []).union([id]) }
+        NewTitles.arrived(on: name, lacks)
     }
 
     // MARK: 遥测
 
     private func note(_ what: CloudEvent.What, on s: ExternalServer, since: Date, _ error: ExternalError? = nil, how: String? = nil, container: String? = nil,
                       video: String? = nil, audio: String? = nil) {
-        guard error != .cancelled else { return }
-        // 云端说离线、只在家里的那一台，这台设备刚连上：不算离线了
-        if error == nil, health[s.id]?.state == "down" { heard(s.id, up: true) }
+        guard error != .cancelled, s.kind.joinsCloud else { return }
+        // 云端说离线、被拦了，或者只在家里的那一台，这台设备刚连上：不算了
+        if error == nil, let h = health[s.id]?.state, h == "down" || h == "blocked" { heard(s.id, up: true) }
         guard agreed, user != nil else { return }
         var code = error?.code
         if case .unsupported(let c)? = error { code = CloudEvent.plain(c).map { "unsupported " + $0 } ?? "unsupported" }
@@ -767,8 +994,11 @@ final class ExternalCloud {
         guard now.0 != entries || now.1 != items else { return }
         let at = CloudClock.now
         if agreed {
-            for (k, e) in entries where now.0[k] == nil { state.tombs[k] = max(at, CloudClock.ms(e.updated)) }
-            for (k, i) in items where now.1[k] == nil { state.dropped[k] = max(at, CloudClock.ms(i.added)) }
+            // Plex、文件夹上的不记。已经移除了的分不出是哪一种：云端那一份里有它的才记
+            let joined = Set(ExternalStore.shared.servers.filter(\.kind.joinsCloud).map(\.id)), held = Set(copy.entries.map(\.path) + copy.items.map(\.key))
+            func ours(_ k: String) -> Bool { joined.contains(ExternalPath.server(of: k) ?? "") || held.contains(k) || ExternalShare.shared.isGift(k) }
+            for (k, e) in entries where now.0[k] == nil && ours(k) { state.tombs[k] = max(at, CloudClock.ms(e.updated)) }
+            for (k, i) in items where now.1[k] == nil && ours(k) { state.dropped[k] = max(at, CloudClock.ms(i.added)) }
             for k in now.0.keys where state.tombs[k] != nil { state.tombs[k] = nil }
             for k in now.1.keys where state.dropped[k] != nil { state.dropped[k] = nil }
             save()
@@ -782,6 +1012,7 @@ final class ExternalCloud {
         // 朋友分享来的：那边只收得进电影和剧集，不是自己拍的
         if ExternalShare.shared.isGift(path) { return true }
         guard let (id, key) = ExternalPath.split(path), let s = ExternalStore.shared.servers.first(where: { $0.id == id }) else { return false }
+        guard s.kind.joinsCloud else { return false }
         if !s.kind.isMediaServer || series != nil || ExternalPath.tv(path) != nil { return true }
         guard let m = ExternalStore.shared.catalogs[id]?.movie(String(key.prefix { $0 != "~" })) else { return false }
         return m.clip != true
@@ -902,6 +1133,8 @@ enum ExternalCloudAPI {
             r.httpMethod = method
             r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             r.setValue("application/json", forHTTPHeaderField: "Accept")
+            // 改了什么，云端去叫别的设备来拿（CloudNudge），不叫这一台
+            r.setValue(device, forHTTPHeaderField: "X-Watch-Device")
             if let body {
                 r.httpBody = body
                 r.setValue("application/json", forHTTPHeaderField: "Content-Type")

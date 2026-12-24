@@ -28,12 +28,20 @@ const emby = (name, serverId) => (q, r) => {
       return send(r, 200, { User: user(), AccessToken: S.token });
     }
     if (q.headers['x-emby-token'] !== S.token) return send(r, 401, 'Access token is invalid or expired.');
+    // 影片的一截：slow 说的那几条一点点地给
+    if (p === '/emby/Videos/1/stream') {
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(q.headers.range ?? '') ?? [0, 0, 1023], n = b - a + 1, slow = (S.slow ?? '').includes(name);
+      r.writeHead(206, { 'content-length': n, 'content-range': `bytes ${a}-${b}/${1 << 30}` });
+      if (!slow) return r.end(Buffer.alloc(n));
+      let left = n; const t = setInterval(() => { const k = Math.min(left, 8 << 10); left -= k; r.write(Buffer.alloc(k)); if (!left) { clearInterval(t); r.end(); } }, 60);
+      return r.on('close', () => clearInterval(t));
+    }
     if (p === '/emby/Users/u') return send(r, 200, user());
     if (p === '/emby/System/Ext/ServerDomains') return send(r, 200, { data: [{ name: '甲', url: lines.A }, { name: '乙', url: lines.B }] });
     if (S.list) return send(r, +S.list, '<html>');
     if (p.endsWith('/Views')) return send(r, 200, { Items: [{ Id: 'm', Name: '电影', CollectionType: 'movies', Type: 'CollectionFolder' }], TotalRecordCount: 1 });
     const film = { Id: '1', Type: 'Movie', Name: '甲', DateCreated: '2026-01-01T00:00:00Z', ImageTags: { Primary: 'x' }, MediaSources: [{ Id: '1', Container: 'mkv', Path: '/甲.mkv' }] };
-    if (p.includes('/Items')) { const items = /Movie/.test(u.searchParams.get('IncludeItemTypes') ?? '') ? [film] : []; return send(r, 200, { Items: items, TotalRecordCount: items.length }); }
+    if (p.includes('/Items')) { const items = /Movie/.test(u.searchParams.get('IncludeItemTypes') ?? '') ? [film] : []; return setTimeout(() => send(r, 200, { Items: items, TotalRecordCount: items.length }), S.late === name ? 400 : 0); }
     send(r, 404, '');
   });
 };
@@ -76,7 +84,14 @@ async function real(kind) {
   };
   token = (await api('POST', '/Users/AuthenticateByName', { Username: process.env[K + 'ADMIN_USER'], Pw: process.env[K + 'ADMIN_PASS'] })).AccessToken;
   const id = (await api('POST', '/Users/New', { Name: who, ...kind === 'jellyfin' ? { Password: 'p1' } : {} })).Id;
-  const pass = async v => { if (kind === 'emby') await api('POST', `/Users/${id}/Password`, { Id: id, ResetPassword: true }); await api('POST', `/Users/${id}/Password`, { Id: id, CurrentPw: '', NewPw: v }); };
+  let word = 'p1';
+  /** 本人在另一台设备上批准一个代码（Jellyfin 的「快速连接」） */
+  const approve = async code => {
+    const go = (p, body, t) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', authorization: head.replace('cuven-login', 'cuven-tv') + (t ? `, Token="${t}"` : '') }, body: body && JSON.stringify(body) });
+    const t = (await (await go('/Users/AuthenticateByName', { Username: who, Pw: word })).json()).AccessToken, r = await go('/QuickConnect/Authorize?code=' + code, null, t);
+    if (!r.ok) throw new Error('批准 ' + r.status);
+  };
+  const pass = async v => { word = v; if (kind === 'emby') await api('POST', `/Users/${id}/Password`, { Id: id, ResetPassword: true }); await api('POST', `/Users/${id}/Password`, { Id: id, CurrentPw: '', NewPw: v }); };
   const policy = async more => api('POST', `/Users/${id}/Policy`, { ...(await api('GET', `/Users/${id}`)).Policy, ...more });
   const mine = [], ways = {}, ports = {};
   const line = async n => { const s = http.createServer((q, r) => {
@@ -93,7 +108,7 @@ async function real(kind) {
     const l = asks; asks = [];
     try {
       for (const [k, v] of new URL(q.url, 'http://x').searchParams) {
-        if (k === 'down') await shut(v); else if (k === 'pass') await pass(v); else await policy(k === 'off' ? { IsDisabled: v === 'true' } : { EnableMediaPlayback: v === 'true' });
+        if (k === 'down') await shut(v); else if (k === 'pass') await pass(v); else if (k === 'approve') await approve(v); else await policy(k === 'off' ? { IsDisabled: v === 'true' } : { EnableMediaPlayback: v === 'true' });
       }
     } catch (e) { console.log('✗ 管理员那边', e.message); }
     send(r, 200, l);

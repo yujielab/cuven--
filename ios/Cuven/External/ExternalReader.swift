@@ -25,6 +25,10 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
     private var renewed = Date.distantPast
     /// 直链连着被拒了几回；取到一次就清零。拒得多了就不再一遍遍问（反代记着旧的、网盘账户被限了）
     private var refusals = 0
+    /// 正在放时往前多读的一截；没在放的是空的
+    let ahead = ExternalAhead()
+    /// 多大是照以前记的（known）：真去读时对不上，就是文件换过了
+    private var changed: (@Sendable () -> Void)?
 
     private static let headSize: Int64 = 512 << 10
     private static let directLife: TimeInterval = 240
@@ -46,6 +50,15 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
         (renew, http, url, headers, copy) = (nil, whole.http, whole.url, [:], nil)
         disc = (whole, parts)
         total = from
+    }
+
+    /// 放过的：多大、怎么分段都记着，不先读开头那一截，少一个来回。头一回真去读时对一下大小，不一样的叫 changed，这一份不能用了
+    static func known(http: ExternalHTTP, url: URL, headers: [String: String], size: Int64, renew: (@Sendable () async throws -> URL?)? = nil,
+                      changed: @escaping @Sendable () -> Void) -> ExternalFileReader {
+        let r = ExternalFileReader(http: http, url: url, headers: headers, renew: renew)
+        r.settle(Data(), size)
+        r.changed = changed
+        return r
     }
 
     /// 只看其中几截，接起来当一份文件
@@ -101,11 +114,18 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
 
     private var folder: URL { url.deletingLastPathComponent() }
 
+    /// 真的在放了，往前多读着。duration：整部几秒，不知道的按一秒 2.5 MB 算。下载在本机的、「文件」里的文件夹用不着
+    func follow(_ duration: Double?) {
+        guard copy == nil, disc?.whole.copy == nil, http.disk == nil else { return }
+        ahead.follow(rate: duration.flatMap { $0 > 1 ? Double(size) / $0 : nil } ?? 2_500_000, borrowed: http.loan != nil)
+    }
+
     // MARK: 随机读（索引、字幕）
 
     func read(_ range: Range<Int64>) async throws -> Data {
         let to = min(range.upperBound, size), from = max(0, range.lowerBound)
         guard from < to else { return Data() }
+        if let d = ahead.take(from..<to) { return d }
         if let disc {
             var out = Data(), at = from
             while at < to, let p = Self.find(at, disc.parts) {
@@ -233,6 +253,7 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
         let code = body.response.statusCode
         if code == 206 {
             guard let c = Self.contentRange(body.response), c.start == range.lowerBound else { body.cancel(); throw ExternalError.badResponse }
+            if let changed, let n = c.total, n != size { body.cancel(); changed(); throw ExternalError.notFound }
             if let u = body.url, u != target { remember(u) }
             lock.withLock { refusals = 0 }
             ExternalBusy.clear(http.origin)
@@ -314,6 +335,12 @@ actor ExternalFeed {
 
     init(_ file: ExternalFileReader) { self.file = file }
 
+    /// 接着别人开好的一条往下读：下一个到的是第 at 个字节
+    init(_ file: ExternalFileReader, _ b: ExternalBody, at: Int64, end: Int64?) {
+        self.file = file
+        (body, position, self.end) = (b, at, end)
+    }
+
     /// 从 offset 起的下一块（不一定多大），最多到 limit；空的 = 文件到头了
     func next(at offset: Int64, limit: Int64) async throws -> Data {
         guard offset < min(limit, file.size) else { return Data() }
@@ -348,8 +375,11 @@ actor ExternalFeed {
                 if let out = lookup(offset, limit) { return out }
             } catch {
                 // 只收拾自己那条：别人可能已经开了新的在用
-                if let mine, body === mine { mine.cancel(); body = nil }
-                guard failures < (error as? ExternalError == .server(429) ? 3 : 4), ExternalFileReader.worthRetry(error) else { throw error }
+                let own = mine != nil && body === mine
+                if own { mine?.cancel(); body = nil }
+                // 上一个借它的人走的时候把连接带断了：不是这一次不要，重开一条
+                let left = own && error as? ExternalError == .cancelled && !Task.isCancelled
+                guard failures < (error as? ExternalError == .server(429) ? 3 : 4), left || ExternalFileReader.worthRetry(error) else { throw error }
                 failures += 1
                 try await file.rest(failures, error)
             }
@@ -358,6 +388,12 @@ actor ExternalFeed {
 
     /// 手上有的：从哪儿到哪儿
     var window: Range<Int64> { (kept.first?.at ?? position)..<position }
+
+    /// 那台服务器刚说过忙的，还要等几秒
+    nonisolated var busy: Double? { ExternalBusy.recent(file.http.origin)?.wait }
+
+    /// 这会儿不接着读，先按住
+    func halt() { body?.halt() }
 
     func close() {
         body?.cancel()

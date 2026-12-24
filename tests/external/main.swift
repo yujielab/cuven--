@@ -70,6 +70,9 @@ actor Driver {
     private func run(_ c: [String: Any]) async throws -> [String: Any] {
         func s(_ k: String) -> String { c[k] as? String ?? "" }
         switch s("op") {
+        case "unit":
+            let r = Unit.run()
+            return ["passed": r.passed, "wrong": r.wrong]
         case "find":
             let f = try await ExternalConnect.find(ExternalKind(rawValue: s("kind"))!, address: s("address"), trusted: c["trusted"] as? String, device: device)
             found = f
@@ -126,7 +129,8 @@ actor Driver {
             stream.sounds = (c["sounds"] as? [[String: Any]] ?? []).map { ExternalStreamSound(index: $0["index"] as! Int, lang: $0["lang"] as? String, name: $0["name"] as? String, channels: $0["channels"] as? Int) }
             if c["list"] as? Bool == true { stream.container = "hls" }
             if let p = c["pauses"] as? [Double] { SidecarTexts.pauses = p }
-            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration))
+            stream.size = (c["size"] as? Int).map(Int64.init)
+            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration), notes: c["notes"] as? Bool ?? false)
         case "keep":
             guard let d = draft else { throw Bad(what: "sign in first") }
             var stream = try await original(c, d)
@@ -168,6 +172,8 @@ actor Driver {
         case "drop":
             (open[s("token")]?.reel as? ExternalRelay)?.drop(sound: c["sound"] as? Int ?? 0)
             return [:]
+        case "late":
+            return ["late": (open[s("token")]?.reel as? ExternalRelay)?.isLate ?? false]
         case "close":
             let t = s("token")
             server.unmount(t)
@@ -175,6 +181,32 @@ actor Driver {
             return ["busy": server.busy]
         case "busy":
             return ["busy": server.busy]
+        case "ahead":
+            // 往前多读的那一截（ahead.mjs）：换规矩、开始放、不放了、网回来了；回手上有什么
+            if let r = c["rules"] as? [String: Double] {
+                var x = ExternalAhead.Rules()
+                if let v = r["seconds"] { x.seconds = v }
+                if let v = r["bytes"] { x.bytes = Int64(v) }
+                if let v = r["floor"] { x.floor = Int64(v) }
+                if let v = r["empty"] { x.empty = Int64(v) }
+                if let v = r["lead"] { x.lead = Int64(v) }
+                if let v = r["idle"] { x.idle = v }
+                if let v = r["part"] { x.part = Int64(v) }
+                ExternalAhead.rules = x
+            }
+            if let v = c["thrifty"] as? Bool { ExternalAhead.thrifty = v }
+            if let v = c["root"] as? String { ExternalAhead.root = URL(fileURLWithPath: v) }
+            if let v = c["free"] as? Double { ExternalAhead.free = { Int64(v) } }
+            #if canImport(Glibc)
+            // 写到这么大就写不进去了：和磁盘满了一样，pwrite 回 -1
+            if let v = c["quota"] as? Int { signal(SIGXFSZ, SIG_IGN); var l = rlimit(rlim_cur: rlim_t(v), rlim_max: rlim_t.max); setrlimit(__rlimit_resource_t(RLIMIT_FSIZE.rawValue), &l) }
+            #endif
+            guard let reel = open[s("token")]?.reel as? ExternalReel else { return [:] }
+            if let on = c["on"] as? Bool { reel.follow(on) }
+            if c["rest"] as? Bool == true { await reel.rest() }
+            if c["wake"] as? Bool == true { reel.ahead.wake() }
+            let x = reel.ahead.state
+            return ["start": x.start, "end": x.end, "reader": x.reader, "disk": x.disk, "memory": x.memory, "live": x.live, "reserve": reel.ahead.reserve]
         #if canImport(AVFoundation)
         case "screen":
             return await Screening.run(c)
@@ -268,7 +300,17 @@ actor Driver {
         return out
     }
 
-    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool, online: ExternalOnline? = nil) async throws -> [String: Any] {
+    /// MP4 的文件头，像 App 那样存着（只在内存里）
+    private final class Kept: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [String: RemuxHead] = [:]
+        func get(_ k: String, _ n: Int64) -> RemuxHead? { lock.lock(); defer { lock.unlock() }; return all["\(k) \(n)"] }
+        func put(_ k: String, _ x: RemuxHead) { lock.lock(); defer { lock.unlock() }; all["\(k) \(x.size)"] = x }
+        func drop(_ k: String, _ n: Int64) { lock.lock(); defer { lock.unlock() }; all["\(k) \(n)"] = nil }
+    }
+    private let kept = Kept()
+
+    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool, online: ExternalOnline? = nil, notes: Bool = false) async throws -> [String: Any] {
         count += 1
         let token = "t\(count)"
         var out: [String: Any] = ["token": token, "container": stream.container]
@@ -298,7 +340,9 @@ actor Driver {
             out["how"] = "server"
             return out
         }
-        let film = try await ExternalFilm.open("x", stream, files: files, http: http, transcoding: transcoding && RemuxAudio.isAvailable, online: online) {
+        let kept = kept, name = stream.url?.path ?? ""
+        let film = try await ExternalFilm.open("x", stream, files: files, http: http, transcoding: transcoding && RemuxAudio.isAvailable, online: online,
+                                               heads: notes ? RemuxHeads(find: { kept.get(name, $0) }, save: { kept.put(name, $0) }) : nil, changed: { kept.drop(name, $0) }) {
             try await RemuxIndex.build(from: $0)
         } decodes: { _, _ in }
         let reel = film.reel

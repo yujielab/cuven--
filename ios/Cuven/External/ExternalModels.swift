@@ -3,26 +3,35 @@ import Foundation
 import FoundationNetworking        // 只有 Linux 上测的时候要
 #endif
 
-/// 外接影片库：用户在「我的」里自己加的 WebDAV / Emby / Jellyfin 服务器，里面的电影和剧集并进片库。
+/// 外接影片库：用户在「我的」里自己加的 WebDAV / Emby / Jellyfin / Plex 服务器，和「文件」里的文件夹，里面的电影和剧集并进片库。
 /// 这个文件只有数据（只用 Foundation，Linux 上能单独编出来测）；连服务器的在 WebDAVClient / EmbyClient，
 /// 并进片库的在 ExternalStore，播放的在 ExternalPlayback。
 ///
 /// 口令只放钥匙串（ExternalVault），不进 UserDefaults、不进缓存、不进日志，也不同步。
 /// 外接的影片只在这台设备和用户自己的服务器之间走：地址、路径都不发给 Cuven 的服务器
 enum ExternalKind: String, Codable, CaseIterable, Sendable {
-    case webdav, emby, jellyfin
+    case webdav, emby, jellyfin, plex, folder
 
-    /// 产品名，两种语言一样
+    /// 产品名，两种语言一样；「文件夹」跟着界面语言
     var title: String {
         switch self {
         case .webdav: return "WebDAV"
         case .emby: return "Emby"
         case .jellyfin: return "Jellyfin"
+        case .plex: return "Plex"
+        case .folder: return L("文件夹", "kind")
         }
     }
 
     /// Emby 和 Jellyfin 的接口同出一源：有账户、有现成的资料、能在服务器上转码
-    var isMediaServer: Bool { self != .webdav }
+    var isMediaServer: Bool { self != .webdav && self != .folder }
+
+    /// 能不能和 Cuven Max Cloud 有往来（存一份、看在不在线、快速添加、分享给朋友）。Plex 的使用条款不许替别人用它，外面看又要账户的订阅：都不碰。
+    /// 「文件」里的文件夹只有这台设备进得去
+    var joinsCloud: Bool { self != .plex && self != .folder }
+
+    /// 能不能记「收藏」：Plex 没有
+    var hasFavorites: Bool { self != .plex }
 }
 
 /// 要收进来的一个媒体库（Emby / Jellyfin）或一个文件夹（WebDAV）
@@ -38,7 +47,7 @@ struct ExternalRoot: Codable, Hashable, Identifiable, Sendable {
         switch type {
         case "movies": return movies
         case "tvshows": return !movies
-        case "homevideos", "musicvideos", "boxsets", "set": return false
+        case "homevideos", "musicvideos", "boxsets", "set", "playlists", "playlist": return false
         default: return true
         }
     }
@@ -113,6 +122,8 @@ struct ExternalSecret: Codable, Equatable, Sendable {
     var token: String?
     /// 存着的密码服务器不认了（在别处改过）：不再拿它去登录，等人重新输。反复试，Emby 会把账户锁住
     var stale: Bool?
+    /// 「文件」里的文件夹：系统给的书签（ExternalFolder）
+    var bookmark: Data?
 }
 
 /// 外接影片的路径：「ext:<服务器编号>/<影片在服务器里的编号>」。不以 / 开头，片库自己的路径都以 / 开头，一眼分得开；
@@ -221,6 +232,12 @@ struct ExternalPerson: Codable, Hashable, Sendable {
     var id: String?
 }
 
+/// 出品方、播出平台，和它在那台服务器上的编号
+struct ExternalStudio: Codable, Hashable, Sendable {
+    var id: String
+    var name: String
+}
+
 /// 服务器上记着的：看过没有、看到哪儿、收藏没有（Emby / Jellyfin 的 UserData）
 struct ExternalState: Codable, Hashable, Sendable {
     var played: Bool?
@@ -255,6 +272,10 @@ struct ExternalMovie: Codable, Hashable, Sendable {
     var runtime: Int?
     var genres: [String]?
     var director: String?
+    /// 他在那台服务器上的编号
+    var directorID: String?
+    /// 出品方（取全的那份才有）
+    var studios: [ExternalStudio]?
     var people: [ExternalPerson]?
     var images: ExternalImages?
     /// 收进服务器的时间（ISO 8601）
@@ -314,6 +335,7 @@ struct ExternalShow: Codable, Hashable, Sendable {
     var overview: String?
     var rating: Double?
     var genres: [String]?
+    var studios: [ExternalStudio]?
     var people: [ExternalPerson]?
     var images: ExternalImages?
     var added: String?
@@ -361,7 +383,12 @@ struct ExternalPage: Sendable {
 }
 
 /// 翻一个库时怎么排
-enum ExternalSort: String, CaseIterable, Sendable { case added, released, rating, name }
+enum ExternalSort: String, Codable, CaseIterable, Sendable {
+    case added, released, rating, name, played, runtime
+
+    /// 平常从小到大：只有片名。别的新的、高的、长的在前
+    var isAscending: Bool { self == .name }
+}
 
 /// 去问一台媒体服务器「这一部你有没有」
 struct ExternalWanted: Hashable, Sendable {
@@ -449,6 +476,18 @@ enum ExternalError: Error, Equatable, Sendable {
     case moved(String)
     /// 朋友分享来的影片，对方停止分享了（expired：只是过了有效期）
     case lent(expired: Bool)
+    /// Plex：不在家里时，服务器的主人和看的人都没有相应的订阅
+    case away
+    /// 服务器的主人把这一次播放停掉了（带着给人看的那句话）
+    case ended(String)
+    /// 「文件」里的文件夹：现在找不到（硬盘拔了、共享断了、移走了）
+    case unplugged
+    /// 书签用不了了：要人重新选取一次
+    case unpicked
+    /// 文件夹还在，里面这部影片没了
+    case removed
+    /// 影片的内容还没下到这台设备上（iCloud 云盘、别家的网盘）
+    case fetching
     case cancelled
 
     /// 写进诊断记录的：只有是哪一种，没有地址、没有服务器的原话
@@ -474,6 +513,12 @@ enum ExternalError: Error, Equatable, Sendable {
         case .noDownload: return "download refused"
         case .limited: return "stream limit"
         case .noStream: return "no stream"
+        case .away: return "remote playback refused"
+        case .ended: return "ended by the owner"
+        case .unplugged: return "folder not connected"
+        case .unpicked: return "folder access lost"
+        case .removed: return "file removed"
+        case .fetching: return "not on this device"
         case .cancelled: return "cancelled"
         }
     }
@@ -495,9 +540,9 @@ struct ExternalDevice: Sendable {
     var version: String
 }
 
-/// 服务器标在时间线上的一处：章节，片头从哪儿到哪儿，片尾字幕从哪儿起
+/// 服务器标在时间线上的一处：章节，片头、前情提要、广告、下集预告从哪儿到哪儿，片尾字幕从哪儿起
 struct ExternalChapter: Codable, Hashable, Sendable {
-    enum Kind: String, Codable, Sendable { case chapter, introStart, introEnd, credits }
+    enum Kind: String, Codable, Sendable { case chapter, introStart, introEnd, credits, recapStart, recapEnd, adStart, adEnd, previewStart, previewEnd }
     var kind: Kind
     /// 第几秒
     var start: Double
@@ -520,6 +565,11 @@ struct ExternalStream: Sendable {
     var transcode: URL?
     /// 请服务器转码：真要用时才去问。明说了不许转码的没有
     var convert: ExternalConversion?
+    /// 网速撑不住，请它压到一秒这么多 bit 以内的（ExternalEase）。换音轨时照旧
+    var cap: Int?
+    /// 画面的动态范围（EmbyTrack.range 的写法）、一秒多少 bit，服务器说的；没说的是 nil
+    var range: String?
+    var rate: Int64?
     /// 外挂的、或服务器能给出文字的字幕
     var subtitles: [ExternalStreamSubtitle] = []
     /// 报进度用的会话编号
@@ -535,6 +585,9 @@ struct ExternalStream: Sendable {
     var chapters: [ExternalChapter] = []
     /// 文件里有哪几条音轨：服务器转码出来的只有一条，换别的要重新要一份
     var sounds: [ExternalStreamSound] = []
+    /// 服务器上的音轨、字幕怎么编号，和它记着人选过哪条（EmbyClient+Tracks）
+    var tracks: [ExternalServerTrack] = []
+    var picked: ExternalServerPick?
 
     /// 不是文件，是一份 HLS 列表（.strm 指到 m3u8 的）
     var isList: Bool { container == "hls" && url?.isFileURL == false }
@@ -560,13 +613,17 @@ struct ExternalStream: Sendable {
 
 /// 转码的地址，要用时才问。「能不能转」和真拿去放是前后脚的两下，问到的先留着；拿走了的不给第二次：停掉的那一份服务器不认了
 actor ExternalConversion {
-    private let ask: @Sendable () async throws -> URL?
+    /// 一秒最多多少 bit；nil：画面能不动就不动
+    private let ask: @Sendable (Int?) async throws -> URL?
     private var job: Task<URL?, Error>?
 
-    init(_ ask: @escaping @Sendable () async throws -> URL?) { self.ask = ask }
+    init(_ ask: @escaping @Sendable (Int?) async throws -> URL?) { self.ask = ask }
+
+    /// 压小一点的那一份：每次现要
+    nonisolated func eased(_ cap: Int) async throws -> URL? { try await ask(cap) }
 
     func url() async throws -> URL? {
-        let j = job ?? Task { [ask] in try await ask() }
+        let j = job ?? Task { [ask] in try await ask(nil) }
         job = j
         do { return try await j.value } catch {
             if job == j { job = nil }
@@ -602,4 +659,22 @@ struct ExternalStreamSubtitle: Hashable, Sendable {
     var isOnline = false
     /// 给听障的人看的（SDH、CC）：连音效也写着
     var isHearing = false
+    /// 在服务器上的编号
+    var index: Int?
+}
+
+/// 服务器列出来的一条（图形的、放不了的也在里面：几条、第几条都要数得对）
+struct ExternalServerTrack: Hashable, Sendable {
+    var index: Int
+    var isAudio: Bool
+    /// BCP 47；没写的是 nil
+    var lang: String?
+    /// 旁边单独的文件，不在影片里面
+    var isExternal = false
+}
+
+/// 记着的是哪条；字幕的 -1 是关着
+struct ExternalServerPick: Hashable, Sendable {
+    var audio: Int?
+    var subtitle: Int?
 }

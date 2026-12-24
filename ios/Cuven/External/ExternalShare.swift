@@ -90,7 +90,7 @@ final class ExternalShare {
     }
 
     func invites(_ s: Series, _ model: AppModel) -> Bool {
-        !s.isExternal || isGift(s.path) || store.server(ExternalPath.server(of: s.path))?.kind.isMediaServer == true || model.sources(of: s).contains { !$0.isExternal }
+        !s.isExternal || isGift(s.path) || store.server(ExternalPath.server(of: s.path)).map { $0.kind.isMediaServer && $0.kind.joinsCloud } == true || model.sources(of: s).contains { !$0.isExternal }
     }
 
     /// 这一部能不能分享出去：在自己的 Emby / Jellyfin 上，云端连得上那台服务器
@@ -100,7 +100,7 @@ final class ExternalShare {
 
     /// 家庭视频、音乐视频，光盘的文件夹和镜像不行；不知道是什么的也不行
     private func lends(_ path: String, series: String?) -> Bool {
-        guard let (id, key) = ExternalPath.split(path), let s = store.server(id), s.kind.isMediaServer, s.policy?.plays != false, store.hasOriginal(path) else { return false }
+        guard let (id, key) = ExternalPath.split(path), let s = store.server(id), s.kind.isMediaServer, s.kind.joinsCloud, s.policy?.plays != false, store.hasOriginal(path) else { return false }
         if let series { return ExternalPath.tv(series)?.server == id }
         let item = String(key.prefix { $0 != "~" })
         guard let m = store.catalogs[id]?.movie(item) ?? store.guests[ExternalPath.file(id, item)]?.movie else { return false }
@@ -321,9 +321,20 @@ final class ExternalShare {
 
     /// 在用户的服务器上另外登录一次，给云端用。密码不对的记着，换过以前不再拿它去试：错几次账户会被锁住
     private func signedIn(_ s: ExternalServer, _ line: ExternalLine) async throws -> EmbyClient {
-        guard let user = store.user, let secret = ExternalVault.load(user, s.id), let password = secret.password, secret.stale != true,
-              ExternalVault.lent(user, s.id)?.refused != password else { throw ExternalError.signIn }
+        guard let user = store.user, let secret = ExternalVault.load(user, s.id), secret.stale != true,
+              secret.password == nil || ExternalVault.lent(user, s.id)?.refused != secret.password else { throw ExternalError.signIn }
         var c = EmbyClient(kind: s.kind, base: line.base, transport: ExternalHTTP(base: line.base, login: nil, trusted: line.trusted), device: Self.device)
+        // 用代码登录的没有密码：这一次也走代码，由手上这个登录批准
+        guard let password = secret.password else {
+            do {
+                let r = try await c.enter(approvedBy: store.client(s))
+                (c.userId, c.token) = (r.userId, r.token)
+                return c
+            } catch {
+                (c.transport as? ExternalHTTP)?.shutdown()
+                throw error
+            }
+        }
         do {
             let r = try await c.signIn(username: s.username, password: password)
             (c.userId, c.token) = (r.userId, r.token)

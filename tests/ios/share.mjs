@@ -127,6 +127,11 @@ export default ({ read, code, cut, ok, swift }) => {
     ming.reopen("u1"); ExternalStore.shared.servers = [nas()]; _ = await said { _ = try await ExternalShare.shared.share(s1) }; same(Home.logins, 1, "记在钥匙串里：重开 App 也不再试")
     ExternalVault.save(ExternalSecret(password: "hunter2", token: "app-token"), "u1", nasID); let fixed = try? await ExternalShare.shared.share(s1); ok(fixed != nil && Home.logins == 2, "改对了：马上能用"); try? await ExternalShare.shared.stop(fixed?.id ?? "")
     same(ExternalHTTP.open, 0, "另外登录用的连接都关了")
+    // 用代码登录的服务器没有密码：云端那一次由手上这个登录批准；手上的也失效了就说重新登录，不拿空密码去试
+    Home.tokens["code-token"] = "小明的 iPhone"; ExternalVault.save(ExternalSecret(password: nil, token: "code-token"), "u1", nasID); anew()
+    let coded = try? await ExternalShare.shared.share(s1); ok(coded != nil && Home.logins == 1 && Home.devices.last?.name == "Cuven Max Cloud", "代码登录的也能分享"); try? await ExternalShare.shared.stop(coded?.id ?? "")
+    Home.tokens["code-token"] = nil; anew()
+    same(await said { _ = try await ExternalShare.shared.share(s1) }, "无法登录服务器。请在「Cuven Smart Library」中重新登录。", "手上的登录失效了"); same(Home.logins, 0, "没去试"); ExternalVault.save(ExternalSecret(password: "hunter2", token: "app-token"), "u1", nasID)
 
     // 剧集：这一季一起交，编的集号不交
     anew()
@@ -326,6 +331,7 @@ export default ({ read, code, cut, ok, swift }) => {
     same(leak(Perf.lines.joined(separator: "\\n")), [], "诊断里没有地址、账户、令牌"); ok(!Perf.lines.contains { $0.contains("沙丘") || $0.contains("某剧") || $0.contains("k-") || $0.contains("t-") }, "也没有片名、钥匙、票")
   `, `
 enum DemoData { static let enabled = false }
+@MainActor final class NetworkAuto { static let shared = NetworkAuto(); var offline = false }
 enum Backend { static let watchBase = "https://watch.example.com" }
 enum ContentLanguage { static let current: String? = nil }
 @MainActor enum Perf { static var lines: [String] = []; static func log(_ s: String) { lines.append(s) }; static func ms(since: Date) -> Int { 0 } }
@@ -394,6 +400,7 @@ struct EmbyClient: Sendable {
 ${cut(code('Cuven/External/EmbyClient.swift'), 'static func escape(')}
 ${cut(code('Cuven/External/EmbyClient.swift'), 'static func percent(').replace('private ', '')}
     func signIn(username: String, password: String) async throws -> (userId: String, token: String, policy: ExternalPolicy?) { try await Task.sleep(nanoseconds: 1_000_000); return try await Home.signIn(base, username, password, device) }
+    func enter(approvedBy me: EmbyClient) async throws -> (userId: String, token: String) { guard await Home.tokens[me.token ?? ""] != nil else { throw ExternalError.signIn }; let r = try await Home.signIn(base, "alice", "hunter2", device); return (r.userId, r.token) }
     func signOut() async { await Home.signOut(token) }
     func stream(_ f: ExternalFile) async throws -> ExternalStream {
         ExternalStream(url: URL(string: base + "/Videos/" + (f.item ?? "") + "/stream.mkv?static=true&api_key=app-token"), container: "mkv", size: 9_000, item: f.item, source: f.source ?? "s" + (f.item ?? ""), duration: 7200)
@@ -567,6 +574,7 @@ ${cut(code('Cuven/External/EmbyClient.swift'), 'static func percent(').replace('
         let h = ExternalHTTP(base: s.base, login: nil, trusted: nil); defer { h.shutdown() }
         return try await body(EmbyClient(kind: s.kind, base: s.base, transport: h, device: Self.device, userId: s.userId, token: "app-token"))
     }
+    func client(_ s: ExternalServer) -> EmbyClient { EmbyClient(kind: s.kind, base: s.base, transport: ExternalHTTP(base: s.base, login: nil, trusted: nil), device: Self.device, userId: s.userId, token: ExternalVault.load("u1", s.id)?.token) }
     /// 换了人：先后同 ExternalStore.open(_ uid:)
     func open(_ u: String, keep: Bool = false) {
         ExternalShare.shared.close(); if !keep { servers = []; catalogs = [:] }; seasons = [:]; user = u

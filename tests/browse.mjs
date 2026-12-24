@@ -20,7 +20,7 @@ const file = Id => ({ MediaSources: [{ Id, Container: 'mkv', Path: `/${Id}.mkv`,
 // 前两个库是榜单：问它要哪一部都只回自己那几条，按编号问（除了 w3）却没有
 const lists = {
   v: [item('v1', 'Series', '剧一', 2026), item('v2', 'Series', '剧二', 2026), item('v3', 'Series', '剧三', 2025), item('v4', 'Series', '剧四', 2026)],
-  w: [item('w1', 'Movie', '片一', 2024), item('w2', 'Movie', '片二', 2023), item('w3', 'Movie', '片三', 2022, { ProviderIds: { Tmdb: '303' }, ...file('w3') })],
+  w: [item('w1', 'Movie', '片一', 2024), item('w2', 'Movie', '片二', 2023), item('w3', 'Movie', '片三', 2022, { ProviderIds: { Tmdb: '303' }, Studios: [{ Name: '某厂', Id: 77 }], People: [{ Name: '某导演', Id: '88', Type: 'Director' }], ...file('w3') })],
   t: [item('r1', 'Series', '剧一', 2026)], m: [item('m1', 'Movie', '片一', 2024, file('m1'))],
 };
 const real = [...lists.t, ...lists.m, lists.w[2]];
@@ -39,7 +39,12 @@ const emby = http.createServer(async (q, r) => {
   if (seasons) return ['r1', 'v3'].includes(seasons) ? send(r, 200, season('s-' + seasons, seasons)) : send(r, 404, {});
   if (episodes) return send(r, 200, page([1, 2].map(n => item(`e${n}-${episodes}`, 'Episode', `第 ${n} 集`, 2026, { IndexNumber: n, ParentIndexNumber: 1, SeriesId: episodes, SeasonId: 's-' + episodes, ...file(`e${n}`) }))));
   if (p.endsWith('/Items/Latest')) return send(r, 200, []);
+  if (p === '/emby/Movies/Recommendations') { asked.push('推荐'); return send(r, 200, [{ RecommendationType: 'SimilarToRecentlyPlayed', BaselineItemName: '片甲', Items: [1, 2, 3].map(n => item(`y${n}`, 'Movie', `像${n}`, 2020)) }]); }
+  if (p === '/emby/Users/u/HomeSections') return send(r, 200, [{ Id: 'ab'.repeat(16), SectionType: 'items', CustomName: '周末看' }, { Id: 'latestmedia_m', SectionType: 'latestmedia', ParentId: 'm', Name: '最新电影' }]);
+  if (p.startsWith('/emby/Users/u/Sections/')) return send(r, 200, page(+a('StartIndex') ? [] : [lists.w[2], lists.m[0]]));
   if (p.endsWith('/Items')) {
+    if (a('IncludeItemTypes') === 'Playlist') return send(r, 200, page([{ Id: 'pl', Type: 'Playlist', Name: '片单' }]));
+    if (a('ParentId') === 'pl') return send(r, 200, page([lists.m[0]]));
     const kinds = a('IncludeItemTypes').split(','), of = l => page(l.filter(i => !a('IncludeItemTypes') || kinds.includes(i.Type)));
     if (a('SearchTerm') && S.search) return send(r, +S.search, {});
     if (a('Ids')) return send(r, 200, of(real.filter(i => a('Ids').split(',').includes(i.Id))));

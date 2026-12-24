@@ -238,6 +238,7 @@ final class AccountStore {
         AvatarCache.shared.clear()
         CloudSync.shared.signedOut()
         ExternalStore.shared.signedOut()
+        TrackMemory.shared.forgetAll()
         PlayerDiagnostics.applyAccess(false)
     }
 

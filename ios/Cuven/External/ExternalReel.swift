@@ -20,6 +20,28 @@ protocol ReelReply: AnyObject, Sendable {
 /// 播放器那头断了
 struct ReelGone: Error {}
 
+/// 记着头发出去没有。发到一半断了的只能掐断：再写一个头，会被当成影片的内容收下
+private final class ReelOnce: ReelReply, @unchecked Sendable {
+    private let to: ReelReply
+    private let lock = NSLock()
+    private var flag = false
+
+    init(_ r: ReelReply) { to = r }
+
+    var began: Bool { lock.lock(); defer { lock.unlock() }; return flag }
+    private func mark() { lock.lock(); flag = true; lock.unlock() }
+
+    var headOnly: Bool { to.headOnly }
+    var range: String? { to.range }
+    func begin(_ code: Int, type: String, length: Int64?, extra: String) async throws {
+        mark()
+        try await to.begin(code, type: type, length: length, extra: extra)
+    }
+    func write(_ data: Data) async throws { try await to.write(data) }
+    func finish() async { await to.finish() }
+    func abort() { to.abort() }
+}
+
 /// 等「有变化了」：改完的那边叫一声 open，等着的醒来自己再看一眼。任务取消了也醒
 final class ReelGate: @unchecked Sendable {
     private let lock = NSLock()
@@ -246,6 +268,8 @@ actor ExternalReel: ReelService {
         /// 已经取回来的（认语言时读过一遍）
         var cues: [RemuxCue]?
         var place = Place.beside
+        /// 在用户服务器上的编号（ExternalTracks）
+        var index: Int?
         /// 在线找来的：不去用户的服务器取，问 Cuven 要（ExternalOnline.text）
         var fetch: (@Sendable () async -> Data?)?
     }
@@ -266,10 +290,14 @@ actor ExternalReel: ReelService {
     nonisolated let film: Film
     private nonisolated let file: ExternalFileReader
     private nonisolated let sidecars: [Sidecar]
-    private let master: String
+    private nonisolated let master: String
+    /// MP4 的文件头，看过的那几截（RemuxHead）
+    private nonisolated let head: RemuxHead?
     /// 章节（setChapters 以后可能才有）
     private var chapters: [ExternalChapter]
     private nonisolated let texts: SidecarTexts
+    /// 两种语言并成的那条
+    private nonisolated let duet: ExternalDuet?
     /// 默认开着的是旁边那几条里的哪一条
     private nonisolated let first: Int?
     /// 能不能在本机把 DTS / TrueHD 转成 AC-3
@@ -299,12 +327,16 @@ actor ExternalReel: ReelService {
         /// 这条连接手上有的：从哪儿到哪儿
         var window: Range<Int64> = 0..<0
         var used = Date()
+        /// 最近读完的是第几段视频，连着读了几段
+        var last = -1
+        var run = 0
         init(_ f: ExternalFeed) { feed = f }
     }
 
     init(path: String, file: ExternalFileReader, film: Film, sidecars: [Sidecar], transcoding: Bool,
-         audioName: (RemuxIndex.Audio) -> String, subtitleName: (RemuxIndex.Subtitle) -> String, chapters: [ExternalChapter] = []) {
+         audioName: (RemuxIndex.Audio) -> String, subtitleName: (RemuxIndex.Subtitle) -> String, chapters: [ExternalChapter] = [], head: RemuxHead? = nil) {
         self.chapters = chapters
+        self.head = head
         texts = SidecarTexts(sidecars, http: file.http, duration: film.index?.duration ?? 0)
         self.path = path
         self.file = file
@@ -319,16 +351,33 @@ actor ExternalReel: ReelService {
             subs += Self.listed(sidecars)
             let shown = Self.shown(subs, own: index.subs.count)
             if let shown { subs[shown].isDefault = true }
+            // 能放的几条音轨，默认的在前
+            let main = RemuxPlaylist.defaultAudio(index, transcoding: transcoding), sounds = index.audio.enumerated().filter { !$0.element.commentary }.sorted { ($0.offset == main ? -1 : $0.offset) < ($1.offset == main ? -1 : $1.offset) }
+            duet = ExternalDuet(index, beside: sidecars, shown: shown, spoken: sounds.map(\.element.lang))
+            if let duet { subs.append(duet.listed) }
             first = shown.flatMap { $0 >= index.subs.count ? $0 - index.subs.count : nil }
             master = RemuxPlaylist.master(index, transcoding: transcoding, audioName: audioName, subtitles: subs)
         } else {
             master = ""
             first = nil
+            duet = nil
         }
     }
 
+    /// 真的在放了 / 不放了：往前多读的那一截（ExternalAhead）跟着开、跟着丢
+    nonisolated func follow(_ on: Bool) {
+        guard on else { return file.ahead.close() }
+        let length: Double?
+        if case .file(let mp4) = film { length = mp4.duration } else { length = film.index?.duration }
+        file.follow(length)
+        Task { await settle() }
+    }
+
+    nonisolated var ahead: ExternalAhead { file.ahead }
+
     func close() {
         closed = true
+        file.ahead.close()
         for p in passes { p.cancel() }
         passes = []
         shelf = [:]
@@ -342,12 +391,62 @@ actor ExternalReel: ReelService {
         if case .engine(let e) = film { e.close() }
     }
 
+    /// 关了以后值得留一会儿的：引擎拆的占着解码器，不留
+    nonisolated var keeps: Bool { if case .engine = film { return false }; return true }
+
+    /// 播放器关了，一会儿可能又点开：索引、字幕、章节留着，读到一半的、拆好的分段和连接都放掉
+    func rest() {
+        for p in passes { p.cancel() }
+        passes = []
+        (shelf, shelfOrder, shelfBytes) = ([:], [], 0)
+        activeRaw = [:]
+        let open = feeds
+        feeds = []
+        for f in open { Task { await f.feed.close() } }
+    }
+
+    // MARK: 从哪儿起
+
+    /// 接着放的：地址里带上位置，主列表就叫播放器从那儿起（EXT-X-START），那一段也先读着。
+    /// 不带的话它先把开头下一遍才算准备好，再跳过去：片子大、服务器远的，白等好几秒
+    static func url(_ u: URL, from t: Double?) -> URL {
+        guard let t, t.isFinite, t > 1, u.lastPathComponent == "master.m3u8", var c = URLComponents(url: u, resolvingAgainstBaseURL: false) else { return u }
+        c.queryItems = [URLQueryItem(name: "t", value: RemuxMath.fixed3(t))]
+        return c.url ?? u
+    }
+
+    /// 主列表里写上从哪一秒起。服务器转码的那种（ExternalRelay）尤其要：不写的话它先从头转一段，跳过去又从头转起
+    /// 别处的列表（.strm）自己写了的照它的：一份列表里写两行，播放器整个不认
+    static func starting(_ list: String, _ query: String?) -> String {
+        guard let t = start(query), !list.contains("#EXT-X-START"), let r = list.range(of: "#EXT-X-INDEPENDENT-SEGMENTS") ?? list.range(of: "#EXTM3U") else { return list }
+        return list.replacingCharacters(in: r, with: list[r] + "\n#EXT-X-START:TIME-OFFSET=" + RemuxMath.fixed3(t))
+    }
+
+    private static func start(_ query: String?) -> Double? {
+        query.flatMap { URLComponents(string: "?" + $0)?.queryItems?.first { $0.name == "t" }?.value }.flatMap(Double.init).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    }
+
+    /// 第 t 秒在哪一段
+    static func segment(_ index: RemuxIndex, at t: Double) -> Int? {
+        var end = 0.0
+        for (k, d) in index.durations.enumerated() {
+            end += d
+            if t < end { return k }
+        }
+        return nil
+    }
+
     // MARK: 播放器要什么
 
     /// rel：/e/<编号>/ 后面的那一截
-    func respond(_ rel: String, query: String?, _ reply: ReelReply) async {
+    func respond(_ rel: String, query: String?, _ to: ReelReply) async {
+        let reply = ReelOnce(to)
         do {
             guard !closed else { throw ExternalError.notFound }
+            if rel == "master.m3u8", !reply.headOnly, let index = film.index, let t = Self.start(query), let k = Self.segment(index, at: t), k > 0 {
+                if case .remux = film, !passes.contains(where: { $0.segment == k && !$0.failed }) { _ = begin(index, k, wants(index, k, video: true)) }
+                return try await Self.send(Data(Self.starting(try playlist("master", index), query).utf8), Self.m3u8, reply)
+            }
             try await serve(rel, reply)
         } catch {
             await Self.fail(error, reply)
@@ -355,8 +454,8 @@ actor ExternalReel: ReelService {
     }
 
     /// 头还没发的给个状态码；已经在发的只能断开
-    private static func fail(_ error: Error, _ reply: ReelReply) async {
-        if error is ReelGone { return reply.abort() }
+    private static func fail(_ error: Error, _ reply: ReelOnce) async {
+        if error is ReelGone || reply.began { return reply.abort() }
         let code: Int
         switch error as? ExternalError {
         case .cancelled: return reply.abort()
@@ -412,6 +511,9 @@ actor ExternalReel: ReelService {
         case "x":
             guard let j = track, sidecars.indices.contains(j) else { throw ExternalError.notFound }
             try await Self.send(await sidecar(index, j, k), "text/vtt", reply)
+        case "d":
+            guard let duet, track == 0 else { throw ExternalError.notFound }
+            try await Self.send(try await both(duet, index, k), "text/vtt", reply)
         default:
             throw ExternalError.notFound
         }
@@ -430,7 +532,7 @@ actor ExternalReel: ReelService {
             guard index.audio.indices.contains(i) else { throw ExternalError.notFound }
             if name.first == "t" { activeRaw[i] = Date() }
             return RemuxPlaylist.audio(index, i, transcoding: transcoding)
-        case "s" where index.subs.indices.contains(i), "x" where sidecars.indices.contains(i):
+        case "s" where index.subs.indices.contains(i), "x" where sidecars.indices.contains(i), "d" where duet != nil && i == 0:
             let dir = name
             return RemuxPlaylist.subtitles(index, transcoding: transcoding) { "\(dir)/\($0).vtt" }
         default:
@@ -522,13 +624,21 @@ actor ExternalReel: ReelService {
             return
         }
         let k = pass.segment, range = index.range(of: k)
-        let feed = await borrow(at: range.lowerBound)
+        var feed: ExternalFeed?
+        // 往前多读的那一截里有的从那儿拿，没有的借一条连接
+        func read(_ at: Int64, _ limit: Int64) async throws -> Data {
+            if feed == nil, let d = try await file.ahead.next(at: at, limit: limit, lead: pass.wants.video) { return d }
+            let f: ExternalFeed
+            if let have = feed { f = have } else { f = await borrow(at: at) }
+            feed = f
+            return try await f.next(at: at, limit: limit)
+        }
         var at = range.lowerBound
         do {
             let parser = RemuxSegment(index, k, wants: pass.wants)
             while at < range.upperBound, !parser.isDone {
                 try Task.checkCancellation()
-                let d = try await feed.next(at: at, limit: range.upperBound)
+                let d = try await read(at, range.upperBound)
                 if d.isEmpty { break }
                 at += Int64(d.count)
                 try await pass.push(try parser.feed(d))
@@ -549,7 +659,7 @@ actor ExternalReel: ReelService {
                     var p = r.lowerBound
                     while p < r.upperBound, !more.isDone, (more.rawFrames(i).last?.ns ?? .min) < until {
                         try Task.checkCancellation()
-                        let d = try await feed.next(at: p, limit: r.upperBound)
+                        let d = try await read(p, r.upperBound)
                         if d.isEmpty { break }
                         p += Int64(d.count)
                         _ = try more.feed(d)
@@ -560,11 +670,12 @@ actor ExternalReel: ReelService {
                 }
                 out.raw[i] = frames
             }
+            // 先还连接再交差：播放器一收完就来要下一段，得借得到这一条
+            if let f = feed { feed = nil; await giveBack(f, after: pass.wants.video ? k : nil) }
             await done(pass, out)
-            await giveBack(feed)
         } catch {
             pass.fail(error)
-            await giveBack(feed)
+            if let feed { await giveBack(feed) }
         }
     }
 
@@ -687,6 +798,26 @@ actor ExternalReel: ReelService {
         }
     }
 
+    /// 两种语言并成的那条：影片里的只读这一段前后那几句，旁边的整份都在
+    private nonisolated func both(_ duet: ExternalDuet, _ index: RemuxIndex, _ k: Int) async throws -> Data {
+        let (from, to) = RemuxSubtitles.window(index, k)
+        return RemuxSubtitles.vtt(try await duet.cues(from: from, to: to) { [file, texts, sidecars] s, a, b in
+            switch s {
+            case .inside(let i): return try await RemuxSubtitles.cues(index, sub: i, from: a, to: b, file) ?? []
+            case .beside(let j):
+                guard case .cues(let c)? = await texts.got(j, within: sidecars[j].fetch == nil ? 10 : 5) else { return [] }
+                return c.filter { $0.start < b && $0.end > a }
+            }
+        } times: { [texts] s in
+            switch s {
+            case .inside(let i): return ExternalDuet.times(index, i)
+            case .beside(let j):
+                guard case .cues(let c)? = await texts.got(j, within: 0) else { return nil }
+                return c.map { ($0.start, $0.end) }
+            }
+        })
+    }
+
     /// 旁边的一条、这一段的。还没取回来的先等一会儿，等不到这一段就空着，不把画面拖住
     private nonisolated func sidecar(_ index: RemuxIndex, _ j: Int, _ k: Int) async -> Data {
         switch await texts.got(j, within: sidecars[j].fetch == nil ? 10 : 5) {
@@ -699,6 +830,11 @@ actor ExternalReel: ReelService {
     }
 
     func setChapters(_ list: [ExternalChapter]) { chapters = list }
+
+    /// 菜单里的几条是服务器上的第几条
+    nonisolated func tracks(_ server: [ExternalServerTrack]) -> ExternalTracks {
+        ExternalTracks(master.components(separatedBy: "\n").filter { $0.hasPrefix("#EXT-X-MEDIA:") }, index: film.index, beside: sidecars, server: server)
+    }
 
     // MARK: MP4：原样转
 
@@ -714,40 +850,61 @@ actor ExternalReel: ReelService {
             for piece in mp4.pieces(r.range) {
                 switch piece {
                 case .memory(let d): try await reply.write(d)
-                case .file(let part): try await copy(part, reply)
+                case .file(let part):
+                    // 文件头看过了，在手上：不再去要一遍
+                    let have = head?.prefix(part)
+                    if let have { try await reply.write(have) }
+                    let from = part.lowerBound + Int64(have?.count ?? 0)
+                    if from < part.upperBound { try await copy(from..<part.upperBound, reply) }
                 }
             }
         }
         await reply.finish()
     }
 
-    /// 一截文件直接转给播放器；服务器那头断了从断的地方接着要
+    /// 一截文件直接转给播放器；服务器那头断了从断的地方接着要。
+    /// 播放器要一大截、放了手、又从差不多的地方要：和 MKV 一样借连接，往前多读的那一截里有的从那儿拿，不每次另开
     private nonisolated func copy(_ range: Range<Int64>, _ reply: ReelReply) async throws {
-        var at = range.lowerBound, failures = 0
-        while at < range.upperBound {
+        if range.count > 512 << 10 { return try await flow(range, reply) }
+        var failures = 0
+        while true {
             try Task.checkCancellation()
-            var body: ExternalBody?
-            defer { body?.cancel() }
             do {
-                if range.count <= 512 << 10 {
-                    let d = try await file.read(at..<range.upperBound)
-                    try await reply.write(d)
-                    return
-                }
-                let b = try await file.open(from: at, to: range.upperBound)
-                body = b
-                while at < range.upperBound, let d = try await b.next() {
-                    let part = Int64(d.count) > range.upperBound - at ? Data(d.prefix(Int(range.upperBound - at))) : d
-                    try await reply.write(part)
-                    at += Int64(part.count)
-                    failures = 0
-                }
-                if at < range.upperBound { throw ExternalError.unreachable }
+                return try await reply.write(try await file.read(range))
             } catch {
                 guard failures < 4, ExternalFileReader.worthRetry(error) else { throw error }
                 failures += 1
                 try await Task.sleep(nanoseconds: [200, 800, 1_600, 3_000][failures - 1] * 1_000_000)
             }
+        }
+    }
+
+    private nonisolated func flow(_ range: Range<Int64>, _ reply: ReelReply) async throws {
+        var at = range.lowerBound, sent: Int64 = 0, feed: ExternalFeed?
+        do {
+            while at < range.upperBound {
+                try Task.checkCancellation()
+                let d: Data
+                if let have = try await file.ahead.next(at: at, limit: range.upperBound, lead: true) {
+                    d = have
+                    if let f = feed { feed = nil; await giveBack(f) }
+                } else {
+                    let f: ExternalFeed
+                    if let have = feed { f = have } else { f = await borrow(at: at) }
+                    feed = f
+                    d = try await f.next(at: at, limit: range.upperBound)
+                    sent += Int64(d.count)
+                }
+                guard !d.isEmpty else { throw ExternalError.unreachable }
+                try await reply.write(d)
+                at += Int64(d.count)
+                if let f = feed, sent >= ExternalAhead.rules.lead, file.ahead.wants(calm: Self.calm), await hand(f) { feed = nil }
+            }
+            if let feed { await giveBack(feed) }
+        } catch {
+            // 播放器走了：这条先按住。不然它自己收满一截才停，和播放器新要的那一处抢网速
+            if let feed { await feed.halt(); await giveBack(feed) }
+            throw error
         }
     }
 
@@ -788,10 +945,13 @@ actor ExternalReel: ReelService {
 
     // MARK: 读文件的连接
 
-    /// 挑一条手上正好有（或者马上读到）这个位置的；没有就开新的，最多留三条
+    /// 连同往前多读的那一条，最多留三条
+    private var most: Int { file.ahead.live ? 2 : 3 }
+
+    /// 挑一条手上正好有（或者马上读到）这个位置的；没有就开新的
     private func borrow(at offset: Int64) -> ExternalFeed {
         let near = feeds.first { !$0.busy && $0.window.lowerBound <= offset && offset <= $0.window.upperBound + 3 << 20 && !$0.window.isEmpty }
-        if let f = near ?? (feeds.count >= 3 ? feeds.filter { !$0.busy }.min { $0.used < $1.used } : nil) {
+        if let f = near ?? (feeds.count >= most ? feeds.filter { !$0.busy }.min { $0.used < $1.used } : nil) {
             f.busy = true
             return f.feed
         }
@@ -800,13 +960,16 @@ actor ExternalReel: ReelService {
         return f.feed
     }
 
-    private func giveBack(_ feed: ExternalFeed) async {
+    /// after：刚读完的是第几段视频
+    private func giveBack(_ feed: ExternalFeed, after k: Int? = nil) async {
         let window = await feed.window
         guard let f = feeds.first(where: { $0.feed === feed }) else { return await feed.close() }
         f.busy = false
         f.window = window
         f.used = Date()
-        while feeds.count > 3, let i = feeds.firstIndex(where: { !$0.busy && $0 !== f }) {
+        if let k { (f.run, f.last) = (k == f.last + 1 ? f.run + 1 : 1, k) }
+        if settle(f) { return }
+        while feeds.count > most, let i = feeds.firstIndex(where: { !$0.busy && $0 !== f }) {
             let old = feeds.remove(at: i)
             await old.feed.close()
         }
@@ -816,6 +979,29 @@ actor ExternalReel: ReelService {
             try? await Task.sleep(nanoseconds: 20_000_000_000)
             await self?.rest(feed, since: stamp)
         }
+    }
+
+    /// 连着读了两段视频的就是跟着播放的那条：正放着的话交给 ExternalAhead 接着往前收
+    private func settle(_ f: Feed) -> Bool {
+        guard !closed, !f.busy, f.run >= 2, file.ahead.adopt(f.feed, f.window, size: file.size) else { return false }
+        feeds.removeAll { $0 === f }
+        return true
+    }
+
+    /// 刚开始放：前几段早出去了的，不等下一段
+    private func settle() {
+        if let f = feeds.filter({ !$0.busy }).max(by: { $0.used < $1.used }) { _ = settle(f) }
+    }
+
+    /// 一部 MP4 可能有两处同时在读（画面和声音不挨着的）：手上那份这么久没人来要，才换成别处的
+    private static let calm = 15.0
+
+    /// 原样转的那条，正用着就交过去
+    private func hand(_ feed: ExternalFeed) async -> Bool {
+        let window = await feed.window
+        guard !closed, file.ahead.adopt(feed, window, size: file.size, calm: Self.calm) else { return false }
+        feeds.removeAll { $0.feed === feed }
+        return true
     }
 
     private func rest(_ feed: ExternalFeed, since stamp: Date) async {

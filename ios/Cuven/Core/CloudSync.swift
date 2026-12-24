@@ -13,6 +13,7 @@ import UIKit
 // · 加新的数据：在 Name 里加一个名字、写好本机那一份和合并的办法就行，后端不用改（集合名合规矩就收）。
 // 什么时候同步：登录（或一打开 App 就是登录着的）先拉一遍、合并、需要的话写回；本机一改，等一会儿（进度 15 秒、别的 2 秒）
 // 带着版本写上去，被别的设备抢先改过（409）就拿那一份再合并再写；回到前台（离上次拉超过一分钟）再拉；退到后台把没写的写完。
+// 写好了叫一声别的开着的设备，它们只拉这一份（CloudNudge）。
 // 本机的数据是谁的：换了账户登录，上一位的片单、进度先清掉（不合进这个账户）；同步上线以前留在本机的（没有主人）归第一个登录的账户。
 // 演示数据不同步。
 
@@ -84,9 +85,10 @@ struct CloudProgress: Codable, Equatable, Sendable {
 
     var finished: Bool { duration > 0 && position / duration >= 0.95 }
 
+    /// 位置、片长都没有的是排着的下一集：换一季时那一季只有它一条，不写明就不会列出来
     var entry: WatchEntry {
         WatchEntry(path: path, name: name, title: title, subtitle: subtitle, artwork: artwork, position: position,
-                   duration: duration, updated: CloudClock.date(updated), seriesPath: seriesPath, episode: episode)
+                   duration: duration, updated: CloudClock.date(updated), seriesPath: seriesPath, episode: episode, queued: position <= 0 && duration <= 0 ? true : nil)
     }
 }
 
@@ -287,6 +289,8 @@ final class CloudSync {
     private var timers: [Name: Task<Void, Never>] = [:]
     private var busy: Set<Name> = []
     private var again: Set<Name> = []
+    /// 拿来的那一份没用上（正忙着写）：写完重新拿
+    private var stale: Set<Name> = []
     private var lastPull = Date.distantPast
     /// 设置那几项上一次看到的值（UserDefaults 一变就比一下，看是哪一项变了）
     private var snapshot: [String: PrefEntry] = [:]
@@ -347,7 +351,8 @@ final class CloudSync {
     /// 回到前台：离上次拉超过一分钟就再拉
     func appActive() {
         ExternalCloud.shared.appActive()
-        guard user != nil, Date().timeIntervalSince(lastPull) > 60 else { return }
+        CloudNudge.shared.settled()
+        guard user != nil, Date().timeIntervalSince(lastPull) > (CloudNudge.shared.isShared ? 10 : 60) else { return }
         pullAll()
     }
 
@@ -389,6 +394,12 @@ final class CloudSync {
         guard user != nil, !DemoData.enabled else { return }
         write(.progress, after: 1.5)
         write(.external, after: 1.5)
+        CloudNudge.shared.settled()
+    }
+
+    /// 要写的写完了没有（退到后台、断开收件箱之前）：最多等五秒
+    func wrote() async {
+        for _ in 0..<25 where user != nil && !(dirty.isEmpty && busy.isEmpty) { try? await Task.sleep(for: .milliseconds(200)) }
     }
 
     /// 马上写（同意、关掉「Cuven 云端」）
@@ -445,17 +456,29 @@ final class CloudSync {
         }
     }
 
+    /// 别的设备刚写过这几份（CloudNudge）：只拉它们
+    func pull(_ names: [Name]) {
+        guard let uid = user, !DemoData.enabled, !names.isEmpty else { return }
+        Task {
+            guard case .success(let docs) = await CloudData.getMany(names.map(\.rawValue)), user == uid else { return }
+            for n in names { schedule(n, remote: docs[n.rawValue] ?? CloudData.Doc(version: nil, value: nil), nudged: true) }
+        }
+    }
+
     /// 同一份集合一次只做一件事；正在做的时候又来了，做完再来一遍
-    private func schedule(_ n: Name, remote: CloudData.Doc? = nil) {
+    private func schedule(_ n: Name, remote: CloudData.Doc? = nil, nudged: Bool = false) {
         if busy.contains(n) {
             again.insert(n)
+            if remote != nil { stale.insert(n) }
             return
         }
         busy.insert(n)
         Task {
-            await work(n, remote: remote)
+            await work(n, remote: remote, nudged: nudged)
             busy.remove(n)
-            if again.remove(n) != nil { schedule(n) }
+            guard again.remove(n) != nil else { return }
+            if stale.remove(n) != nil { known[n] = nil }
+            schedule(n)
         }
     }
 
@@ -466,8 +489,10 @@ final class CloudSync {
         busy.remove(n)
     }
 
-    private func work(_ n: Name, remote first: CloudData.Doc?) async {
+    /// nudged：别的设备叫来拿的。合并以后顺手写回去的不再叫它：两边对不齐时会没完没了地互相叫
+    private func work(_ n: Name, remote first: CloudData.Doc?, nudged: Bool = false) async {
         guard let uid = user else { return }
+        let quiet = nudged && !dirty.contains(n)
         var remote = first
         if remote == nil, known[n] == nil {
             // 还不知道云端那一份：先拉
@@ -502,6 +527,7 @@ final class CloudSync {
                 guard user == uid else { return }
                 known[n] = v.isEmpty ? nil : Known.version(v)
                 if edits[n, default: 0] == gen { dirty.remove(n) }
+                if !quiet { CloudNudge.shared.tell(n.rawValue) }
                 return
             case .conflict(let cur):
                 remote = cur                                     // 别的设备刚改过：拿它那一份再合并

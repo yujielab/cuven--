@@ -1,0 +1,224 @@
+import SwiftUI
+import UIKit
+
+// 「在其他设备上播放」（长按菜单里的一项）：挑一台开着 Emby / Jellyfin 的设备，放起来以后这一页就是遥控器。
+// 有哪些设备、怎么跟它说话在 External/ExternalStore+Remote.swift，这里只有样子。收起这一页，那边照放
+
+/// 菜单里的那一项：在那台服务器上见过能遥控的设备才有
+struct RemoteMenuItem: View {
+    @Environment(AppModel.self) private var model
+    let path: String
+    let title: String
+    /// 在这台设备上放（「在此设备上继续」用）
+    let play: () -> Void
+
+    var body: some View {
+        if ExternalScreens.shared.offers(path) {
+            Button(L("在其他设备上播放"), systemImage: "tv") {
+                ExternalRemoteHost.show(path, title: title, from: model.playback.resumePosition(path) ?? 0, here: play)
+            }
+        }
+    }
+}
+
+struct ExternalRemoteSheet: View {
+    let remote: ExternalRemote
+    /// 从第几秒起
+    let from: Double
+    let close: () -> Void
+    /// 收起来，在这台设备上接着放
+    let take: () -> Void
+
+    /// 正拖着进度
+    @State private var drag: Double?
+    @State private var busy = false
+    @ScaledMetric(relativeTo: .largeTitle) private var big: CGFloat = 46
+    @ScaledMetric(relativeTo: .title) private var small: CGFloat = 28
+
+    var body: some View {
+        SoftNavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let s = remote.current { panel(s) } else { picker }
+                    ProfileStatusLine(status: status)
+                        .padding(.horizontal, 4)
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 460, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .navigationTitle(L("在其他设备上播放"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .close) { close() }
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+        }
+        .modifier(ExternalPrivate())
+        .task { await remote.watch() }
+    }
+
+    private var status: ProfileStatus {
+        if let p = remote.problem { return .error(p.message) }
+        return remote.isSilent ? .error(L("这台设备没有开始播放。请确认它已打开，然后重试。")) : .empty
+    }
+
+    // MARK: 挑一台
+
+    @ViewBuilder private var picker: some View {
+        if let l = remote.screens {
+            if l.isEmpty {
+                Text(L("在电视或其他设备上打开 Cuven Max、Emby 或 Jellyfin，并登录同一个账户。"))
+                    .font(.subheadline)
+                    .foregroundStyle(DSInk.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+            } else {
+                AccountCard {
+                    ForEach(l) { s in
+                        if s.id != l.first?.id { AccountDivider() }
+                        Button { start(s) } label: {
+                            AccountRow(icon: Self.symbol(s), title: s.name, subtitle: s.app == s.name ? nil : s.app, subtitleLines: 1) { AccountChevron() }
+                        }
+                        .buttonStyle(AccountRowPress())
+                    }
+                }
+            }
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity, minHeight: 120)
+        }
+    }
+
+    private func start(_ s: ExternalScreen) {
+        Haptics.selection()
+        Task { await remote.start(on: s, at: from) }
+    }
+
+    private static func symbol(_ s: ExternalScreen) -> String {
+        let n = "\(s.name) \(s.app ?? "")".lowercased()
+        func has(_ words: [String]) -> Bool { words.contains { n.contains($0) } }
+        // 名字里带着浏览器的也可能是电视（Google TV）：先认电视
+        if has(["tv"]) { return "tv" }
+        if has(["ipad"]) { return "ipad" }
+        if has(["iphone", "phone"]) { return "iphone" }
+        return has(["web", "chrome", "safari", "firefox", "edge", "windows", "mac"]) ? "laptopcomputer" : "tv"
+    }
+
+    // MARK: 遥控器
+
+    private func panel(_ s: ExternalScreen) -> some View {
+        let length = s.playing?.length ?? 0, paused = s.playing?.isPaused == true
+        return VStack(spacing: 24) {
+            VStack(spacing: 6) {
+                Text(remote.title)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                Text(remote.isStarting ? L("正在「\(s.name)」上打开…") : L("正在「\(s.name)」上播放"))
+                    .font(.subheadline)
+                    .foregroundStyle(DSInk.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            TimelineView(.periodic(from: .now, by: 1)) { t in
+                progress(drag ?? remote.position(at: t.date), length)
+            }
+            HStack(spacing: 40) {
+                key("gobackward.10", small, L("后退 10 秒")) { remote.seek(to: remote.position(at: Date()) - 10) }
+                key(paused ? "play.fill" : "pause.fill", big, paused ? L("播放") : L("暂停")) { remote.toggle() }
+                key("goforward.10", small, L("前进 10 秒")) { remote.seek(to: remote.position(at: Date()) + 10) }
+            }
+            .disabled(remote.isStarting)
+            .opacity(remote.isStarting ? 0.4 : 1)
+            VStack(spacing: 6) {
+                ProfilePrimaryButton(title: L("在此设备上继续"), enabled: !remote.isStarting, busy: busy) { handOver() }
+                ProfileLinkButton(title: L("停止播放")) { Task { await remote.stop() } }
+                    .disabled(busy)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 16)
+    }
+
+    private func progress(_ at: Double, _ length: Double) -> some View {
+        VStack(spacing: 4) {
+            Slider(value: Binding(get: { min(at, max(1, length)) }, set: { drag = $0 }),
+                   in: 0...max(1, length),
+                   onEditingChanged: { editing in
+                       guard !editing, let d = drag else { return }
+                       remote.seek(to: d)
+                       drag = nil
+                   })
+            .tint(.white)
+            .disabled(length <= 0 || remote.isStarting)
+            .accessibilityLabel(L("播放进度"))
+            .accessibilityValue(Self.clock(at))
+            HStack {
+                Text(Self.clock(at))
+                Spacer(minLength: 8)
+                if length > 0 { Text("-" + Self.clock(length - at)) }
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(DSInk.secondary)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func key(_ symbol: String, _ size: CGFloat, _ label: String, _ act: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.light()
+            act()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: size))
+                .foregroundStyle(.white)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(minWidth: 60, minHeight: 60)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle(scale: 0.92))
+        .accessibilityLabel(label)
+    }
+
+    private static func clock(_ s: Double) -> String {
+        guard s.isFinite, s > 0 else { return "0:00" }
+        let t = Int(s)
+        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
+    }
+
+    private func handOver() {
+        busy = true
+        Task {
+            await remote.handOver()
+            busy = false
+            take()
+        }
+    }
+}
+
+/// 从最上面那一层升起来：长按菜单哪一页都有
+final class ExternalRemoteHost: UIHostingController<ExternalRemoteSheet> {
+    static func show(_ path: String, title: String, from: Double, here: @escaping () -> Void) {
+        guard let remote = ExternalRemote(path, title: title), let top = UIApplication.topViewController(), !(top is UIAlertController), !(top is ExternalRemoteHost), !top.isBeingDismissed else { return }
+        top.present(ExternalRemoteHost(remote, from, here), animated: true)
+    }
+
+    private init(_ remote: ExternalRemote, _ from: Double, _ here: @escaping () -> Void) {
+        super.init(rootView: ExternalRemoteSheet(remote: remote, from: from, close: {}, take: {}))
+        rootView = ExternalRemoteSheet(remote: remote, from: from, close: { [weak self] in self?.dismiss(animated: true) },
+                                       take: { [weak self] in self?.dismiss(animated: true) { here() } })
+        modalPresentationStyle = .formSheet
+        overrideUserInterfaceStyle = .dark
+        if let sheet = sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+    }
+
+    required init?(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}

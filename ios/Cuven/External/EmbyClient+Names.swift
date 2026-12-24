@@ -214,6 +214,20 @@ enum EmbyNaming {
         return (t, y)
     }
 
+    /// Jellyfin 10.11 及以前，一部片不当头的那个版本没有自己的片名，写的是文件名（「Dune (2021) - 1080p」）。
+    /// 几个版本的文件都叫「文件夹名 - 哪一版」：取文件夹名；列表里不给路径，照「片名 (年份) - 哪一版」的写法看
+    static func shared(_ name: String?, _ path: String?) -> String? {
+        guard let name else { return nil }
+        guard let path, let cut = path.lastIndex(where: { $0 == "/" || $0 == "\\" }) else {
+            guard let m = versioned.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)), let r = Range(m.range(at: 1), in: name) else { return nil }
+            return String(name[r])
+        }
+        let folder = last(String(path[..<cut]))
+        return !folder.isEmpty && name.count > folder.count && name.hasPrefix(folder) ? folder : nil
+    }
+
+    private static let versioned = try! NSRegularExpression(pattern: #"^(.+ \((?:18|19|20|21)\d\d\)(?: *[\[{][^\]}]*[\]}])*) +- +.+$"#)
+
     /// 文件夹、文件名末尾写着的年份：没有资料的剧，Jellyfin 不给年份
     static func year(in path: String?) -> Int? { title(last(path), year: nil).year ?? title(stem(path), year: nil).year }
 

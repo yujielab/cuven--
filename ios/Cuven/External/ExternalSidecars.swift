@@ -158,7 +158,7 @@ enum SidecarFetch {
             }
         } catch {
             switch error as? ExternalError {
-            case .unreachable?, .cancelled?, nil: return .later(nil)
+            case .unreachable?, .unplugged?, .fetching?, .cancelled?, nil: return .later(nil)
             default: return .none
             }
         }

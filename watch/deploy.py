@@ -11,8 +11,8 @@
   VAULT_KEY（给用户的服务器信息加密；线上没有时这个脚本当场编一个放上去，不打印）。丢了、换了，云端存着的就读不出来。
 · 迁移：v1 新建 WatchRoom，v2 新建 WatchInbox，v3 新建 ServerVault（外接服务器的保管，每个账户一个）和 ServerIndex（合计），
   v4 新建 ServerPool（快速添加：一台服务器的影片列表，一台服务器的一个域名一个）。
-  线上是旧的就补上差的那几个；什么都没有就一次建齐；已经是 v4 只换代码。
-  线上是别的标签说明有人动过，停下来不发。
+  线上是旧的就补上差的那几个；什么都没有就一次建齐；已经是最新的（TAG）只换代码。
+  加新的类：CLASSES 里添一行、TAG 往上走、绑定里加上它；线上停在哪一版都接得上。线上比这里新、或者是不认得的标签，说明有人动过，停下来不发。
 · 日志只留程序自己写的（出错的那几行）：每次请求的地址和头不记，也不开追踪——影片的地址、票不留在 Cloudflare 的日志里。
 · 发布后把 watch.cuven.us 指到这个 Worker（Workers 自定义域名；已经指好了就跳过）。
 要的令牌权限：Workers Scripts – Edit；绑域名还要 cuven.us 这个区的 Workers Routes – Edit 和 DNS – Edit。云端会话里代理会换成保存好的令牌。
@@ -45,6 +45,16 @@ def call(method, path, body=None, ctype='application/json'):
             return json.load(e)
         except Exception:
             return {'success': False, 'errors': [{'code': e.code, 'message': e.reason}]}
+
+
+def version(tag):
+    """标签按数字比（v10 比 v4 新）"""
+    return int(tag[1:])
+
+
+def known(tag):
+    """线上的标签接不接得上：还没有的、这里写着的哪一版"""
+    return tag is None or tag in {v for v, _ in CLASSES} and version(tag) <= version(TAG)
 
 
 def live_script():
@@ -94,7 +104,7 @@ def metadata(tag, names):
     if 'VAULT_KEY' not in names:
         meta['bindings'].append({'type': 'secret_text', 'name': 'VAULT_KEY', 'text': base64.b64encode(secrets.token_bytes(32)).decode()})
     if tag != TAG:
-        meta['migrations'] = {'new_tag': TAG, 'new_sqlite_classes': [c for v, c in CLASSES if tag is None or v > tag]}
+        meta['migrations'] = {'new_tag': TAG, 'new_sqlite_classes': [c for v, c in CLASSES if tag is None or version(v) > version(tag)]}
         if tag:
             meta['migrations']['old_tag'] = tag
     return meta
@@ -107,8 +117,8 @@ def main():
     print(f'线上：{"有" if live else "没有"} {SCRIPT}（迁移标签 {tag or "无"}）；{HOST} {"→ " + domain.get("service", "?") if domain else "还没绑"}')
     if '--check' in sys.argv:
         sys.exit(0)
-    if tag not in (None, 'v1', 'v2', 'v3', TAG):
-        sys.exit(f'线上的迁移标签是 {tag}，不是这个脚本认识的（v1 / v2 / v3 / {TAG}）：先弄清楚谁改过，再改脚本里的迁移')
+    if not known(tag):
+        sys.exit(f'线上的迁移标签是 {tag}，不是这个脚本认识的（到 {TAG} 为止）：先弄清楚谁改过，再改脚本里的迁移')
 
     names = secret_names() if live else []
     meta = metadata(tag, names)

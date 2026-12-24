@@ -17,7 +17,7 @@ enum ExternalVault {
     static func delete(_ user: String, _ id: String) { Keychain.delete(account: item(user, id)) }
 }
 
-/// 外接影片库：用户在「我的」里加的 WebDAV / Emby / Jellyfin。
+/// 外接影片库：用户在「我的」里加的 WebDAV / Emby / Jellyfin / Plex，和「文件」里的文件夹（ExternalStore+Folder）。
 /// 这里管服务器的名单、登录、后台读清单、问资料，然后并进片库（AppModel.setShelf）；放片在 ExternalPlayback。
 ///
 /// · 服务器的名单按 Cuven 账户存在这台设备上，不同步；退出登录后片库里就没有它们了，同一个人再登录又回来。
@@ -70,11 +70,15 @@ final class ExternalStore {
     /// 正在问别的线路的；上次问是什么时候（ExternalStore+Lines）
     @ObservationIgnored var rerouting: [String: Task<ExternalServer?, Never>] = [:]
     @ObservationIgnored var rerouted: [String: Date] = [:]
+    /// 在哪个网络上哪条线路好用（ExternalStore+Net）
+    @ObservationIgnored let trips = ExternalTrips()
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
     /// 正在重新登录的
     @ObservationIgnored private var logins: [String: Task<EmbyClient, Error>] = [:]
     /// 上一次整份读成是什么时候
     @ObservationIgnored private var synced: [String: Double] = [:]
+    /// 「文件」里的文件夹：上一次整份读了多久
+    @ObservationIgnored private var spent: [String: Double] = [:]
     @ObservationIgnored var book = ExternalBook()
     /// 从本机把上次的清单读进来
     @ObservationIgnored private var loading: Task<Void, Never>?
@@ -93,6 +97,10 @@ final class ExternalStore {
     private nonisolated static let syncFile = "external-sync.json"
     private nonisolated static func catalogFile(_ id: String) -> String { "external-\(id).json" }
     private nonisolated static func listKey(_ user: String) -> String { "cuven.external.servers.\(user)" }
+    /// Plex、「文件」里的文件夹另放一份：以前的版本不认得这两种，名单里有一条看不懂就整份读不出来，再存一次别的几台也没了
+    private nonisolated static func newerKey(_ user: String) -> String { "cuven.external.newer.\(user)" }
+    /// at：在整份名单里排第几
+    private struct Newer: Codable { var at: Int; var server: ExternalServer }
     private nonisolated static let ownerKey = "cuven.external.owner"
 
     /// 片库里那几部外接的是谁的。存在 UserDefaults 里：片库从本机读回来时（AppModel.restore）比这里早，得马上查得到
@@ -119,8 +127,7 @@ final class ExternalStore {
 
     /// 后台下载的回调（不在主线程上）问：这台主机的这张自签证书，用户点过「信任」没有。那时名单不一定读进来了，直接看存着的
     nonisolated static func trusts(_ host: String, _ mark: String) -> Bool {
-        guard let d = UserDefaults.standard.data(forKey: listKey(owner)), let l = try? JSONDecoder().decode([ExternalServer].self, from: d) else { return false }
-        return l.contains { $0.routes.contains { $0.trusted == mark && URL(string: $0.base)?.host?.lowercased() == host.lowercased() } }
+        stored(owner).contains { $0.routes.contains { $0.trusted == mark && URL(string: $0.base)?.host?.lowercased() == host.lowercased() } }
     }
 
     // MARK: 开始、停
@@ -149,6 +156,7 @@ final class ExternalStore {
 
     private func close() {
         ExternalShare.shared.close()
+        ExternalPlayback.shared.forget()
         for j in jobs.values { j.cancel() }
         for j in logins.values { j.cancel() }
         for j in looking.values { j.cancel() }
@@ -157,6 +165,7 @@ final class ExternalStore {
         loading?.cancel()
         asking?.cancel()
         ExternalPages.shared.close()
+        ExternalLive.shared.close()
         jobs = [:]; logins = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
         servers = []; status = [:]; catalogs = [:]; synced = [:]; seasons = [:]; files = [:]
         barred = [:]; refusals = [:]; rerouting = [:]; rerouted = [:]
@@ -170,12 +179,13 @@ final class ExternalStore {
         close()
         user = uid
         Self.owner = uid
-        if let d = UserDefaults.standard.data(forKey: Self.listKey(uid)), let l = try? JSONDecoder().decode([ExternalServer].self, from: d) { servers = l }
+        servers = Self.stored(uid)
         let mine = servers.map(\.id)
         Task.detached(priority: .utility) { ExternalPages.sweep(keeping: mine) }
         // 上次就知道密码不对了：等人来改
         for s in servers where s.kind.isMediaServer && secret(s.id).stale == true { status[s.id] = .failed(.signIn) }
         trustImages()
+        ExternalLive.shared.resume()
         ExternalGifts.shared.begin(uid)
         guard hasAny else {
             ready = true
@@ -203,16 +213,29 @@ final class ExternalStore {
             self.catalogs = old.merging(self.catalogs) { _, new in new }
             if let b = r.1 { self.book = b }
             self.synced = at.filter { self.catalogs[$0.key] != nil }.merging(self.synced) { _, new in new }
+            self.refill()
             self.ready = true
             await self.shelve()
             self.refresh()
         }
     }
 
+    /// 存着的名单。系统在后台把 App 重新启动起来、还没有谁登录进来时也照它
+    nonisolated static func stored(_ user: String) -> [ExternalServer] {
+        func read<T: Decodable>(_ key: String) -> [T] { UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([T].self, from: $0) } ?? [] }
+        var l: [ExternalServer] = read(listKey(user))
+        for x in read(newerKey(user)) as [Newer] where !l.contains(where: { $0.id == x.server.id }) { l.insert(x.server, at: min(x.at, l.count)) }
+        return l
+    }
+
     func save() {
         guard let user else { return }
-        if servers.isEmpty { UserDefaults.standard.removeObject(forKey: Self.listKey(user)) }
-        else if let d = try? JSONEncoder().encode(servers) { UserDefaults.standard.set(d, forKey: Self.listKey(user)) }
+        func write<T: Encodable>(_ l: [T], _ key: String) {
+            if l.isEmpty { UserDefaults.standard.removeObject(forKey: key) } else if let d = try? JSONEncoder().encode(l) { UserDefaults.standard.set(d, forKey: key) }
+        }
+        let isNewer = { (s: ExternalServer) in s.kind == .plex || s.kind == .folder }
+        write(servers.filter { !isNewer($0) }, Self.listKey(user))
+        write(servers.enumerated().filter { isNewer($0.element) }.map { Newer(at: $0.offset, server: $0.element) }, Self.newerKey(user))
         trustImages()
         ExternalCloud.shared.serversChanged()
     }
@@ -253,6 +276,7 @@ final class ExternalStore {
         switched(s)
         sync(s)
         pullStates(least: 0, only: s.id)
+        ExternalLive.shared.resume(s.id)
         ExternalShare.shared.signedInAgain(s.id)
     }
 
@@ -268,13 +292,14 @@ final class ExternalStore {
         guard old.roots != server.roots else { return }
         reset(server.id)
         sync(servers[i])
+        ExternalLive.shared.resume(server.id)
     }
 
     func remove(_ id: String) {
         guard let user, let i = servers.firstIndex(where: { $0.id == id }) else { return }
         ExternalShare.shared.forget(id)
         let gone = servers.remove(at: i)
-        if gone.kind.isMediaServer {
+        if gone.kind == .plex { leavePlex(secret(id).password) } else if gone.kind.isMediaServer {
             // 换一条连接去说：手上那条马上要停
             let old = EmbyClient(kind: gone.kind, base: gone.base, transport: ExternalHTTP(server: gone, secret: secret(id)), device: Self.device,
                                  userId: gone.userId, token: secret(id).token)
@@ -288,7 +313,9 @@ final class ExternalStore {
         barred[id] = nil
         refusals[id] = nil
         ExternalPages.shared.drop(id)
+        ServerMemory.shared.forget(id)
         ExternalPool.shared.forget(id)
+        TrackMemory.shared.forget(server: id)
         ExternalVault.delete(user, id)
         DiskCache.remove(Self.catalogFile(id))
         save()
@@ -304,11 +331,13 @@ final class ExternalStore {
         logins[id] = nil
         rerouting[id]?.cancel()
         rerouting[id] = nil
+        ExternalPlayback.shared.forget(id)
         links[id]?.shutdown()
         links[id] = nil
         synced[id] = nil
         files[id] = nil
         rooms[id] = nil
+        ExternalLive.shared.drop(id)
         forgetSeasons(id)
     }
 
@@ -321,9 +350,10 @@ final class ExternalStore {
 
     // MARK: 连过去
 
-    private func http(_ s: ExternalServer) -> ExternalHTTP {
+    func http(_ s: ExternalServer) -> ExternalHTTP {
         if let l = links[s.id] { return l }
         let l = ExternalHTTP(server: s, secret: secret(s.id))
+        if s.kind == .folder { l.disk = disk(s) }
         links[s.id] = l
         return l
     }
@@ -361,8 +391,12 @@ final class ExternalStore {
     /// 媒体服务器：令牌被作废了（服务器那边登出、改过设置）拿存着的密码重新登录一次再来；这条线路不通就换一条再来
     func media<T: Sendable>(_ s: ExternalServer, _ body: @Sendable (EmbyClient) async throws -> T) async throws -> T {
         // 传进来的那份可能旧了：这会儿里换过线路
-        let s = server(s.id) ?? s
-        do { return try await attempt(s, body) } catch let e as ExternalError where Self.isLineDown(e) {
+        let s = s.kind == .plex ? await near(s) : server(s.id) ?? s
+        do {
+            let r = try await attempt(s, body)
+            worked(s)
+            return r
+        } catch let e as ExternalError where Self.isLineDown(e) {
             guard let now = await reroute(s) else { throw e }
             return try await attempt(now, body)
         }
@@ -401,10 +435,10 @@ final class ExternalStore {
 
     // MARK: 改登录信息
 
-    /// 存着能用的密码：改地址时可以留空
+    /// 存着能用的密码（用代码登录的是令牌）：改地址时可以留空
     func keepsPassword(_ id: String) -> Bool {
         let k = secret(id)
-        return k.stale != true && !(k.password ?? "").isEmpty
+        return k.stale != true && !(k.password ?? k.token ?? "").isEmpty
     }
 
     /// 登录填好的那台。old：改的是哪一台。密码留空、用户名没改、还是同一台服务器的，用钥匙串里存着的那个，不交给界面；
@@ -413,8 +447,8 @@ final class ExternalStore {
         guard password.isEmpty, let old, old.kind.isMediaServer, keepsPassword(old.id) else {
             return try await ExternalConnect.signIn(f, username: username, password: password, device: Self.device)
         }
-        guard username.trimmingCharacters(in: .whitespacesAndNewlines) == old.username, let id = f.serverId, !id.isEmpty, id == old.serverId, f.kind == old.kind,
-              let mine = secret(old.id).password else { return nil }
+        guard username.trimmingCharacters(in: .whitespacesAndNewlines) == old.username, let id = f.serverId, !id.isEmpty, id == old.serverId, f.kind == old.kind else { return nil }
+        guard let mine = secret(old.id).password else { return try await carried(f, old) }
         do { return try await ExternalConnect.signIn(f, username: username, password: mine, device: Self.device) } catch let e as ExternalError {
             // 存着的也不对了：再点一次不能又拿它去试
             if e == .signIn, server(old.id) != nil { rejected(old.id, e) }
@@ -428,10 +462,23 @@ final class ExternalStore {
         let c = client(servers.first { $0.id == s.id } ?? s)
         // 别处刚换过新的
         if let t = c.token, t != old { return c }
-        guard let user, let password = secret(s.id).password else { throw ExternalError.signIn }
+        guard let user else { throw ExternalError.signIn }
+        // 用代码登录的没有密码：问一句令牌到底还认不认，真不认了就记下来等人重新登录，不一遍遍去碰
+        guard let password = secret(s.id).password else {
+            // 连令牌也没有：钥匙串这会儿读不出来（重启后还没解锁）、换了手机没带过来。什么都不写，免得把存着的密码盖掉
+            guard c.token != nil else { throw ExternalError.signIn }
+            do { try await c.me(); return c } catch let e as ExternalError {
+                if e == .signIn, self.user == user, server(s.id) != nil, secret(s.id).token == c.token { rejected(s.id, e) }
+                throw e
+            }
+        }
         let job = Task {
             let r: (userId: String, token: String, policy: ExternalPolicy?)
-            do { r = try await ExternalCloud.shared.noting(.login, s.id) { try await c.signIn(username: s.username, password: password) } } catch let e as ExternalError {
+            do {
+                r = try await ExternalCloud.shared.noting(.login, s.id) { try await c.signIn(username: s.username, password: password) }
+                // 账户给的还是服务器刚说不认的那一个：再要也一样，歇一会儿
+                if s.kind == .plex, r.token == old { throw ExternalError.denied }
+            } catch let e as ExternalError {
                 if !Task.isCancelled, self.user == user, secret(s.id).password == password { rejected(s.id, e) }
                 throw e
             }
@@ -448,6 +495,7 @@ final class ExternalStore {
             fresh.userId = r.userId
             fresh.token = r.token
             fresh.policy = r.policy
+            if s.kind == .plex { trustImages() }          // 取图也用这个令牌
             return fresh
         }
         logins[s.id] = job
@@ -470,14 +518,19 @@ final class ExternalStore {
         let now = Date().timeIntervalSince1970
         for s in servers {
             let age = now - (synced[s.id] ?? 0)
-            let least: Double = s.kind.isMediaServer ? (pulled ? 60 : 900) : (pulled ? 600 : 6 * 3600)
+            var least: Double = s.kind.isMediaServer || s.kind == .folder ? (pulled ? 60 : 900) : (pulled ? 600 : 6 * 3600)
+            // 移动硬盘几秒就收完；又大又慢的共享要几分钟：隔得久一点
+            if !pulled, let t = spent[s.id] { least = max(least, t * 20) }
             // 口令不对、证书没人认：等人来改。自己一遍遍试，有的服务器（Alist）会把这个网络整个锁住
             if !force, needsHand(s.id) { continue }
+            // 换设备刚摆出来的，正排着登录
+            if ExternalCloud.shared.isEntering(s.id) { continue }
             // 连着回 403：多半是防火墙、限流，一次比一次隔得久（一刻钟起，最长两小时）
             if !force, let r = refusals[s.id], now - r.at < (pulled ? 60 : min(900 * pow(2, Double(r.count - 1)), 7200)) { continue }
             if force || age > least { sync(s) }
         }
         pullStates(least: pulled ? 10 : 60)
+        homeward()
         ask()
     }
 
@@ -533,9 +586,12 @@ final class ExternalStore {
                     self.adopt(s.id, ExternalLine(base: up, trusted: now.trusted), replacing: true)
                     c = Self.rebased(c, now.base, up)
                 }
+                // 读到一半换了线路（回到前台时两件事一起做）：图片写的还是原来那条的地址
+                if let now = self.server(s.id), now.base != s.base { c = Self.rebased(c, s.base, now.base) }
                 Perf.log("external \(s.kind.rawValue) read in \(Perf.ms(since: t0)) ms\(c.truncated && !s.kind.isMediaServer ? ", truncated" : "")")
                 self.status[s.id] = .idle
                 self.synced[s.id] = Date().timeIntervalSince1970
+                if s.kind == .folder { self.spent[s.id] = Date().timeIntervalSince(t0) }
                 DiskCache.save(self.synced, Self.syncFile)
                 if self.catalogs[s.id] != c {
                     self.catalogs[s.id] = c
@@ -763,6 +819,9 @@ final class ExternalStore {
         let list: [ExternalEpisode]
         if kept.isEmpty {
             list = try await episodes(seriesPath)
+        } else if NetworkAuto.shared.offline {
+            // 没有网：放得出来的就是它们，不用等
+            return kept
         } else {
             let job = Task { try await self.episodes(seriesPath) }
             guard let got = try? await Self.first(job, within: 8) else { return kept }
@@ -796,23 +855,49 @@ final class ExternalStore {
         var client: EmbyClient?
     }
 
-    func open(_ path: String, name: String) async throws -> Opened {
+    /// ahead：还没点播放，先打开着的（ExternalPlayback.ready）：不算进运行情况，也不收进清单，真的放了再补（took）
+    func open(_ path: String, name: String, ahead: Bool = false) async throws -> Opened {
         await waitReady()
         guard let (id, key) = ExternalPath.split(path), let s = servers.first(where: { $0.id == id }) else { throw ExternalError.notFound }
         guard s.kind.isMediaServer else {
-            guard let f = webdavFile(id, key) else { throw ExternalError.notFound }
+            guard let f = webdavFile(id, key) else { throw s.kind == .folder ? ExternalError.removed : .notFound }
             let h = http(s)
-            return Opened(http: h, file: f, stream: WebDAVClient(base: s.base, transport: h).stream(f), client: nil)
+            let o = Opened(http: h, file: f, stream: WebDAVClient(base: s.base, transport: h).stream(f), client: nil)
+            if s.kind == .folder { try await arrive(o, path, ahead: ahead) }
+            return o
         }
         // 管理员不许这个账户播放：服务器自己不拦，由客户端照办
         if s.policy?.plays == false { throw ExternalError.refused }
-        let known = listed(id, key), f = known ?? Self.guess(key, name)
-        let stream = try await ExternalCloud.shared.noting(.open, id) { try await media(s) { try await $0.stream(f) } }
-        // 从翻库、搜索那里直接放的：收进清单，「继续观看」才有它
-        if known == nil, !isPart(path), !ExternalMore.shared.isExtra(path), model?.playback.entries[path]?.seriesPath == nil { adopt(path) }
+        let f = listed(id, key) ?? Self.guess(key, name), ask = { try await self.media(s) { try await $0.stream(f) } }
+        let stream = ahead ? try await ask() : try await ExternalCloud.shared.noting(.open, id, ask)
+        if !ahead { took(path) }
         // 问的时候可能换过线路
         let now = server(id) ?? s
         return Opened(http: http(now), file: f, stream: stream, client: client(now))
+    }
+
+    /// 服务器知道这份文件是什么、多大。.strm 没放过的不知道；这里看到一半的，服务器放的时候探过了
+    func isProbed(_ path: String) -> Bool {
+        guard let (id, key) = ExternalPath.split(path) else { return false }
+        if model?.playback.entries[path] != nil { return true }
+        guard let f = listed(id, key) else { return false }
+        return f.container != "strm" && (f.size ?? 0) > 0
+    }
+
+    /// 服务器没探过的那一份，原文件从哪儿取（和 weigh 同一个地址）。探过的、不许放的、朋友分享来的没有；Plex 要先问让不让放，也没有
+    func unprobed(_ path: String) -> (http: ExternalHTTP, url: URL, headers: [String: String], modified: String?)? {
+        guard let (id, key) = ExternalPath.split(path), let s = server(id), s.kind.isMediaServer, s.kind != .plex, s.policy?.plays != false, !isProbed(path),
+              !ExternalShare.shared.isBorrowed(path), !ExternalMore.shared.isExtra(path) else { return nil }
+        let f = listed(id, key), c = client(s), ids = key.split(separator: "~", maxSplits: 1).map(String.init)
+        guard let item = f?.item ?? ids.first, let u = c.raw(item, f?.source ?? (ids.count > 1 ? ids[1] : nil)) else { return nil }
+        return (http(s), u, c.headers, f?.modified)
+    }
+
+    /// 从翻库、搜索那里直接放的：收进清单，「继续观看」才有它
+    func took(_ path: String) {
+        guard let (id, key) = ExternalPath.split(path), listed(id, key) == nil, server(id)?.kind.isMediaServer == true,
+              !isPart(path), !ExternalMore.shared.isExtra(path), model?.playback.entries[path]?.seriesPath == nil else { return }
+        adopt(path)
     }
 
     /// 媒体服务器上的一份：清单里的，点开过的那几季里的
@@ -905,9 +990,11 @@ final class ExternalStore {
     /// 外接服务器上的海报：交给认得它、认得它证书的出口。每条线路都认：换线路以前画上的还写着原来的地址
     private func trustImages() {
         var now: [String: ExternalHTTP] = [:], list: [(base: String, http: ExternalHTTP)] = []
-        for l in servers.flatMap(\.routes) {
-            let key = "\(l.base) \(l.trusted ?? "")"
+        for (s, l) in servers.filter({ $0.kind != .folder }).flatMap({ s in s.routes.map { (s, $0) } }) {
+            // Plex 的图要带令牌才给：换了令牌的重开一个
+            let token = s.kind == .plex ? secret(s.id).token : nil, key = "\(l.base) \(l.trusted ?? "") \(token.map(ExternalPath.hash) ?? "")"
             let h = now[key] ?? pictures[key] ?? ExternalHTTP(base: l.base, login: nil, trusted: l.trusted)
+            if s.kind == .plex, h.plex == nil { h.plex = PlexBridge(base: l.base, machine: s.serverId, user: s.userId, own: PlexIdentity.headers(Self.device, token: token)) }
             now[key] = h
             list.append((l.base, h))
         }
@@ -936,12 +1023,14 @@ extension AppModel {
     /// 一季里每一集的标题、简介、剧照、时长：按编号问 TMDB；外接的那几季，TMDB 没有的拿那台服务器自己给的补。
     /// 问不到就是空的
     func episodeInfo(_ seriesPath: String, tmdb: Int? = nil) async -> [Int: SeasonEpisode] {
-        let s = season(path: seriesPath), mine = ExternalPath.isExternal(seriesPath)
+        let s = season(path: seriesPath), mine = ExternalPath.isExternal(seriesPath), kept = OfflineKit.shared.episodes(seriesPath)
+        // 没有网：照下载时存着的那一份
+        if NetworkAuto.shared.offline, !kept.isEmpty { return kept }
         var out = mine ? await ExternalStore.shared.episodeInfo(seriesPath) : [:]
         // 片库的目录没写第几季时记的是 0：当第 1 季问（TMDB 的第 0 季是特别篇，集名、剧照会配成特别篇的）。外接的 0 就是特别篇
         let n = mine ? s?.season ?? 1 : max(1, s?.season ?? 1)
         guard let id = tmdb ?? s?.tmdbId ?? seriesMetas[seriesPath]?.id, id > 0,
-              let list = try? await APIClient.shared.season(tmdbId: id, season: n, lang: ContentLanguage.current) else { return out }
+              let list = try? await APIClient.shared.season(tmdbId: id, season: n, lang: ContentLanguage.current) else { return out.merging(kept) { a, b in (a.name ?? "").isEmpty ? b : a } }
         // 没写集号、按日期播的那几集：拿日期去对是哪一集
         let dated = Dictionary(out.values.compactMap { e in e.airDate.flatMap { d in e.ep.map { (d, $0) } } }) { a, _ in a }
         for e in list {

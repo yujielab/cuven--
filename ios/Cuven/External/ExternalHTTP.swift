@@ -60,6 +60,10 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private let trusted: String?
     /// 一起看借来的：地址和票由它换（ExternalLoan）。建好就定下，不再改
     var loan: ExternalLoan?
+    /// 去的是 Plex：EmbyClient 的问法由它换成 Plex 的。建好就定下，不再改
+    var plex: PlexBridge?
+    /// 不是服务器，是「文件」里的一个文件夹（ExternalFolder）。建好就定下，不再改
+    var disk: FolderDisk?
     private var digest: DigestAuth?
     /// http 上已经问过服务器要哪种验证了
     private var asked = false
@@ -68,6 +72,11 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private var stranger: String?
     /// 停掉了（shutdown）：再开请求系统会直接崩
     private var closed = false
+    /// 一共收了多少（字节）：隔一会儿看两次，就知道这会儿一秒来多少（ExternalEase）。
+    /// 自己一把小锁，不排 q：看的是主线程，q 上可能正在查证书，网差时一查好几秒，界面就停住了
+    private let tally = NSLock()
+    private var got: Int64 = 0
+    var received: Int64 { tally.withLock { got } }
     /// 换了线路，这一条不再开新的了（retire）；最近一次用它是什么时候
     private var retired = false
     private var last = Date()
@@ -78,7 +87,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private let folder: String
 
     /// 这些头只能给用户自己的服务器
-    private static let secrets = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "Cookie", ExternalLoan.header]
+    private static let secrets = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "X-Plex-Token", "Cookie", ExternalLoan.header]
 
     static let userAgent: String = {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"
@@ -100,6 +109,10 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         return URLSession(configuration: c, delegate: self, delegateQueue: oq)
     }()
 
+    /// 听服务器说话的那一条（ExternalLive）：半天没有动静是常事，不能照平常的等法。用到了才开
+    private var ears: URLSession?
+    static let quiet: TimeInterval = 12 * 3600
+
     init(base: String, login: (user: String, password: String)?, trusted: String?) {
         let u = URL(string: base)
         host = (u?.host ?? "").lowercased()
@@ -116,13 +129,16 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         let login = server.kind == .webdav && !(server.username.isEmpty && (secret.password ?? "").isEmpty)
             ? (user: server.username, password: secret.password ?? "") : nil
         self.init(base: server.base, login: login, trusted: server.trusted)
+        if server.kind == .plex { plex = PlexBridge(base: server.base, machine: server.serverId, user: server.userId) }
     }
 
     /// 不用了：正在传的全停
     func shutdown() {
+        disk?.close()
         q.async {
             self.closed = true
             self.session.invalidateAndCancel()
+            self.ears?.invalidateAndCancel()
         }
     }
 
@@ -134,6 +150,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
             self.retired = true
             self.closed = true
             self.session.invalidateAndCancel()
+            self.ears?.invalidateAndCancel()
         }
     }
 
@@ -169,6 +186,12 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
             guard let d = try? Data(contentsOf: u), d.count <= limit, let r = HTTPURLResponse(url: u, statusCode: 200, httpVersion: nil, headerFields: nil) else { throw ExternalError.notFound }
             return (d, r)
         }
+        if let plex, let r = try await plex.answer(request, limit, self) { return r }
+        return try await take(request, limit: limit)
+    }
+
+    /// 照原样发、整个收下
+    func take(_ request: URLRequest, limit: Int) async throws -> (Data, HTTPURLResponse) {
         let body = try await open(request)
         var out = Data()
         while let d = try await body.next() {
@@ -182,7 +205,9 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
 
     /// 回应头到了就返回，身子接着收
     func open(_ request: URLRequest) async throws -> ExternalBody {
+        if let disk { return try await disk.open(request) }
         if let loan { return try await loan.open(request, status: { $0.response.statusCode }, drop: { $0.cancel() }) { try await self.start($0) } }
+        if let plex { return try await plex.open(request, self) { try await self.start($0) } }
         let body = try await start(request)
         guard again(body) else { return body }
         // 401 的说明很短：收完它，这条连接还能接着用
@@ -224,6 +249,26 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         var body: ExternalBody?
         var cancelled = false
         var bare = false
+    }
+
+    /// 开一条 WebSocket：证书照这里的规矩认；不跟着跳转走（地址里可能带着令牌）。出口关了的是 nil
+    func socket(_ request: URLRequest, _ got: @escaping @Sendable (URLSessionWebSocketTask?) -> Void) {
+        q.async {
+            guard !self.closed else { return got(nil) }
+            let s = self.ears ?? {
+                let c = URLSessionConfiguration.ephemeral
+                c.urlCache = nil
+                c.timeoutIntervalForRequest = Self.quiet
+                c.httpAdditionalHeaders = ["User-Agent": Self.userAgent]
+                let oq = OperationQueue()
+                oq.maxConcurrentOperationCount = 1
+                oq.underlyingQueue = self.q
+                return URLSession(configuration: c, delegate: self, delegateQueue: oq)
+            }()
+            self.ears = s
+            self.last = Date()
+            got(s.webSocketTask(with: request))
+        }
     }
 
     // MARK: 后台下载
@@ -291,6 +336,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        if session === ears { return completionHandler(nil) }
         var r = request
         let old = task.originalRequest
         // 系统跟着跳的时候会把 PROPFIND / POST 换成 GET、把请求头丢掉几个：按原来的补回来（303 就是要换成 GET 的）
@@ -328,11 +374,13 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        tally.withLock { got += Int64(data.count) }
         jobs[dataTask.taskIdentifier]?.body?.push(data)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let job = jobs.removeValue(forKey: task.taskIdentifier) else { return }
+        // 两个出口的编号各数各的
+        guard session !== ears, let job = jobs.removeValue(forKey: task.taskIdentifier) else { return }
         let e = error.map { Self.map($0, stranger: stranger) }
         if let w = job.waiting {
             job.waiting = nil
@@ -356,7 +404,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         default:
             // 401：口令我们自己带，对不对由 again 看。别的答法系统都先把同一个请求原样再发一遍，才把回应交过来：
             // 密码错一次就算了两次，有的服务器错几次就锁。回应的头这里就有，拿它交差，这个请求到此为止
-            guard !space.isProxy(), let job = jobs[task.taskIdentifier], let t = job.task, let w = job.waiting,
+            guard session !== ears, !space.isProxy(), let job = jobs[task.taskIdentifier], let t = job.task, let w = job.waiting,
                   let http = challenge.failureResponse as? HTTPURLResponse else { break }
             landed(task.originalRequest, http.url, http.statusCode)
             let body = ExternalBody(response: http, url: task.currentRequest?.url ?? http.url, task: t, bare: job.bare)
@@ -430,6 +478,8 @@ final class ExternalBody: @unchecked Sendable {
     private let task: URLSessionDataTask?
     /// 下载在本机的：读到哪儿了。没有连接，要一块现读一块
     private var local: (copy: ExternalCopy, dir: URL, at: Int64, to: Int64)?
+    /// 「文件」里的文件夹（ExternalFolder）：也没有连接，要一块问一块；慢的在它自己的线程上等
+    private let supply: (@Sendable () async throws -> Data?)?
     private var chunks: [Data] = []
     private var first = 0
     private var held = 0
@@ -443,6 +493,12 @@ final class ExternalBody: @unchecked Sendable {
         self.url = url
         self.task = task
         self.bare = bare
+        supply = nil
+    }
+
+    init(_ response: HTTPURLResponse, _ url: URL, supply: @escaping @Sendable () async throws -> Data?) {
+        (self.response, self.url, self.supply) = (response, url, supply)
+        (task, bare) = (nil, false)
     }
 
     /// 下载在本机的那一份里的一截：和服务器给的 206 一样用
@@ -453,6 +509,7 @@ final class ExternalBody: @unchecked Sendable {
         ])!
         task = nil
         bare = false
+        supply = nil
         local = (copy, dir, range.lowerBound, range.upperBound)
     }
 
@@ -472,6 +529,10 @@ final class ExternalBody: @unchecked Sendable {
     func next() async throws -> Data? {
         if task == nil {
             if Task.isCancelled { cancel() }
+            if let supply {
+                if let e = lock.withLock({ error }) { throw e }
+                return try await supply()
+            }
             return try pull()
         }
         return try await withTaskCancellationHandler {
@@ -495,9 +556,11 @@ final class ExternalBody: @unchecked Sendable {
                     lock.unlock()
                     c.resume(returning: nil)
                 } else {
-                    let old = waiter
+                    let old = waiter, go = paused
                     waiter = c
+                    paused = false
                     lock.unlock()
+                    if go { hold(false) }
                     old?.resume(throwing: ExternalError.cancelled)
                 }
             }
@@ -509,6 +572,15 @@ final class ExternalBody: @unchecked Sendable {
     func cancel() {
         task?.cancel()
         end(.cancelled)
+    }
+
+    /// 这会儿不要了，先按住；下次来要时自己放开
+    func halt() {
+        lock.lock()
+        let go = !paused && !ended && waiter == nil
+        if go { paused = true }
+        lock.unlock()
+        if go { hold(true) }
     }
 
     fileprivate func push(_ d: Data) {

@@ -185,11 +185,30 @@ final class ExternalMore {
 
 extension ExternalStore {
     /// 管理员让不让这个账户下载。没说过的当让。朋友分享来的只能看，不能下载：停止分享了就该没有了
-    func mayDownload(_ path: String) -> Bool { server(ExternalPath.server(of: path))?.policy?.downloads != false && !ExternalShare.shared.isGift(path) }
+    func mayDownload(_ path: String) -> Bool { server(ExternalPath.server(of: path)).map { $0.policy?.downloads != false && $0.kind != .folder } ?? true && !ExternalShare.shared.isGift(path) }
 
     /// 分成几个文件的（cd1、cd2）：下载只会下到其中一段，先不给
     func isSplit(_ path: String) -> Bool {
         guard ExternalPath.tv(path) == nil, let (id, key) = ExternalPath.split(path) else { return false }
         return (catalogs[id]?.movie(String(key.prefix { $0 != "~" }))?.parts ?? 1) > 1
+    }
+}
+
+/// 详情页「导演」「出品」点进去看的：那台服务器上他的、它的别的作品
+struct ExternalMakers: Hashable {
+    var director: Route?
+    var studio: String?
+    var studioRoute: Route?
+}
+
+extension ExternalStore {
+    /// 仿 Emby 的服务不认按人、按出品方问的：没有
+    func makers(of path: String) -> ExternalMakers? {
+        guard !DemoData.enabled, let (id, key) = ExternalPath.split(path), let s = server(id), s.kind.isMediaServer, s.loose != true else { return nil }
+        let show = ExternalPath.tv(path).flatMap { catalogs[id]?.show($0.show) }, film = show == nil ? catalogs[id]?.movie(String(key.prefix { $0 != "~" })) : nil
+        let studio = (show?.studios ?? film?.studios)?.first
+        guard studio != nil || film?.directorID != nil else { return nil }
+        return ExternalMakers(director: film?.directorID.map { .person(CastMember(name: film?.director ?? "", place: ExternalPath.file(id, "person/\($0)"))) },
+                              studio: studio?.name, studioRoute: studio.map { .serverLibrary(id, ExternalRoot(id: $0.id, name: $0.name, type: "studio")) })
     }
 }

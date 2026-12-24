@@ -738,7 +738,8 @@ final class AppModel {
         // （不能用 lazy：那样筛选会跑两遍，第二遍全都「见过」了）
         func once(_ l: [WatchEntry]) -> [WatchEntry] {
             var seen = Set<String>()
-            return Array(l.filter { seen.insert(continueKey($0)).inserted }.prefix(20))
+            // 追着的剧今天刚到的下一集排最前（NewEpisodes）：只挪列出来的先后，记着的时间不动
+            return Array(NewEpisodes.shared.lead(l.filter { seen.insert(continueKey($0)).inserted }).prefix(20))
         }
         guard libraryFetched, seriesFetched, !ownVideos.isEmpty, !ownSeries.isEmpty else { return once(list) }
         return once(list.filter { e in
@@ -810,6 +811,11 @@ final class AppModel {
         if let a = r.atvArt {
             atvArtIndex = a.items; atvArtStamps = a.stamps; atvArtMisses = a.misses
         }
+        for c in OfflineKit.shared.cards.values {
+            guard let v = c.film, let a = c.apple else { continue }
+            let k = atvArtKey(v)
+            if atvArtIndex[k] == nil { atvArtIndex[k] = a }
+        }
         if let t = r.trailers {
             trailerKnown = t.known; trailerStamps = t.stamps
         }
@@ -821,8 +827,13 @@ final class AppModel {
 
     // MARK: 外接影片库（External/ExternalStore.swift）
 
+    /// 片库这一次没取到。取到以前不算：有网时照旧先出占位，不闪一下只有两三部片的主页
+    @ObservationIgnored private var isPadded = false
+
     private func mergedVideos() -> [Video] {
-        shelf.videos.isEmpty ? ownVideos : (ownVideos + shelf.videos).sorted { $0.addedKey > $1.addedKey }
+        // 存着的片库没了（清过缓存）、又没取到：先垫上下载好的那几部。取到了就不用它；上报、「新」角标、接新路径也不看它
+        let own = ownVideos.isEmpty && isPadded ? OfflineKit.shared.films : ownVideos
+        return shelf.videos.isEmpty ? own : (own + shelf.videos).sorted { $0.addedKey > $1.addedKey }
     }
 
     private func mergedSeries() -> [Series] {
@@ -847,6 +858,8 @@ final class AppModel {
         var all = seriesPair.merged(english: english)
         if !shelf.seriesMetas.isEmpty { all.merge(shelf.seriesMetas) { ExternalShelf.merge($1, $0) } }
         if !guestSeriesMetas.isEmpty { all.merge(guestSeriesMetas) { a, _ in a } }
+        // 下载了几集、哪儿都没有资料了的（清过缓存、服务器上删掉了）
+        all.merge(OfflineKit.shared.shows) { a, _ in a }
         return all
     }
 
@@ -935,6 +948,7 @@ final class AppModel {
         if !videos.isEmpty { metaReady = metaReady || !metas.isEmpty }
         // 部数没变也可能换了：片名、海报后到，继续观看的那一部这时才找得到
         WidgetExport.shared.schedule()
+        SpotlightIndex.shared.changed(after: 5)
     }
 
     func refreshLibrary() async {
@@ -950,6 +964,7 @@ final class AppModel {
             let vids = lib.videos.filter { FileName.isVideo($0.name) }.sorted { $0.addedKey > $1.addedKey }
             if let m = try? await movesTask { libMoves = m }
             // 和手上的一样（回到前台时多半是这样）：不写，界面不用白重算一遍
+            isPadded = false
             if !libraryFetched || vids != ownVideos || lib.folders != folders {
                 ownVideos = vids
                 videos = mergedVideos()
@@ -978,6 +993,21 @@ final class AppModel {
             // 再去 Apple TV 对全片库的画面：放到后台，不让下拉刷新等它（一轮可能要一两分钟）
             Task { await self.loadAtvArt() }
         } catch {
+            if ownVideos.isEmpty, !isPadded, !libraryFetched {
+                isPadded = true
+                // 资料也照旁边存着的那一份。取到以前不放：片库随后就到的，会先闪一下只有这几部片的主页，头图也只从它们里挑
+                let english = ContentLanguage.current != nil, films = OfflineKit.shared.films
+                for c in OfflineKit.shared.cards.values {
+                    if let v = c.film, let m = c.meta, !v.isExternal, metaPair.pick(v.name, english: english) == nil { metaPair.put(m, for: v.name) }
+                }
+                videos = mergedVideos()
+                if !films.isEmpty {
+                    metas = mergedMetas(english: english)
+                    metaReady = metaReady || !metas.isEmpty
+                }
+                dataVersion &+= 1
+                if !films.isEmpty { Task { await self.resolveHeroes() } }
+            }
             if videos.isEmpty { phase = .failed(FriendlyError.message(error)) } else if phase == .loading { phase = .ready }
             freezeFresh()   // 没连上：就按上次存下的片库算
             // 只有外接的那几部时页上不报错，片库自己的照样等网络回来再取
@@ -1058,6 +1088,7 @@ final class AppModel {
         // 缺的按现在要的那种语言算：英文界面里只有中文那份的也算缺（先拿中文那份垫着显示，英文的问到了换上）
         let lang = ContentLanguage.current
         let need = ownVideos.map(\.name).filter { !metaPair.has($0, english: lang != nil) && !hidden.contains($0) }
+        SpotlightIndex.shared.changed()
         if need.isEmpty { metaReady = true; NewTitles.check(self); auditMetas(); return }
         // 本机一份都没有（刚装好）：这一轮问到的就是最新的，不用再核对一遍
         if metaPair.zh.isEmpty, metaPair.en.isEmpty { stampAudit() }
@@ -1084,6 +1115,7 @@ final class AppModel {
         Perf.log("metas saved in \(Perf.ms(since: t2)) ms")
         let nowEnglish = ContentLanguage.current != nil
         let left = ownVideos.contains { !metaPair.has($0.name, english: nowEnglish) && !hidden.contains($0.name) }
+        SpotlightIndex.shared.changed()
         // 看要不要把片库报给后台（自动拉片、片库体检用；LibraryReport.swift）：还有文件名没问到资料的它自己不报
         LibraryReport.maybeSend(self)
         // 「新片上架通知」：多了哪几部（NewTitles.swift；没取齐时它自己等下一次）
@@ -1254,8 +1286,10 @@ final class AppModel {
             for s in ownSeries.prefix(24) { g.addTask { await self.ensureSeriesMeta(s) } }
         }
         saveSeriesMetas()
+        SpotlightIndex.shared.changed()
         LibraryReport.maybeSend(self)
         NewTitles.check(self)
+        Task { await NewEpisodes.shared.library(ownSeries, self) }
     }
 
     /// 片库上报里的片名一律用中文那份资料（后台控制台是中文的；英文界面里 metas 是英文的）
@@ -1397,7 +1431,8 @@ final class AppModel {
         ranked.sort { a, b in a.y != b.y ? a.y > b.y : a.i < b.i }
         picks = ranked.map { $0.p }
 
-        if !picks.isEmpty {
+        // 片库还没取到（只有下载好的那几部）：不记这一轮，放过哪些的记录还要用
+        if !picks.isEmpty, !ownVideos.isEmpty {
             rot.picks = picks.map(\.video.path)
             // 记录别越记越长：只留还在片库里的，最多 300 部
             let known = Set(ownVideos.map(\.path))
@@ -1540,7 +1575,7 @@ final class AppModel {
             // 外接的只按编号问；没有编号的就是那台服务器自己给的那份
             guard let base = meta(v), let id = base.id, id > 0,
                   let found = try? await APIClient.shared.tmdb(query: "", year: nil, type: "movie", id: id, full: true, lang: lang)
-            else { return fullMetaCache[v.path] ?? meta(v) }
+            else { return fullMetaCache[v.path] ?? OfflineKit.shared.full(v.path) ?? meta(v) }
             let m = ExternalShelf.merge(base, found)
             fullMetaCache[v.path] = m
             return m
@@ -1550,7 +1585,7 @@ final class AppModel {
             return meta
         }
         // 没问成：另一种语言问到过的那份（演员、剧照都有，只是语言不对）比简要结果强
-        return fullMetaCache[v.name] ?? metas[v.name]
+        return fullMetaCache[v.name] ?? OfflineKit.shared.full(v.path) ?? metas[v.name]
     }
 
     /// 全量结果（演员、剧照、字标）记在内存里：资料库一章章滑过去、来回看详情页，不再重复问。
@@ -1588,7 +1623,7 @@ final class AppModel {
 
     // MARK: 取用
 
-    func meta(_ v: Video) -> Meta? { metas[v.metaKey] ?? (v.isExternal ? guestMetas[v.path] : nil) }
+    func meta(_ v: Video) -> Meta? { metas[v.metaKey] ?? (v.isExternal ? guestMetas[v.path] ?? OfflineKit.shared.meta(v.path) : nil) }
 
     /// 给人看的片名（跟界面语言走：英文界面优先英文片名）
     func title(_ v: Video) -> String {

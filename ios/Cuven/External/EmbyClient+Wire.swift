@@ -83,13 +83,14 @@ struct EmbyInfo: Decodable {
 }
 
 struct EmbySignIn: Decodable {
-    var token: String?, user: String?, policy: ExternalPolicy?
+    var token: String?, user: String?, name: String?, policy: ExternalPolicy?
 
     private struct User: Decodable {
-        var id: String?, policy: EmbyPolicy?
+        var id: String?, name: String?, policy: EmbyPolicy?
         init(from d: Decoder) throws {
             let f = try EmbyFields(d)
             id = f.text("Id")
+            name = f.text("Name")
             policy = f.one("Policy")
         }
     }
@@ -98,6 +99,7 @@ struct EmbySignIn: Decodable {
         let f = try EmbyFields(d), u: User? = f.one("User")
         token = f.text("AccessToken")
         user = u?.id
+        name = u?.name
         policy = u?.policy?.value
     }
 }
@@ -184,6 +186,7 @@ struct EmbyItem: Decodable {
     /// 没有文件的：还没播的、缺的集，光盘的空壳
     var isVirtual: Bool
     var genres: [String], people: [EmbyPerson], ids: [String: String]
+    var studios: [ExternalStudio]
     var primary: String?, logo: String?, backdrops: [String]
     var sources: [EmbySource]
     /// 一个文件里有几集的：到第几集为止
@@ -194,12 +197,14 @@ struct EmbyItem: Decodable {
     var extra: String?
     /// 左右、上下拼在一起的立体片（HalfSideBySide…）
     var depth: String?
+    /// Video、Audio（播放列表里装的是哪一种，只有 Jellyfin 给）
+    var media: String?
     /// 问的时候要了才有（EnableUserData）
     var state: ExternalState?
 
     private struct Named: Decodable {
-        var name: String?
-        init(from d: Decoder) throws { name = try EmbyFields(d).text("Name") }
+        var name: String?, id: String?
+        init(from d: Decoder) throws { let f = try EmbyFields(d); (name, id) = (f.text("Name"), f.text("Id")) }
     }
 
     init(from d: Decoder) throws {
@@ -217,6 +222,7 @@ struct EmbyItem: Decodable {
         let plain: [String] = f.list("Genres")
         genres = plain.isEmpty ? (f.list("GenreItems") as [Named]).compactMap(\.name) : plain
         people = f.list("People", most: 200)
+        studios = (f.list("Studios", most: 5) as [Named]).compactMap { s in s.id.flatMap { id in s.name.map { ExternalStudio(id: id, name: $0) } } }
         ids = f.table("ProviderIds")
         let tags = f.table("ImageTags")
         primary = tags["primary"]; logo = tags["logo"]
@@ -224,7 +230,7 @@ struct EmbyItem: Decodable {
         sources = f.list("MediaSources", most: 40)
         numberEnd = f.int("IndexNumberEnd"); parts = f.int("PartCount")
         trailers = f.int("LocalTrailerCount"); extras = f.int("SpecialFeatureCount")
-        extra = f.text("ExtraType"); depth = f.text("Video3DFormat")
+        extra = f.text("ExtraType"); depth = f.text("Video3DFormat"); media = f.text("MediaType")
         state = (f.one("UserData") as EmbyMemory?)?.value
     }
 }
@@ -271,6 +277,8 @@ struct EmbySource: Decodable {
     var direct: String?, transcode: String?, canDirect: Bool, canStream: Bool
     /// 去 path 那个网络地址取时要带的（键是小写的）
     var required: [String: String]
+    /// 服务器说默认放哪条音轨、哪条字幕（EmbyClient.picked）
+    var audio: Int?, subtitle: Int?
 
     init(from d: Decoder) throws {
         let f = try EmbyFields(d)
@@ -286,6 +294,7 @@ struct EmbySource: Decodable {
         // 有的反代把「能转码」改成不能，地址却留着：照它说的。没写这一项的看地址
         transcode = f.has("SupportsTranscoding") && !f.flag("SupportsTranscoding") ? nil : f.text("TranscodingUrl")
         required = f.table("RequiredHttpHeaders")
+        audio = f.int("DefaultAudioStreamIndex"); subtitle = f.int("DefaultSubtitleStreamIndex")
         canStream = f.flag("SupportsDirectStream")
         canDirect = f.flag("SupportsDirectPlay") || canStream
     }
@@ -303,7 +312,7 @@ struct EmbyChapter: Decodable {
     /// 没写是哪一种的就是章节
     var chapter: ExternalChapter? {
         guard let t = ticks, t >= 0 else { return nil }
-        let kinds: [String: ExternalChapter.Kind] = ["IntroStart": .introStart, "IntroEnd": .introEnd, "CreditsStart": .credits]
+        let kinds: [String: ExternalChapter.Kind] = ["IntroStart": .introStart, "IntroEnd": .introEnd, "CreditsStart": .credits, "BreakStart": .adStart, "BreakEnd": .adEnd]
         return ExternalChapter(kind: marker.flatMap { kinds[$0] } ?? .chapter, start: Double(t) / 10_000_000, name: name)
     }
 }

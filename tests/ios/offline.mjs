@@ -233,6 +233,7 @@ enum NetworkSpeed { static let current = 100 }
 enum DemoData { static let enabled = false }
 enum AutoDownload { static var enabled: Bool { UserDefaults.standard.object(forKey: "auto") as? Bool ?? true } }
 enum Perf { static func log(_ s: String) {} }
+@MainActor final class OfflineKit { static let shared = OfflineKit(); func changed() {} }
 enum FileName { static func title(_ s: String) -> String { s } }
 enum PrecacheNotice {
     nonisolated(unsafe) static var sent: [String] = []
@@ -255,6 +256,7 @@ struct ExternalSource {
     func hasOriginal(_ path: String) -> Bool { !path.hasSuffix("/光盘") && mayDownload(path) }
     /// 管理员后来不让下载了
     func mayDownload(_ path: String) -> Bool { !World.barred }
+    func isInFolder(_ path: String) -> Bool { path.hasPrefix("ext:disk/") }
     /// 整部下完了：在线字幕也存一份（tests/external 里查）
     func keepOnline(_ path: String) async { World.kept.append(path) }
     func locate(_ path: String, name: String, was: ExternalCopy?, doubt: Bool) async throws -> ExternalSource {
@@ -822,6 +824,9 @@ ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
         t = await Clock.run(200, until: { !c.shown.isEmpty || c.gaveUp })
         ok(t > 90 && t < 95 && c.gaveUp && c.shown.isEmpty, "\\(name)\\(bypass ? "（绕开本机那份）" : "")：照旧等网（\\(t) 秒，放弃 \\(c.gaveUp)）")
     }
+    // 移动硬盘上的：不靠网，断几次都不等
+    c = playing("硬盘"); c.external = true; c.current = PlayRequest(path: "ext:disk/1", name: "1.mkv")
+    for n in 1...3 { c.recover("interrupted"); t = await Clock.run(200, until: { c.shown.count == n || c.gaveUp }); ok(t < 12 && c.shown.count == n, "没网，放的是硬盘上的：第 \\(n) 次也马上接（\\(t) 秒）") }
     // 整部的还没下完：本机有的照放，连着两次都断在没下到的地方就等网
     c = playing("没下完")
     for n in 1...3 { c.recover("interrupted", failed: web, blame: true); if n == 3 { Clock.after(30) { World.online = true } }; t = await Clock.run(200, until: { c.shown.count == n || c.gaveUp }) }
@@ -861,6 +866,26 @@ ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
         ok(waits.count == times && !c.serverConvert && zip(waits, gaps).allSatisfy { abs($0 - $1) < 1.5 }, "服务器回 \\(code)（\\(wait ?? 0)）：\\(waits)，转码 \\(c.serverConvert)")
     }
     ExternalPlayback.shared.trouble = nil
+
+    // 外接影片没有网了：手上还有往前多读着的，不等网，头两次马上接；没有的照旧等网，等不到才说
+    for reserved in [true, false] {
+        c = playing("外接"); c.external = true; c.current = PlayRequest(path: "ext:nas/1", name: "1.mkv")
+        World.online = false
+        ExternalPlayback.shared.reserved = reserved
+        c.recover("interrupted", failed: home, blame: true)
+        t = await Clock.run(60, until: { ExternalPlayback.shared.opened > 0 || c.gaveUp })
+        ok(reserved ? ExternalPlayback.shared.opened == 1 && t < 2 : ExternalPlayback.shared.opened == 0 && !c.gaveUp, "没有网、手上\\(reserved ? "有" : "没有")往前多读着的：\\(t) 秒，开了 \\(ExternalPlayback.shared.opened) 次")
+        c.current = nil; c.reloadGen += 1
+        ExternalPlayback.shared.opened = 0
+        World.online = true
+        await Clock.run(5)
+    }
+    ExternalPlayback.shared.reserved = false
+
+    // 请服务器压小了的（ExternalEase）：接了两次都不行，第三次换回原来的，往后这一部不再压
+    c = playing("外接"); c.external = true; c.current = PlayRequest(path: "ext:nas/1", name: "1.mkv"); ExternalPlayback.shared.small = true
+    for n in 1...3 { c.recover("interrupted", failed: home, blame: true); await Clock.run(200, until: { c.shown.count == n || c.gaveUp }); ok(ExternalPlayback.shared.small == (n < 3) && c.eased == (n < 3 ? 0 : 2), "第 \(n) 次") }
+    ExternalPlayback.shared.small = false
   `, world + `
 struct PlayRequest { var path: String, name: String }
 typealias MediaRoute = (base: String, viaPass: Bool)
@@ -870,6 +895,10 @@ final class Player { enum S { case playing, paused }; var currentItem: Playing?,
 @MainActor final class WatchParty { static let shared = WatchParty(); func holdForSystem() {} }
 /// 用户自己的服务器上的（ext:…）：能请它转码的那几部
 @MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func canConvert(_ path: String) -> Bool { path.hasPrefix("ext:") }
+    /// 往前多读着的还够放一阵；没有网时从那一截里开了几回
+    var reserved = false, opened = 0; func hasReserve(_ path: String) -> Bool { reserved }
+    /// 请服务器压小了的
+    var small = false; func isEased(_ path: String) -> Bool { small }; func uneased(_ path: String) { small = false }
     /// 服务器说忙的
     var trouble: (code: Int, wait: Double?)?; func busy(_ path: String, _ error: Error?) -> (code: Int, wait: Double?)? { trouble } }
 ${cut(code('Cuven/External/ExternalHTTP.swift'), 'enum ExternalBusy {')}
@@ -886,7 +915,7 @@ static func plog(_ s: String, error: Bool = false) {}
     static func code(_ e: Error) -> String { "" }
     var current: PlayRequest?, player: Player?, controller: Int? = 1, reloadTask: Task<Void, Never>?, gaveUp = false, inPiP = false, recovering = false
     var resumeOverride: Double?, recoverWindowStart: Date?, lastPlayingAt: Date?, lastAttemptAt: Date?, pausedAt: Date?, recoverAttempts = 0, reloadGen = 0
-    var recoverWantsPlay = true, bypassPrecache = false, passFallbackTried = false, resumePaused = false, external = false, serverConvert = false
+    var recoverWantsPlay = true, bypassPrecache = false, passFallbackTried = false, resumePaused = false, external = false, serverConvert = false, eased = 0
     var shown: [(at: Double, source: Source)] = []
     func reconnecting(_ s: String) {}
     func recovered(held: Bool) { recovering = false }
@@ -896,7 +925,8 @@ static func plog(_ s: String, error: Bool = false) {}
     func compatible(_ u: URL) async -> (url: URL, applied: Int) { (u, 0) }
     func resolve(_ req: PlayRequest, route: MediaRoute? = nil, usePrecache: Bool = true) async throws -> Source {
         ${first.trim()}
-        guard World.online else { throw Unreachable() }
+        if external, !World.online, ExternalPlayback.shared.reserved { ExternalPlayback.shared.opened += 1; return Source(url: URL(string: "http://127.0.0.1/")!, base: "", viaPass: false, external: true) }
+        guard World.online || ExternalStore.shared.isInFolder(req.path) else { throw Unreachable() }
         return Source(url: URL(string: "https://example.com/online")!, base: APIClient.base, viaPass: false, isHLS: true)
     }
 ${step('func recover(')}
@@ -1329,6 +1359,75 @@ ${step('func offlineSource(')}
     Precache.shared.delete(path: path("删了"))
     await Clock.run(20)
     ok(Precache.shared.items.isEmpty && pieces(a) == 0 && inside(a).isEmpty, "问着地址就删掉：没有留下什么")
+
+    // 一整季一起排：照集号先后一集接一集地下，轮到了才去问那台服务器
+    do {
+        World.reset()
+        let season = ExternalPath.season("nas", "剧", 1)
+        func eps(_ n: ClosedRange<Int>, _ size: Int64) -> [EpisodeFile] {
+            n.map { i in World.remotes[path("E\\(i)")] = .init(size: size, away: false, subs: []); return EpisodeFile(path: path("E\\(i)"), name: "E\\(i).mkv", ep: i, size: size) }
+        }
+        func all(_ k: Precache.Phase) -> Int { Precache.shared.items.values.filter { $0.phase == k }.count }
+        func asks() -> [String] { World.links.map { String($0.path.split(separator: "/").last!) } }
+        let r = Precache.shared.download(season: eps(1...5, 1 << 30), of: season, name: "剧 · 第 1 季", title: { "剧 · " + $0.name })
+        await Clock.run(5)
+        ok(r.started == 5 && r.lacking == nil && asks() == ["E1"] && all(.downloading) == 1 && all(.queued) == 4, "一上来只问第一集，别的排着（\\(asks())，\\(all(.queued))）")
+        await Clock.run(3600, until: { all(.done) == 5 })
+        ok(all(.done) == 5 && asks() == ["E1", "E2", "E3", "E4", "E5"], "照先后一集接一集（\\(asks())）")
+        ok(Precache.shared.items.values.allSatisfy { $0.series == season && $0.episode != nil }, "都记着是哪一季第几集")
+        await Clock.run(5)
+        ok(PrecacheNotice.sent == ["整部 剧 · 第 1 季 " + season], "一季只发一条通知（\\(PrecacheNotice.sent)）")
+
+        // 中间重开 App：还是一次只问一集
+        World.reset()
+        _ = Precache.shared.download(season: eps(1...4, 1 << 30), of: season, name: "剧 · 第 1 季", title: { $0.name })
+        await Clock.run(3)
+        World.relaunch(); await Clock.run(4)
+        ok(World.signs <= 1 && all(.queued) + all(.preparing) >= 3, "重开 App：没有一下子把排着的都问一遍（\\(World.signs) 次）")
+        await Clock.run(3600, until: { all(.done) == 4 })
+        ok(all(.done) == 4, "重开以后接着下完（\\(all(.done))）")
+
+        // 排着的时候又点了别的一部：手上这集下完就轮到它
+        World.reset()
+        _ = Precache.shared.download(season: eps(1...3, 2 << 30), of: season, name: "剧 · 第 1 季", title: { $0.name })
+        await Clock.run(5)
+        _ = add("插队")
+        await Clock.run(3600, until: { all(.done) == 4 })
+        ok(asks() == ["E1", "插队", "E2", "E3"], "后点的那部排在下一个（\\(asks())）")
+
+        // 第二集在服务器上没有了：标没下完，后面的照下
+        World.reset()
+        let l = eps(1...3, 1 << 30)
+        World.remotes[path("E2")] = nil
+        _ = Precache.shared.download(season: l, of: season, name: "剧 · 第 1 季", title: { $0.name })
+        await Clock.run(6 * 3600, until: { all(.done) == 2 && all(.failed) == 1 })
+        ok(all(.done) == 2 && asks() == ["E1", "E3"], "有一集没有了：别的照下（\\(asks())，没下完 \\(all(.failed))）")
+        await Clock.run(5)
+        ok(PrecacheNotice.sent.count == 1, "下不了的那集不等，还是只发一条（\\(PrecacheNotice.sent)）")
+
+        // 下到一半移除了那台服务器（换了账户也是）：没下完，不说整季好了
+        World.reset()
+        _ = Precache.shared.download(season: eps(1...2, 4 << 30), of: season, name: "剧 · 第 1 季", title: { $0.name })
+        await Clock.run(3600, until: { all(.done) == 1 && Precache.shared.items.values.contains { !$0.isWhole && $0.bytes > 0 } })
+        Precache.shared.review(servers: []) { _, _ in nil }
+        await Clock.run(5)
+        ok(all(.done) == 1 && all(.failed) == 1 && PrecacheNotice.sent.isEmpty, "移除了服务器：不发「整季好了」（\\(PrecacheNotice.sent)，\\(all(.done))，\\(all(.failed))）")
+
+        // 放得下几集下几集，说清楚到哪儿为止
+        World.reset()
+        let keep = World.space
+        World.space = (free: 112 << 30, total: 1000 << 30)
+        let tight = Precache.shared.download(season: eps(1...6, 4 << 30), of: season, name: "剧 · 第 1 季", title: { $0.name })
+        ok(tight.started == 3 && tight.lacking?.file.ep == 4 && Precache.shared.items.count == 3, "空间只够三集：先下三集，说第 4 集放不下（\\(tight.started)，\\(tight.lacking?.file.ep ?? 0)）")
+        World.space = keep
+
+        // 几百集的一季：排上不卡
+        World.reset()
+        let many = eps(1...600, 1 << 20), clock = ContinuousClock.now
+        let lot = Precache.shared.download(season: many, of: season, name: "剧 · 第 1 季", title: { $0.name })
+        let took = clock.duration(to: .now)
+        ok(lot.started == 600 && took < .seconds(3), "600 集一次排上（\\(took)）")
+    }
 
     // 服务器移除了、服务器上没有了：下好的列出来、还放得了；没下完的停下
     World.reset()

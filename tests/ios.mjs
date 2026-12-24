@@ -354,7 +354,14 @@ ${cut(sg, 'enum SignatureExpiry {')}`]);
     pip.inPiP = true; pip.loadToken = 7; pip.beganPath = "新点的"; pip.current = .init(path: "小窗里的"); pip.player = .init(currentItem: 1)
     pip.cancelLoading()
     ok(pip.loadToken == 8 && !pip.closed, "画中画里点了取消：正在准备的那一部作废，过几秒不会自己放起来")
-    ok(pip.beganPath == "小窗里的" && pip.observed == 1 && pip.startedPlaying, "小窗里还是原来那一部，按得动")
+    ok(pip.beganPath == "小窗里的" && pip.observed == 1 && pip.startedPlaying && TrackMemory.shared.keys == ["小窗里的"], "小窗里还是原来那一部，按得动；选过的音轨字幕也照它的")
+    ok(PlayerSkip.shared.path == "小窗里的" && pip.trackWatch.on == nil, "「跳过片头」跟回小窗里这一部")
+    (pip.aside, pip.external) = (("小窗里的", true, "它的片源", true, true, 9), false)
+    pip.cancelLoading()
+    ok(pip.external && pip.source == "它的片源" && pip.serverConvert && pip.bypassPrecache && pip.trackWatch.on == 9, "它是哪种、从哪儿来的换回来，换音轨字幕照旧记着")
+    (pip.aside, pip.external) = (("别的", true, nil, false, false, nil), false)
+    pip.cancelLoading()
+    ok(!pip.external, "留着的不是小窗里这一部的不用")
   `, `@MainActor final class Telemetry {
     enum C { case error }
     static let shared = Telemetry()
@@ -365,9 +372,15 @@ ${cut(sg, 'enum SignatureExpiry {')}`]);
 @MainActor final class NetworkAuto { struct P { var online: Bool }; static let shared = NetworkAuto(); var currentPath: P? }
 @MainActor final class PlayerLoadingOverlay { static let shared = PlayerLoadingOverlay(); func hide() {} }
 @MainActor final class VC { var presentingViewController: VC?; func dismiss(animated: Bool) {} }
+@MainActor final class TrackMemory { static let shared = TrackMemory(); var keys: [String] = []; func begin(_ k: [String]) { keys = k } }
+@MainActor final class PlayerSkip { static let shared = PlayerSkip(); var path: String?; func follow(_ p: Player.AV, item: Int, path n: String) { path = n } }
 static func plog(_ s: String) {}
 @MainActor final class Player {
     struct AV { var currentItem: Int? }
+    final class Watch { var on: Int?; func follow(_ i: Int, _ p: Int) { on = p } }
+    let trackWatch = Watch()
+    var aside: (path: String, external: Bool, source: String?, convert: Bool, bypass: Bool, picks: Int?)?
+    var source: String?, serverConvert = false, bypassPrecache = false
     struct Req { var path: String }
     var tapAt: Date, startedPlaying: Bool, closed = false, inPiP = false, controller: VC?, loadToken = 0
     var player: AV?, current: Req?, beganPath: String?, trackPicks: Int? = 1, observed: Int?, external = false
@@ -375,6 +388,7 @@ static func plog(_ s: String) {}
     init(tapAt: Date, startedPlaying: Bool) { self.tapAt = tapAt; self.startedPlaying = startedPlaying }
     func closedByUser() { closed = true }
     func stopRecovery() {}
+    func trackKeys(_ r: Req) -> [String] { [r.path] }
 ${cut(code('Cuven/Core/Player.swift'), 'private func cancelLoading()').replace('private func', 'func')}
 }`]);
 }

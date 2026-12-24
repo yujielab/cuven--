@@ -2,4 +2,4 @@
    系统「设置 › Cuven › 语言」里能选，系统自己的界面（播放器的菜单、弹窗的按钮）也跟着那一种走。见 Shared/L10n.swift */
 "NSCameraUsageDescription" = "用于扫描另一台设备上的登录图案，让它登录你的账户；也用于在「视差观影」中追踪头部位置。画面不会保存或上传。";
 "NSFaceIDUsageDescription" = "使用面容 ID 快速、安全地登录你的账户。";
-"NSLocalNetworkUsageDescription" = "用于连接你在家里或本地网络中的 WebDAV、Emby 和 Jellyfin 服务器。";
+"NSLocalNetworkUsageDescription" = "用于连接你在家里或本地网络中的 WebDAV、Emby、Jellyfin 和 Plex 服务器。";

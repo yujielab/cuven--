@@ -71,7 +71,7 @@ private struct EmbyTimeline: Decodable {
     }
 }
 
-/// Jellyfin 的 /MediaSegments：片头（Intro）、片尾（Outro）；前情提要、预告、广告不管
+/// Jellyfin 的 /MediaSegments：片头（Intro）、片尾（Outro）、前情提要（Recap）、广告（Commercial）、下集预告（Preview）
 private struct EmbySegments: Decodable {
     private struct One: Decodable {
         var type: String?, from: Int64?, to: Int64?
@@ -86,9 +86,15 @@ private struct EmbySegments: Decodable {
         chapters = (try EmbyFields(d).list("Items", most: 200) as [One]).flatMap { s -> [ExternalChapter] in
             guard let a = s.from, a >= 0 else { return [] }
             let start = Double(a) / 10_000_000
+            func both(_ a: ExternalChapter.Kind, _ b: ExternalChapter.Kind) -> [ExternalChapter] {
+                s.to.map { [ExternalChapter(kind: a, start: start), ExternalChapter(kind: b, start: Double($0) / 10_000_000)] } ?? []
+            }
             switch s.type {
-            case "Intro": return s.to.map { [ExternalChapter(kind: .introStart, start: start), ExternalChapter(kind: .introEnd, start: Double($0) / 10_000_000)] } ?? []
+            case "Intro": return both(.introStart, .introEnd)
             case "Outro": return [ExternalChapter(kind: .credits, start: start)]
+            case "Recap": return both(.recapStart, .recapEnd)
+            case "Commercial": return both(.adStart, .adEnd)
+            case "Preview": return both(.previewStart, .previewEnd)
             default: return []
             }
         }
@@ -97,12 +103,23 @@ private struct EmbySegments: Decodable {
 
 // MARK: - 什么时候出「跳过片头」「跳过片尾」
 
-/// 一部片的标记理好以后的样子：片头从哪儿到哪儿、片尾从哪儿起、有哪几章。标记是服务器猜的，也有人手写：离谱的当没有
+/// 一部片的标记理好以后的样子：片头、前情提要、广告从哪儿到哪儿，片尾从哪儿起，有哪几章。标记是服务器猜的，也有人手写：离谱的当没有
 struct ExternalMarks: Equatable, Sendable {
     enum Prompt: Equatable, Sendable {
         /// 点了跳到第几秒
-        case intro(Double)
+        case intro(Double), recap(Double), ad(Double)
         case credits
+    }
+
+    /// 能跳过的一截
+    struct Skip: Equatable, Sendable {
+        enum Kind: Sendable { case intro, recap, ad }
+        var kind: Kind
+        var from: Double
+        /// 放到这儿就收起按钮
+        var until: Double
+        /// 点了跳到哪儿：前情提要和片头挨着的，一次跳过两截
+        var to: Double
     }
 
     struct Chapter: Equatable, Sendable {
@@ -115,8 +132,16 @@ struct ExternalMarks: Equatable, Sendable {
     static let lead = 2.0
     /// 片头最长五分钟：再长的多半是认错了
     static let longest = 300.0
+    /// 录下来的节目，一段广告最长一刻钟
+    static let longestAds = 900.0
+    /// 前情提要和片头隔着不到这么多秒的，算挨着
+    static let near = 3.0
+    /// 下集预告放完，离结束不到这么多秒：是片尾的一部分
+    static let tail = 90.0
 
     private(set) var intros: [ClosedRange<Double>] = []
+    /// 按先后，不重叠
+    private(set) var skips: [Skip] = []
     private(set) var credits: Double?
     private(set) var chapters: [Chapter] = []
     private(set) var duration: Double
@@ -125,20 +150,30 @@ struct ExternalMarks: Equatable, Sendable {
     init(_ list: [ExternalChapter], duration: Double) {
         self.duration = duration.isFinite ? duration : 0
         guard self.duration > 0 else { return }
-        let all = list.filter { $0.start.isFinite && $0.start >= 0 && $0.start < self.duration + 1 }.sorted { $0.start < $1.start }
+        // 同一刻一截完了、下一截开始：先收前一截
+        func ends(_ k: ExternalChapter.Kind) -> Bool { [.introEnd, .recapEnd, .adEnd, .previewEnd].contains(k) }
+        let all = list.filter { $0.start.isFinite && $0.start >= 0 && $0.start < self.duration + 1 }.sorted { ($0.start, ends($0.kind) ? 0 : 1) < ($1.start, ends($1.kind) ? 0 : 1) }
         // 一个起点配它后面最近的终点；中间又来一个起点的，前面那个作废
-        var from: Double?
-        for c in all {
-            switch c.kind {
-            case .introStart: from = c.start
-            case .introEnd:
-                if let a = from, c.start - a > Self.lead * 2, c.start - a <= Self.longest, c.start < self.duration - Self.lead { intros.append(a...c.start) }
-                from = nil
-            case .credits, .chapter: break
+        func ranges(_ start: ExternalChapter.Kind, _ end: ExternalChapter.Kind, before last: Double, most: Double = ExternalMarks.longest) -> [ClosedRange<Double>] {
+            var out: [ClosedRange<Double>] = [], from: Double?
+            for c in all {
+                if c.kind == start { from = c.start } else if c.kind == end {
+                    if let a = from, c.start - a > Self.lead * 2, c.start - a <= most, c.start < last { out.append(a...c.start) }
+                    from = nil
+                }
             }
+            return out
         }
+        let end = self.duration - Self.lead
+        intros = ranges(.introStart, .introEnd, before: end)
+        skips = Self.joined(intros.map { (.intro, $0) } + ranges(.recapStart, .recapEnd, before: end).map { (.recap, $0) } + ranges(.adStart, .adEnd, before: end, most: Self.longestAds).map { (.ad, $0) })
         // 前半部就开始的不是片尾；离结束只剩几秒的不值得跳
-        credits = all.first { $0.kind == .credits && $0.start > self.duration / 2 && $0.start < self.duration - Self.lead * 2 }?.start
+        func late(_ t: Double) -> Bool { t > self.duration / 2 && t < self.duration - Self.lead * 2 }
+        credits = all.first { $0.kind == .credits && late($0.start) }?.start
+        // 片尾那儿的下集预告：放完就到头了，或者接着就是片尾字幕
+        for p in ranges(.previewStart, .previewEnd, before: .infinity) where late(p.lowerBound) {
+            if p.upperBound >= self.duration - Self.tail || credits.map({ $0 >= p.lowerBound && $0 - p.upperBound <= Self.near }) ?? false { credits = min(credits ?? p.lowerBound, p.lowerBound) }
+        }
         var last = -1.0
         for c in all where c.kind == .chapter && c.start < self.duration - 1 && c.start - last >= 1 {
             chapters.append(Chapter(start: c.start, name: Self.name(c.name)))
@@ -148,12 +183,44 @@ struct ExternalMarks: Equatable, Sendable {
         if chapters.count < 2 { chapters = [] }
     }
 
+    /// 排好先后；前情提要和片头挨着的连成一串，在哪一截点都跳到整串的后面。和前面那截重叠着的广告不要
+    private static func joined(_ list: [(kind: Skip.Kind, at: ClosedRange<Double>)]) -> [Skip] {
+        var out: [Skip] = [], chain = 0
+        for (kind, at) in list.sorted(by: { ($0.at.lowerBound, $0.at.upperBound) < ($1.at.lowerBound, $1.at.upperBound) }) {
+            if let last = out.last, at.lowerBound - last.to <= near {
+                if kind != .ad, last.kind != .ad, kind != last.kind {
+                    let to = max(last.to, at.upperBound)
+                    out[out.count - 1].until = at.lowerBound
+                    out.append(Skip(kind: kind, from: at.lowerBound, until: to - lead, to: to))
+                    for i in chain..<out.count { out[i].to = to }
+                    continue
+                }
+                if at.lowerBound < last.to { continue }
+            }
+            chain = out.count
+            out.append(Skip(kind: kind, from: at.lowerBound, until: at.upperBound - lead, to: at.upperBound))
+        }
+        return out
+    }
+
+    /// 正在哪一截里（挨着的几截算一截）：从哪儿起、到哪儿
+    func stretch(at t: Double) -> (skip: Skip, from: Double)? {
+        guard t.isFinite, let s = skips.first(where: { t + 0.05 >= $0.from && t + 0.05 < $0.until }) else { return nil }
+        return (s, skips.first { $0.to == s.to }?.from ?? s.from)
+    }
+
     /// 放到这儿该出哪个按钮
     func prompt(at t: Double) -> Prompt? {
         guard t.isFinite else { return nil }
+        if let s = stretch(at: t)?.skip {
+            switch s.kind {
+            case .intro: return .intro(s.to)
+            case .recap: return .recap(s.to)
+            case .ad: return .ad(s.to)
+            }
+        }
         // 按时刻叫醒的，早到一点点也算到了
         let t = t + 0.05
-        if let i = intros.first(where: { t >= $0.lowerBound && t < $0.upperBound - Self.lead }) { return .intro(i.upperBound) }
         if let c = credits, t >= c, t < duration - Self.lead { return .credits }
         return nil
     }
@@ -166,7 +233,7 @@ struct ExternalMarks: Equatable, Sendable {
 
     /// 放到这几处时要重新看一眼
     var edges: [Double] {
-        var out = intros.flatMap { [$0.lowerBound, $0.upperBound - Self.lead] } + chapters.map(\.start)
+        var out = skips.flatMap { [$0.from, $0.until] } + chapters.map(\.start)
         if let c = credits { out += [c, duration - Self.lead] }
         return Set(out.filter { $0 > 0 }).sorted()
     }

@@ -200,16 +200,19 @@ struct MovieMenuItems: View {
     var detail: Route? = nil
 
     var body: some View {
-        Button(model.playback.resumePosition(video.path) != nil ? L("继续播放") : L("播放"), systemImage: "play.fill") {
-            PlayerCoordinator.shared.play(PlayRequest(path: video.path, name: video.name, title: model.title(video),
-                                                      subtitle: model.year(video).map { String($0) },
-                                                      artwork: model.backgroundArtString(video)), model: model)
-        }
+        Button(model.playback.resumePosition(video.path) != nil ? L("继续播放") : L("播放"), systemImage: "play.fill", action: play)
+        RemoteMenuItem(path: video.path, title: model.title(video), play: play)
         if let detail { DetailMenuButton(route: detail) }
         // 自己拍的、音乐视频（ExternalMovie.clip）不是片单里的东西
         if !model.isClip(video) { WatchlistMenuButton(key: video.path, kind: .movie) }
         ServerMenuItems(path: video.path)
         ContinueMenuButton(path: video.path)
+    }
+
+    private func play() {
+        PlayerCoordinator.shared.play(PlayRequest(path: video.path, name: video.name, title: model.title(video),
+                                                  subtitle: model.year(video).map { String($0) },
+                                                  artwork: model.backgroundArtString(video)), model: model)
     }
 }
 
@@ -222,9 +225,11 @@ struct ServerMenuItems: View {
         if store.canMark(path) {
             let liked = store.isFavorite(path) == true, seen = store.state(path)?.played == true
             Section {
-                Button(liked ? L("取消收藏") : L("收藏"), systemImage: liked ? "heart.slash" : "heart") {
-                    store.favorite(path, !liked)
-                    Haptics.light()
+                if store.server(ExternalPath.server(of: path))?.kind.hasFavorites == true {
+                    Button(liked ? L("取消收藏") : L("收藏"), systemImage: liked ? "heart.slash" : "heart") {
+                        store.favorite(path, !liked)
+                        Haptics.light()
+                    }
                 }
                 Button(seen ? L("标为未看") : L("标为已看"), systemImage: seen ? "circle" : "checkmark.circle") {
                     store.mark(path, watched: !seen)

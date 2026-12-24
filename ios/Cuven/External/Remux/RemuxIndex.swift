@@ -253,6 +253,19 @@ extension RemuxIndex {
             return Place(id: id.value, pos: pos, data: pos + id.length + sz.length, size: sz.value)
         }
 
+        /// 文件尾的大块头（Cues）：不先问它多大，一次多要一截，多半整个都在里面，少等一个来回。
+        /// 登记的位置上不是它就是 nil
+        func whole(_ id: Int, at pos: Int) async throws -> (place: Place, data: RemuxBytes?)? {
+            let d = try await read(pos, pos + Self.guess)
+            guard let i = try? Ebml.id(d, 0, d.count), i.value == id, let sz = try? Ebml.size(d, i.length, d.count) else { return nil }
+            let from = i.length + sz.length, p = Place(id: id, pos: pos, data: pos + from, size: sz.value)
+            guard sz.value >= 0, from + sz.value <= d.count else { return (p, nil) }
+            return (p, d.sub(from, from + sz.value))
+        }
+
+        /// 两小时的片子，Cues 一般几十到两三百 KB
+        private static let guess = 384 << 10
+
         func content(_ p: Place?, _ head: RemuxBytes) async throws -> RemuxBytes? {
             guard let p, p.size >= 0 else { return nil }
             guard p.size <= largest else { throw RemuxError.damaged("element size") }
@@ -337,9 +350,14 @@ extension RemuxIndex {
         guard let list = try await file.content(try await find(MkvID.tracks), head) else { throw RemuxError.damaged("Tracks") }
         let tracks = try MkvTrack.list(list)
 
-        var cuesAt = try await find(MkvID.cues)
+        // 首簇在哪儿已经知道了：和 Cues 一起读，不一个等一个
+        let from = firstCluster
+        async let opening: RemuxBytes? = from < 0 ? nil : try? await file.read(from, min(segmentEnd, from + probeSize))
+        var cuesAt = top[MkvID.cues], ready: RemuxBytes?
+        if cuesAt == nil, let pos = seeks[MkvID.cues], let w = try await file.whole(MkvID.cues, at: pos) { (cuesAt, ready) = (w.place, w.data) }
         if cuesAt == nil { cuesAt = try await strayCues(file) }
-        guard let cuesData = try await file.content(cuesAt, head) else { throw RemuxError.noCues }
+        if ready == nil { ready = try await file.content(cuesAt, head) }
+        guard let cuesData = ready else { throw RemuxError.noCues }
 
         let candidates = tracks.filter { $0.type == 1 && $0.enabled }
         guard let vt = candidates.first(where: \.isDefault) ?? candidates.first else { throw RemuxError.noVideo }
@@ -354,7 +372,10 @@ extension RemuxIndex {
         firstCluster = min(firstCluster, size)
 
         let audioTracks = tracks.filter { $0.type == 2 }, probed = [vt] + audioTracks
-        var probeData = try await file.read(firstCluster, min(segmentEnd, firstCluster + probeSize))
+        var probeData: RemuxBytes
+        if let d = await opening, firstCluster == from { probeData = d } else {
+            probeData = try await file.read(firstCluster, min(segmentEnd, firstCluster + probeSize))
+        }
         var probe = try RemuxProbe(probeData, probed, scale: scale)
         // 有的音轨晚一点才出声
         if probeData.count >= probeSize, audioTracks.contains(where: { probe.first[$0.number] == nil }) {
@@ -373,17 +394,17 @@ extension RemuxIndex {
         if !(duration > 0 && duration < 1e9) { duration = seconds(Double(lastKey.time)) + 1 }
         var cuts = [firstCluster - segmentStart, -2, 0]
         let target = max(1, min(30, segmentSeconds)), early = [min(2, target), min(4, target)]
-        var from = 0.0
+        var cut = 0.0
         for (i, key) in keys.enumerated() {
             // 开头两段短一些，起播快；以关键帧为界，单段不比目标多出半秒以上
             let n = cuts.count / 3, goal = n <= early.count ? early[n - 1] : target
-            let t = seconds(Double(key.time)), length = t - from
+            let t = seconds(Double(key.time)), length = t - cut
             if length < min(1, goal * 0.5) { continue }
             let next = i + 1 < keys.count ? seconds(Double(keys[i + 1].time)) : duration
-            guard length >= goal - 0.01 || next - from > goal + 0.5 else { continue }
+            guard length >= goal - 0.01 || next - cut > goal + 0.5 else { continue }
             guard n < 100_000 else { throw RemuxError.damaged("duration") }
             cuts += [key.cluster, key.relative, key.time]
-            from = t
+            cut = t
         }
         let count = cuts.count / 3
         let spans = (0..<count).map { i in

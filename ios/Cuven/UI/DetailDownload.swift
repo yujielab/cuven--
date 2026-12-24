@@ -6,7 +6,7 @@ import SwiftUI
 // · 下载（用户要求「下载指的是预先缓存 100%」：Precache.download）：整部缓存到本机，在 App 里放（离线也行）。
 //   ↓ → 一圈进度 + 停止方块（下载中，点开是「暂停 / 取消」）→ 一圈进度 + ↓（暂停了、断了，点开是「继续 / 取消」）→ ✓（点开是「删除下载」）；
 //   不能下载的片源（片库里不是 MKV 的、外接的光盘：Precache.offersDownload）没有这颗钮；片库里换了文件的，下载的那一份跟过来（Precache.relink）；
-// · 外接影片一样。外接剧集一集一集下：在分集卡的菜单里（EpisodeDownloadItems）；
+// · 外接影片一样。外接剧集一集一集下：在分集卡的菜单里（EpisodeDownloadItems）；整季的在季菜单里（SeasonDownloadItems），一集接一集地下；
 // · 以前还有一颗「分享」（发一条 cuven://movie/<TMDB 编号> 的链接）：用户要求移除。别人发来的这种链接照样打得开（DeepLink）。
 
 struct DetailDownloadButton: View {
@@ -162,6 +162,78 @@ struct EpisodeDownloadItems: View {
                 alert = DetailDownloadStarter.start(file, of: series, title: title, runtime: runtime)
             }
         }
+    }
+}
+
+/// 季菜单里的「下载这一季」：看过的、下好的不算。单独一个视图（卡顿）：下载有了变化只有它重算
+struct SeasonDownloadItems: View {
+    @Environment(AppModel.self) private var model
+    let files: [EpisodeFile]
+    /// 是哪一季的（路径）
+    let series: String
+    @Binding var asking: SeasonDownload?
+
+    var body: some View {
+        let pre = Precache.shared
+        let busy = files.filter { f in pre.item(path: f.path).map { $0.isFull && $0.phase != .done } ?? false }
+        let left = files.filter { f in
+            pre.offersDownload(f.path) && pre.item(path: f.path)?.isFull != true && (model.playback.mark(f, of: series)?.fraction ?? 0) < 0.9
+        }
+        if !left.isEmpty || !busy.isEmpty {
+            Section {
+                if !left.isEmpty {
+                    Button(L("下载这一季"), systemImage: "arrow.down") { asking = SeasonDownload(files: left) }
+                }
+                if !busy.isEmpty {
+                    Button(L("取消这一季的下载"), systemImage: "xmark", role: .destructive) { for f in busy { pre.delete(path: f.path) } }
+                }
+            }
+        }
+    }
+}
+
+/// 要一起下的那几集
+struct SeasonDownload: Identifiable {
+    let files: [EpisodeFile]
+    var id: String { files.first?.path ?? "" }
+
+    /// 大约多大（GB）；有一集不知道多大就不说
+    var gigabytes: Int? {
+        let all = files.map { $0.size ?? 0 }
+        guard !all.contains(where: { $0 <= 0 }) else { return nil }
+        return max(1, Int((Double(all.reduce(0, +)) / 1_000_000_000).rounded(.up)))
+    }
+}
+
+/// 「下载这一季」先问一句要占多少；放不下全部的说下到哪一集
+struct SeasonDownloadQuestion: ViewModifier {
+    let series: Series
+    /// 「剧名」；「第 1 季」
+    let show: String, season: String
+    @Binding var asking: SeasonDownload?
+    @State private var alert: PrecacheAlert?
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(L("下载这一季？"), isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), titleVisibility: .visible, presenting: asking) { s in
+                Button(L("下载")) { start(s) }
+                Button(L("取消"), role: .cancel) {}
+            } message: { s in
+                Text(s.gigabytes.map { L("还没看的几集会一集接一集下载，大约需要 \($0) GB。") } ?? L("还没看的几集会一集接一集下载。"))
+            }
+            .alert(alert?.title ?? "", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } }), presenting: alert) { _ in
+                Button(L("好"), role: .cancel) {}
+            } message: { a in
+                Text(a.message)
+            }
+    }
+
+    private func start(_ s: SeasonDownload) {
+        let r = Precache.shared.download(season: s.files, of: series.path, name: show + " · " + season, title: { show + " · " + SeriesDetailView.badge($0) })
+        guard let no = r.lacking else { return Haptics.light() }
+        Haptics.error()
+        let clean = L("可前往「设置」>「通用」>「\(DetailDownloadStarter.deviceName) 储存空间」清理后再试。")
+        alert = PrecacheAlert(title: L("储存空间不足"), message: (r.started == 0 ? L("放不下这一季。") : L("只下载放得下的，到\(SeriesDetailView.badge(no.file))之前为止。")) + clean)
     }
 }
 

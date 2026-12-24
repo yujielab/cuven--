@@ -134,6 +134,9 @@ final class NetworkAuto {
     /// 现在上网走的 VPN 隧道口（没开 VPN = nil）：使用数据里报（Telemetry）
     @ObservationIgnored private(set) var tunnel: String?
 
+    /// 现在没有网（主页「已下载」那一排跟着它）。只在连上、断开时变；还没收到系统的第一条通知时不算
+    private(set) var offline = false
+
     /// 启动时调一次：开始看网络变化
     func start() {
         guard !started else { return }
@@ -193,8 +196,12 @@ final class NetworkAuto {
             WatchParty.shared.networkBack()
         }
         path = info
+        if offline == info.online { offline = !info.online }
         // Cuven Pass Pro 全自动（用户要求）：换了网络就看要不要重新优选入口（和「自动调整」开没开无关）
         PassPro.shared.networkChanged(online: info.online)
+        // 用户自己的服务器有几条线路的：回了家用家里那条，出了门用外面那条
+        ExternalStore.shared.networkChanged(info)
+        ExternalPlayback.shared.networkChanged(info)
         guard enabled else { return }
         guard info.online else {
             if phase != .measuring { phase = .offline }

@@ -132,6 +132,15 @@ const client = mf => ({
     };
     return hello ? await c.hello() : c;
   },
+  /** 收件箱。dev 是空的：老版本的 App，不认得别的设备 */
+  async box(who, dev) {
+    const r = await mf.dispatchFetch('https://watch.cuven.us/v1/inbox/ws?x=2' + (dev ? '&n=1&d=' + dev : ''), { headers: { Upgrade: 'websocket', Authorization: 'Bearer u-' + who } }), ws = r.webSocket, all = [];
+    ws.addEventListener('message', e => all.push(JSON.parse(e.data)));
+    ws.accept();
+    return { ws, all, send: o => ws.send(typeof o === 'string' ? o : JSON.stringify(o)), of: t => all.filter(m => m.t === t), peers: n => until(() => all.filter(m => m.t === 'peers').at(-1)?.n === n, 2000),
+      /** 别的设备说的，一次一行 */
+      said: () => all.filter(m => m.t === 'changed').map(m => m.what.join()).join(' | ') };
+  },
   film(ticket, n = 0, headers = {}, tail = '') { return this.call('GET', `/v1/share/film/${n}${tail}`, null, null, { 'X-Watch-Token': ticket, ...headers }); },
 });
 const record = (s, over = {}) => ({ kind: s.kind, name: 'Grandma NAS', base: s.origin, username: 'grandpa', password: 'hunter2 horse', token: s.token, userId: s.user, serverId: s.id, version: s.version, added: 1, updated: Date.now(), lan: false, ...over });
@@ -250,6 +259,114 @@ const parts = {
     ok((await c.call('DELETE', '/v1/servers', 'eve')).data.ok && (await c.dump('VAULT', 'vault:acc_eve')).map(x => x[0]).join() === 'quota,withdrawn', '机密不见了：照样关得掉，删光');
     await c.mf.dispose();
     fs.rmSync(dir, { recursive: true });
+  },
+
+  async '几台设备互相叫一声'() {
+    const who = 'nina', A = 'device-aaaa-0001', B = 'device-bbbb-0002', C = 'device-cccc-0003';
+    const a = await M.box(who, A);
+    ok(await a.peers(0), '只有一台：告诉它没有别的，不用发');
+    const old = await M.box(who), b = await M.box(who, B);
+    ok(await a.peers(1) && await b.peers(1), '又来一台：两边都知道');
+    a.send({ t: 'changed', what: ['progress', 'state:ab12cd34', 'progress', 'title:沙丘', 'https://nas.example.com', 7] });
+    ok(await until(() => b.said()) && b.said() === 'progress,state:ab12cd34', '只转认得的那几个词 ' + b.said());
+    await sleep(100);
+    ok(!a.said() && !old.of('changed').length && !old.of('peers').length, '不转给自己，老版本的收不到不认得的');
+    const again = await M.box(who, A);
+    ok(await again.peers(1) && await b.peers(1), '同一台重连，断的那条还没关：不当成两台');
+    again.send({ t: 'changed', what: ['watchlist'] });
+    ok(await until(() => b.said().endsWith('watchlist')) && !a.said(), '也不转给自己还没关的那条');
+    for (const x of ['null', '[]', '{"t":"changed"}', '{"t":"changed","what":"progress"}', JSON.stringify({ t: 'changed', what: Array(30).fill('progress') }), JSON.stringify({ t: 'changed', what: ['progress'], pad: 'x'.repeat(1200) }), '{']) again.send(x);
+    old.send({ t: 'changed', what: ['progress'] });
+    await sleep(150);
+    ok(b.of('changed').length === 2, '写错的、太长的、没报设备的：不转');
+    for (let i = 0; i < 40; i++) again.send({ t: 'changed', what: ['external'] });
+    await until(() => b.of('changed').length >= 31); await sleep(200);
+    ok(b.of('changed').length === 31, '一分钟最多三十次 ' + b.of('changed').length);
+    b.ws.close(1000); a.ws.close(1000);
+    ok(await again.peers(0), '那台走了：又没有别的了');
+    // 服务器、分享、收到的分享变了：云端来说
+    const s = emby('https://nudge.example.com'), url = '/v1/servers/ab12cd34', d = await M.box(who, B), from = h => ({ 'X-Watch-Device': h }), said = async (box, what, m) => { ok(await until(() => box.said() === what, 1500) && (await sleep(60), box.said() === what), m + '：' + box.said()); box.all.length = 0; };
+    await d.peers(1);
+    again.all.length = 0; d.all.length = 0;
+    await M.consent(who);
+    await M.call('PUT', url, who, record(s, { updated: 1000 }), from(A));
+    await said(d, 'servers', '加了一台：叫别的设备来拿'); ok(!again.said(), '不叫刚加的那台');
+    await M.call('PUT', url, who, record(s, { updated: 1001, token: 'tok-another-1234', version: '4.10.4' }), from(A));
+    await said(d, '', '只换了令牌、版本：各台自己的事');
+    s.token = 'tok-another-1234';
+    await M.call('PUT', url, who, record(s, { updated: 1002, name: '新名字', token: s.token }));
+    await said(d, 'servers', '改了名字'); await said(again, 'servers', '没说是哪台改的：都叫');
+    const lent = await M.lend(who, share(s)), g1 = await M.box('gina', C);
+    await said(d, 'shares', '分享了一部');
+    again.all.length = 0;
+    await g1.peers(0);
+    const g2 = await M.box('gina', B);
+    await g2.peers(1); g1.all.length = 0;
+    await M.take('gina', lent.key, B);
+    await said(g1, 'gifts', '收到了一份：TA 的别的设备也去看'); ok(!g2.said(), '打开的那台不用');
+    await M.call('PUT', '/v1/shares/' + lent.id, who, { days: 7 }, from(B));
+    await said(g1, 'gifts', '对方改了有效期'); ok(await until(() => again.said() === 'shares') && !d.said(), '分享的人自己的别的设备也知道');
+    again.all.length = 0; g2.all.length = 0;
+    await M.call('DELETE', '/v1/shares/' + lent.id, who, null, from(B));
+    await said(g1, 'gifts', '停止分享：打开过的人马上知道'); await said(again, 'shares', '停止分享');
+    const two = await M.lend(who, share(s, [item(1), item(2)], { token: undefined })); await M.take('gina', two.key, B); await until(() => g1.said()); g1.all.length = 0;
+    await M.call('DELETE', '/v1/share/' + two.id, 'gina', null, from(C));
+    await said(g2, 'gifts', '不要了：TA 的别的设备也去掉'); ok(!g1.said(), '点的那台不用');
+    d.all.length = 0; again.all.length = 0;
+    await M.call('DELETE', url + '?at=' + (Date.now() + 1), who, null, from(A));
+    await said(d, 'servers', '移除了一台');
+    const kept = JSON.stringify(await M.dump('INBOX', 'inbox:acc_nina'));
+    ok(kept === '[]', '叫一声不留下什么 ' + kept);
+    ok(!/example|tok-|Grandma|外接/.test(JSON.stringify([again.all, d.all, g1.all, g2.all])), '里面没有地址、片名');
+    for (const x of [again, d, old, g1, g2]) x.ws.close(1000);
+  },
+
+  async '监控：换一条线路、变了就说'() {
+    const id = 'multilineabcdef0', main = emby('https://main.example.com', { id }), who = 'lina', dead = 'https://dead.example.com', url = '/v1/servers/b0000000';
+    const spare = emby('https://spare.example.com', { id, kind: 'jellyfin' }), wrong = emby('https://wrong.example.com'), far = emby('https://far.example.com', { id });
+    let down = true;
+    main.over['/System'] = () => (down ? new Response('bad gateway', { status: 502 }) : null);
+    const lines = [{ base: 'http://192.168.1.2:8096' }, { base: main.origin }, { base: dead }, { base: 'https://self.example.com', trusted: 'ab'.repeat(32) }, { base: wrong.origin }, { base: spare.origin + '/' }, { base: far.origin }];
+    const app = await F.box(who, 'device-lina-0001');
+    await F.consent(who);
+    await F.call('PUT', url, who, record(main, { lines, updated: 1 }), { 'X-Watch-Device': 'device-lina-0001' });
+    const get = async () => (await F.call('GET', '/v1/servers', who)).data.servers[0], at = h => wire.filter(x => x.host === h);
+    const one = await until(async () => { const x = await get(); return x.status.checked && x.status; });
+    // App 的 ExternalPath.hash('https://spare.example.com')，拿 Swift 算的
+    ok(one.state === 'down' && one.line === 'bf1c88bbe457b9bd', '主要的那条不通：说哪一条还通 ' + JSON.stringify(one));
+    ok(!JSON.stringify(await get()).includes('example.com'), '名单里还是没有地址');
+    ok(at('spare.example.com').every(x => x.path.endsWith('/System/Info/Public') && !x.h.authorization && !x.h['x-emby-token']), '只问是不是这台，不带令牌');
+    ok(at('dead.example.com').length && at('wrong.example.com').length && !at('self.example.com').length && !at('192.168.1.2:8096').length && !at('far.example.com').length, '家里的、自签证书的不问，有一条通了就不再往下问');
+    ok(!app.said(), '头一次查的不说');
+    down = false;
+    ok(await until(async () => (await get()).status.state === 'up') && !('line' in (await get()).status), '好了：不再写别的线路');
+    ok(await until(() => app.said() === 'servers'), '在线没有变了：开着的 App 马上知道 ' + app.said());
+    const n = at('spare.example.com').length;
+    await sleep(1500);
+    ok(at('spare.example.com').length === n, '主要的那条通着：别的一次也不问');
+    // 新加入的
+    app.all.length = 0;
+    main.items = [{ Id: '11', Type: 'Movie', Name: 'One', DateCreated: '2026-12-01T00:00:00Z' }];
+    await until(async () => (await get()).news.length === 1); await sleep(100);
+    ok(!app.said(), '头一回看到的那几部不说');
+    main.items = [{ Id: '12', Type: 'Movie', Name: 'Two', DateCreated: '2026-12-02T00:00:00Z' }, ...main.items];
+    ok(await until(() => app.said() === 'servers', 4000), '有新加入的：说一声');
+    await sleep(1500); ok(app.of('changed').length === 1, '没有别的变化：不再说');
+    // 全都不通、换过线路的名单
+    down = true; spare.over['/System'] = far.over['/System'] = () => new Response('x', { status: 503 });
+    ok(await until(async () => (await get()).status.state === 'down') && !('line' in (await get()).status), '都不通：没有可说的');
+    // 令牌云端不认了，App 说刚问过、服务器认：接着用
+    const shy = emby('https://shy.example.com', { items: main.items }), u2 = '/v1/servers/b1000000';
+    shy.dead.add(shy.token);
+    await F.call('PUT', u2, who, record(shy, { updated: 1 }));
+    const two = async () => (await F.call('GET', '/v1/servers', who)).data.servers.find(x => x.id === 'b1000000').status.state;
+    ok(await until(async () => await two() === 'signin'), '令牌不认了');
+    shy.dead.clear();
+    await F.call('PUT', u2, who, record(shy, { updated: 2 })); await sleep(700);
+    ok(await two() === 'signin', '同一个令牌又交一次：不当它好了');
+    await F.call('PUT', u2, who, { ...record(shy, { updated: 3 }), proved: true });
+    ok(await until(async () => await two() === 'up'), 'App 说刚问过：再用它查');
+    app.ws.close(1000);
   },
 
   async '监控'() {
@@ -950,6 +1067,15 @@ s=u.spec_from_file_location('d',sys.argv[1]);m=u.module_from_spec(s);s.loader.ex
 print(json.dumps(m.metadata(json.loads(sys.argv[2]),json.loads(sys.argv[3]))))`, path.join(here, 'deploy.py'), JSON.stringify(tag), JSON.stringify(has)], { encoding: 'utf8' }));
     const names = m => (m.migrations?.new_sqlite_classes || []).join(), a = run(null, []), b = run('v1', ['VAULT_KEY']), c = run('v2', ['WATCH_ADMIN_KEY']), three = run('v3', ['VAULT_KEY']), d = run('v4', ['VAULT_KEY']);
     ok(names(a) === 'WatchRoom,WatchInbox,ServerVault,ServerIndex,ServerPool' && names(b) === 'WatchInbox,ServerVault,ServerIndex,ServerPool' && names(c) === 'ServerVault,ServerIndex,ServerPool' && c.migrations.old_tag === 'v2' && names(three) === 'ServerPool' && three.migrations.old_tag === 'v3' && three.migrations.new_tag === 'v4' && !d.migrations, '迁移：从没有、v1、v2、v3 到 v4');
+    // 以后加了类、TAG 往上走：线上是 v4 的也接得上，标签按数字比
+    const go = (tag, top) => execFileSync('python3', ['-I', '-B', '-c', `import sys,json,importlib.util as u
+s=u.spec_from_file_location('d',sys.argv[1]);m=u.module_from_spec(s);s.loader.exec_module(m)
+top=json.loads(sys.argv[3])
+if top: m.TAG=top; m.CLASSES+=[(top,'Later')]
+t=json.loads(sys.argv[2])
+print(json.dumps([m.known(t),m.metadata(t,['VAULT_KEY']).get('migrations') if m.known(t) else None]))`, path.join(here, 'deploy.py'), JSON.stringify(tag), JSON.stringify(top)], { encoding: 'utf8' }).trim();
+    ok(go('v4', null) === '[true, null]' && go('v4', 'v5') === '[true, {"new_tag": "v5", "new_sqlite_classes": ["Later"], "old_tag": "v4"}]' && go('v4', 'v10').includes('["Later"]') && go('v3', 'v10').includes('["ServerPool", "Later"]') && go('v10', 'v10') === '[true, null]', '线上 v4、脚本往上走：只补后来的');
+    ok([['v5', null], ['v11', 'v10'], ['v7', 'v10'], ['x', null], ['v04', null], ['4', null]].every(([t, top]) => go(t, top) === '[false, null]') && go(null, null).startsWith('[true'), '比脚本新的、不认得的标签：停下来');
     const made = [...source.matchAll(/^export class (\w+)/gm)].map(x => x[1]).sort().join();
     ok(d.bindings.filter(x => x.type === 'durable_object_namespace').map(x => x.class_name).sort().join() === made && names(a).split(',').sort().join() === made, '脚本里的每个类都绑上了，迁移里也都有 ' + made);
     const key = m => m.bindings.find(x => x.name === 'VAULT_KEY');

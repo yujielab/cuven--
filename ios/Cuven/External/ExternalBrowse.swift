@@ -16,7 +16,7 @@ extension ExternalStore {
 
     /// 能去问的媒体服务器：口令不对、证书没人认的等人来改，不一遍遍试
     var reachable: [ExternalServer] {
-        servers.filter { $0.kind.isMediaServer && !needsHand($0.id) }
+        servers.filter { $0.kind.isMediaServer && !needsHand($0.id) && !ExternalCloud.shared.isEntering($0.id) }
     }
 
     // MARK: 清单
@@ -513,7 +513,7 @@ extension ExternalWanted {
 @Observable
 final class ServerFeed {
     enum Scope: Hashable {
-        case library(server: String, root: ExternalRoot?, sort: ExternalSort, filter: ExternalFilter = ExternalFilter())
+        case library(server: String, root: ExternalRoot?, sort: ExternalSort, filter: ExternalFilter = ExternalFilter(), reversed: Bool = false)
         /// 每台服务器上这几年的、这几种类型的（空的 = 不限）
         case everywhere(movies: Bool, shows: Bool, years: [Int], genres: [String])
     }
@@ -548,7 +548,7 @@ final class ServerFeed {
 
     /// 存着上次样子的那种：一个库、最新加入、什么都没筛
     private var place: (server: String, root: ExternalRoot)? {
-        guard case .library(let id, let root?, .added, let filter) = scope, filter.isEmpty, ExternalPages.keeps(root) else { return nil }
+        guard case .library(let id, let root?, .added, let filter, false) = scope, filter.isEmpty, ExternalPages.keeps(root) else { return nil }
         return (id, root)
     }
     /// 只要一排的不往下翻：存着的再多也只画这么几部
@@ -659,7 +659,7 @@ final class ServerFeed {
 
     private func start() async throws -> [Source] {
         switch scope {
-        case .library(let id, let root, _, _): return [Source(server: id, root: root)]
+        case .library(let id, let root, _, _, _): return [Source(server: id, root: root)]
         case .everywhere(let movies, let shows, _, _):
             var out: [Source] = []
             for s in store.reachable {
@@ -688,7 +688,7 @@ final class ServerFeed {
         do {
             return .success(try await store.media(s) { c in
                 switch scope {
-                case .library(_, let root, let sort, let filter): return try await c.page(in: root, sort: sort, filter: filter, at: x.at, limit: size)
+                case .library(_, let root, let sort, let filter, let reversed): return try await c.page(in: root, sort: sort, filter: filter, reversed: reversed, at: x.at, limit: size)
                 case .everywhere(let movies, let shows, let years, let genres):
                     return try await c.page(in: x.root, years: years, genres: genres, movies: movies, shows: shows, at: x.at, limit: size)
                 }

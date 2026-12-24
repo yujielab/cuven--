@@ -17,6 +17,8 @@ struct HomeView: View {
     @State private var pairScanning = false
     /// 这一栈推进去的页（分享来的链接打开详情页时往里推）
     @State private var path = NavigationPath()
+    /// 没有网时最上面那一排「已下载」（OfflineRow.swift）
+    @State private var offline = OfflineGate()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -47,6 +49,7 @@ struct HomeView: View {
                     .padding(.bottom, m.shelfGap)
                 }
                 .scrollIndicators(.hidden)
+                .modifier(OfflineWatch(gate: offline, edge: fullHeight * 0.5))
                 .background(Theme.bg)
                 // 头图从屏幕最上沿、连同侧边那一列一起铺满（F6、S19）
                 .ignoresSafeArea(edges: [.top, .horizontal])
@@ -85,6 +88,7 @@ struct HomeView: View {
     /// 外面套一层 VStack 只为挂这个动画：里面始终只有一块，版面不变
     private func shelves(_ m: DSMetrics, fullHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+            OfflineRow(gate: offline, metrics: m) { e in posterCard(e, m, width: m.posterWidth, slot: "offline") }
             shelfContent(m, fullHeight: fullHeight)
         }
         .animation(DSMotion.fade, value: waiting)
@@ -456,35 +460,37 @@ private struct HomeContinueRow: View {
             // 用户要求标题改成「继续观看丨查看您的收藏 >」：后半截点进「想看」（App 里收藏的那张清单）
             DSSection(title: L("继续观看"), metrics: m, link: DSSectionLink(title: L("查看您的收藏"), route: .shelf(.watchlist))) {
                 DSShelf(metrics: m) {
-                    ForEach(entries) { e in
-                        let art = continueArt(e)
-                        Button { resume(e) } label: {
-                            DSWideLockup(art: art.url, title: model.displayTitle(e), subtitle: remainingLabel(e),
-                                         progress: e.fraction, metrics: m, logo: art.logo, bare: art.bare)
-                                .downloadBadge(e.seriesPath == nil ? e.path : nil, inset: 10)
-                        }
-                        .buttonStyle(PressableStyle())
-                        // 长按和主页别的卡一样是「播放 / 想看」菜单（以前这一排长按没有反应）
-                        .modifier(HomeContinueMenu(entry: e))
-                        .environment(\.listsContinue, true)
-                        .accessibilityIdentifier("continue-card")
-                    }
+                    ForEach(entries) { ContinueCard(entry: $0, metrics: m, opens: true) }
                 }
             }
+            // 头一张多半就是接下来要点的：停在主页上时先备好
+            .modifier(ReadyToPlay(path: entries.first?.path, name: entries.first?.name))
+            .listens(to: entries.map(\.path))
         }
     }
+}
 
-    /// 继续观看的画面、剩余时间、接着放：和半折面板下面那块同一套（PlayerPanelData、PlayerCoordinator.resume）
-    private func continueArt(_ e: WatchEntry) -> (url: URL?, logo: URL?, bare: Bool) {
-        PlayerPanelData.continueArt(e, model: model)
-    }
+/// 继续观看的一张卡（主页那一排、服务器页面最前面那一排）。
+/// 画面、剩余时间、接着放：和半折面板下面那块同一套（PlayerPanelData、PlayerCoordinator.resume）
+struct ContinueCard: View {
+    @Environment(AppModel.self) private var model
+    let entry: WatchEntry
+    let metrics: DSMetrics
+    /// 菜单里有「查看详情」：推进的是主页那一栈，别的页不给
+    var opens = false
 
-    private func remainingLabel(_ e: WatchEntry) -> String {
-        PlayerPanelData.remainingLabel(e)
-    }
-
-    private func resume(_ e: WatchEntry) {
-        PlayerCoordinator.shared.resume(e, model: model)
+    var body: some View {
+        let e = entry, art = PlayerPanelData.continueArt(e, model: model)
+        Button { PlayerCoordinator.shared.resume(e, model: model) } label: {
+            DSWideLockup(art: art.url, title: model.displayTitle(e), subtitle: PlayerPanelData.remainingLabel(e),
+                         progress: e.fraction, metrics: metrics, logo: art.logo, bare: art.bare)
+                .downloadBadge(e.seriesPath == nil ? e.path : nil, inset: 10)
+        }
+        .buttonStyle(PressableStyle())
+        // 长按和主页别的卡一样是「播放 / 想看」菜单（以前这一排长按没有反应）
+        .modifier(HomeContinueMenu(entry: e, opens: opens))
+        .environment(\.listsContinue, true)
+        .accessibilityIdentifier("continue-card")
     }
 }
 
@@ -493,16 +499,28 @@ private struct HomeContinueRow: View {
 private struct HomeContinueMenu: ViewModifier {
     @Environment(AppModel.self) private var model
     let entry: WatchEntry
+    var opens = true
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if let sp = entry.seriesPath, let s = model.season(path: sp) {
-            content.contextMenu { SeriesMenuItems(series: s, detail: .series(s)) }
+            content.contextMenu {
+                // 正看着的这一集，能叫电视、iPad 接着放
+                RemoteMenuItem(path: entry.path, title: episode) { PlayerCoordinator.shared.resume(entry, model: model) }
+                SeriesMenuItems(series: s, detail: opens ? .series(s) : nil)
+            }
         } else if entry.seriesPath == nil, let v = model.video(path: entry.path) {
-            content.contextMenu { MovieMenuItems(video: v, detail: .movie(v)) }
+            content.contextMenu { MovieMenuItems(video: v, detail: opens ? .movie(v) : nil) }
         } else {
             content.contextMenu { ContinueMenuButton(path: entry.path) }
         }
+    }
+
+    /// 「剧名 · 第 2 集」
+    private var episode: String {
+        let title = model.displayTitle(entry)
+        guard let e = L10n.t(entry.subtitle), !e.isEmpty else { return title }
+        return title + " · " + e
     }
 }
 
