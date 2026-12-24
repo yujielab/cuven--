@@ -1107,14 +1107,18 @@ final class ExternalCloud {
 
 /// 房间服务（watch.cuven.us）的 /v1/servers、/v1/shares、/v1/share、/v1/pool
 enum ExternalCloudAPI {
-    /// 这台设备在房间服务里的编号（一起看也用它）：装上 App 时生成一次，存在本机
-    static var device: String {
-        let key = "cuven_watch_device"
-        if let v = UserDefaults.standard.string(forKey: key), !v.isEmpty { return v }
+    /// 这台设备在房间服务里的编号（一起看也用它）：装上 App 时生成一次，放在钥匙串，只留在这一台。
+    /// 以前放在 UserDefaults，会跟着备份走：拿旧手机的备份设好的新手机和旧的成了同一个编号，两台互相看不见、叫一台放两台一起放。
+    /// 旧的那个不接着用，它可能已经是两台共用的了；钥匙串用不了的才照旧
+    static let device: String = {
+        let key = "cuven.watch.device", old = "cuven_watch_device", d = UserDefaults.standard
+        if let mine = Keychain.get(account: key).flatMap({ String(data: $0, encoding: .utf8) }), !mine.isEmpty { return mine }
         let v = UUID().uuidString
-        UserDefaults.standard.set(v, forKey: key)
+        if Keychain.set(Data(v.utf8), account: key) { d.removeObject(forKey: old); return v }
+        if let had = d.string(forKey: old), !had.isEmpty { return had }
+        d.set(v, forKey: old)
         return v
-    }
+    }()
 
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral

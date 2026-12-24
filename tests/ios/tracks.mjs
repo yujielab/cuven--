@@ -113,6 +113,8 @@ ${cut(code('Cuven/External/ExternalText.swift'), 'static func isDual(')}
     c.obey(.pause, turn: 4); same(c.player!.timeControlStatus, .playing, "说的是上一次的：不听"); c.obey(.pause, turn: 5); same(c.player!.timeControlStatus, .paused, "这一次的：停")
     c.current!.seriesPath = "/tv/剧"; c.current!.episode = 3
     same(c.showing, Remote.Showing(path: "/ram/一.mkv", series: "/tv/剧", episode: 3, at: 40, length: 7200, isPaused: true, turn: 5), "放着什么、到哪儿、停没停")
+    // 放着放着换成了规格低一点的那个文件：还是这一部，照样遥控得动
+    c.current!.path = "/ram/一.1080p.mkv"; same([c.showing?.path, c.showing.map { String(Int($0.at)) }], ["/ram/一.mkv", "40"], "还说是叫它放的那一部，时间对得上"); c.player!.timeControlStatus = .playing; c.obey(.pause, turn: 5); same(c.player!.timeControlStatus, .paused, "也停得住"); c.current!.path = "/ram/一.mkv"
     c.kept = 41; c.obey(.seek(900), turn: 5); same(c.showing?.at, 900, "刚跳：还没落到也说要去的那一处")
     c.player!.land?(true); try? await Task.sleep(nanoseconds: 30_000_000); same(c.showing?.at, 41, "落到了：播放器说在哪儿就是哪儿")
     (c.recovering, c.recoverWantsPlay) = (true, true); same(c.showing?.isPaused, false, "正在重新接、接上会接着放的不算停着"); (c.recovering, c.gaveUp) = (false, true)
@@ -121,6 +123,9 @@ ${cut(code('Cuven/External/ExternalText.swift'), 'static func isDual(')}
     (c.beganPath, c.beganAs, c.startedPlaying, c.observedItem) = ("/ram/2", ("/tv/剧", 4), false, nil)
     same(c.showing, Remote.Showing(path: "/ram/2", series: "/tv/剧", episode: 4, at: 77, isStarting: true, turn: 5), "正在打开下一集：是哪一集、会从哪儿起；还是这一次播放")
     c.resumeOverride = 12; same(c.showing?.at, 12, "叫它从哪儿起就说哪儿"); c.partStart = ("/ram/2", 0); same(c.showing?.isPart, true, "分成几段的")
+    // 小窗里放着别的、正在打开这一部时叫停：这一部不要了，不是去停小窗里的
+    c.inPiP = true; c.obey(.stop, turn: 5); same(c.cancelled, 1, "小窗里放着别的：不要正在打开的这一部"); c.inPiP = false
+    let vc = Remote.Screen(); (c.controller, vc.presentingViewController, vc.isBeingPresented) = (vc, 1, true); c.obey(.stop, turn: 5); same(vc.dismissed, 0, "正弹出来：这会儿收，系统当没听见"); vc.isBeingPresented = false; try? await Task.sleep(nanoseconds: 700_000_000); same(vc.dismissed, 1, "弹好了再收"); c.obey(.stop, turn: 5); same(vc.dismissed, 2, "平时马上收"); c.controller = nil
     c.beganPath = nil; same(c.showing, nil, "什么都没开着")
   `, `struct FilmPart { var before: Double }
 struct PlayRequest { var path: String, part: FilmPart? = nil, seriesPath: String? = nil, episode: Int? = nil }
@@ -140,13 +145,15 @@ struct CMTime { static let zero = CMTime(seconds: 0, preferredTimescale: 1); var
         func pause() { timeControlStatus = .paused }
         func seek(to t: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime, completionHandler: @escaping @Sendable (Bool) -> Void) { at = t.seconds; land = completionHandler }
     }
-    final class Screen { var presentingViewController: Int?; func dismiss(animated: Bool) {} }
+    final class Screen { var presentingViewController: Int?, isBeingPresented = false, dismissed = 0; func dismiss(animated: Bool) { dismissed += 1 } }
+    var inPiP = false, cancelled = 0
+    func cancelLoading() { cancelled += 1 }
     var player: Player?, controller: Screen?, current: PlayRequest?, beganPath: String?, observedItem: Item?, reloadTask: Task<Void, Never>?
     var gaveUp = false, startedPlaying = false, recovering = false, recoverWantsPlay = true, holdPaused = false, pendingSeek: Double?, resumeOverride: Double?
     func reset() { (reloadTask, recovering, recoverWantsPlay, holdPaused, pendingSeek, resumeOverride) = (nil, false, true, false, nil, nil) }
     func saveProgress() {}
     func plog(_ s: String) {}
-    var closeGen = 5, remoteSeek: Double?, partStart: (path: String, at: Double)?, beganAs: (series: String?, episode: Int?) = (nil, nil), kept: Double? = 40, model: Model? = Model()
+    var turnNumber = 5, remoteSeek: Double?, partStart: (path: String, at: Double)?, beganAs: (series: String?, episode: Int?) = (nil, nil), kept: Double? = 40, model: Model? = Model()
     @MainActor final class Model { @MainActor final class P { func resumePosition(_ p: String) -> Double? { p.hasSuffix("2") ? 77 : nil } }; let playback = P() }
     func capturePosition() -> Double? { kept }
 ${cut(player, 'struct Showing')}

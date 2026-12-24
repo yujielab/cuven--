@@ -35,7 +35,9 @@ enum Keychain {
     static func delete(account: String) { lock.lock(); all[account] = nil; lock.unlock() }
 }
 struct SubsServiceStatus: Decodable, Sendable {}
-@MainActor final class MaintenanceLock { static let shared = MaintenanceLock(); func refreshNow() {} }
+@MainActor final class MaintenanceLock { static let shared = MaintenanceLock(); var isUp = false; func refreshNow() {} }
+@MainActor final class WatchParty { static let shared = WatchParty(); var inRoom = false }
+@MainActor enum StayAwake { static func set(_ why: String, _ on: Bool) {} }
 enum Hardening { static var blocksNetwork: Bool { false } }
 @MainActor final class PassPro { static let shared = PassPro(); var apiFallbackBase: String? { nil } }
 

@@ -136,6 +136,8 @@ struct DetailArcMenuLayer: View {
                     ForEach(0..<n, id: \.self) { i in
                         ArcStopLabel(title: stops.indices.contains(i) ? stops[i].title : "", selected: i == currentIndex,
                                      reduceMotion: reduceMotion)
+                            // 档多、位置窄（展开横拿时有六档）：字缩一点，名字都写得下，不叠在一起
+                            .scaleEffect(min(1, step / 60))
                             .position(x: left + Self.endInset + step * CGFloat(i), y: center.y - Self.barHeight / 2 - 26)
                             .transition(.opacity)
                     }

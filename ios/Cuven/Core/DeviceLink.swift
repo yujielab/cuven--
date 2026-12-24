@@ -50,6 +50,10 @@ final class DeviceLink {
 
     /// 现在叫得到的别的设备
     private(set) var devices: [Device] = []
+    /// 有别的设备开着，可那边是老版本：叫不动，要更新
+    private(set) var isOutdated = false
+    /// 这台自己连上了没有
+    private(set) var isUp = false
     /// 上次和别的设备一起开着是什么时候
     private var met: Double
     /// 这条连接什么时候通的；断着是 nil
@@ -60,27 +64,46 @@ final class DeviceLink {
     /// 说出去；说不出去（断着）回 false。reconnect：断着的马上再连（都由 WatchInboxStore 接上）
     @ObservationIgnored var send: ([String: Any]) -> Bool = { _ in false }
     @ObservationIgnored var reconnect: () -> Void = {}
-    /// 跳、暂停以后等多久再回话（秒；测试里缩短）
+    /// 跳、暂停以后等多久再回话；停着时多久看一眼要不要还亮着屏（秒；测试里缩短）
     @ObservationIgnored var pause = 0.35
+    @ObservationIgnored var doze = 5.0
     @ObservationIgnored private var count = 0
-    /// 别的设备叫这台放的，正在找
+    /// 最近吩咐的那一句（停着、接着放、停下来）；owed：没送到（这台刚解锁还没连上、那台刚断了一下），那台又在名单里了就补说，
+    /// 半分钟以内的才算。跳到哪儿不补：那边可能已经是下一集了
+    @ObservationIgnored private var order: (words: [String: Any], at: Date)?
+    @ObservationIgnored private var owed = false
+    @ObservationIgnored var keeps = 30.0
+    /// 别的设备叫这台放的，正在找；放起来的是第几次播放
     @ObservationIgnored private var opening: Word?
+    @ObservationIgnored private var sent: Int?
     @ObservationIgnored private var job: Task<Void, Never>?
+    @ObservationIgnored private var awake: Task<Void, Never>?
+
+    @MainActor private final class Flag { var isUp = false }
 
     init() { met = UserDefaults.standard.double(forKey: Self.metKey) }
 
     // MARK: 哪几台（WatchInboxStore 叫）
 
-    /// 房间服务说现在叫得到哪几台。list 是 nil：后台还是老的，没有这回事
-    func found(_ list: Any?) {
-        guard let list = list as? [[String: Any]] else { return }
+    /// 房间服务说现在叫得到哪几台；others：一共几台别的设备连着（老版本的不在名单里）。list 是 nil：后台还是老的，没有这回事
+    func found(_ list: Any?, others: Int = 0) {
         since = since ?? Date()
+        if !isUp { isUp = true }
+        guard let list = list as? [[String: Any]] else { return }
         let now = list.compactMap { o -> Device? in
             guard let id = o["id"] as? String, !id.isEmpty, id != ExternalCloudAPI.device else { return nil }
             let name = (o["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return Device(id: id, name: name.isEmpty ? "Cuven Max" : name, outside: o["e"] as? String)
         }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
         if now != devices { devices = now }
+        let old = now.isEmpty && others > 0
+        if old != isOutdated { isOutdated = old }
+        // 没送到的补说，再问它现在怎么样
+        if owed, let o = order, now.contains(where: { $0.id == o.words["to"] as? String }) {
+            owed = false
+            if Date().timeIntervalSince(o.at) < keeps { _ = send(o.words) }
+        }
+        remote?.ask(again: true)
         let t = Date().timeIntervalSince1970
         guard !now.isEmpty, t - met > 86_400 else { return }
         met = t
@@ -90,14 +113,17 @@ final class DeviceLink {
     /// 断开了
     func lost() {
         since = nil
+        if isUp { isUp = false }
         if !devices.isEmpty { devices = [] }
+        if isOutdated { isOutdated = false }
+        remote?.linkLost()
     }
 
     /// 换了人、退出登录
     func clear() {
         lost()
         job?.cancel()
-        (job, opening, met) = (nil, nil, 0)
+        (job, opening, sent, met, order, owed) = (nil, nil, nil, 0, nil, false)
         UserDefaults.standard.removeObject(forKey: Self.metKey)
     }
 
@@ -113,7 +139,7 @@ final class DeviceLink {
         return ExternalStore.shared.server(t.server)?.kind.joinsCloud ?? ExternalShare.shared.isGift(path)
     }
 
-    private var isMet: Bool { !devices.isEmpty || Date().timeIntervalSince1970 - met < Self.lasting }
+    private var isMet: Bool { !devices.isEmpty || isOutdated || Date().timeIntervalSince1970 - met < Self.lasting }
 
     /// 片库里的都行；自己服务器上的，那种服务器和 Cuven Max Cloud 有往来才行；朋友分享来的也行。
     /// 要放的是一部片、一集：一季、整部剧的不行，分成几段的、预告片不行
@@ -137,7 +163,7 @@ final class DeviceLink {
 
     // MARK: 说（当遥控器的这台）
 
-    /// 对那台说一句，回这是第几句；说不出去是 nil
+    /// 对那台说一句，回这是第几句；说不出去是 nil。暂停、接着放、停这几样断着时先记下，连上了补说
     @discardableResult
     func say(_ what: String, to device: String, turn: Int? = nil, path: String? = nil, series: String? = nil, episode: Int? = nil, at: Double? = nil, length: Double? = nil) -> Int? {
         count += 1
@@ -148,6 +174,15 @@ final class DeviceLink {
         o["ep"] = episode
         o["at"] = at.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         o["len"] = length.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        switch what {
+        case "play": (order, owed) = (nil, false)            // 重新叫它放：前面没送到的「停」不算了
+        case "pause", "resume", "stop":
+            order = (o, Date())
+            owed = !send(o)
+            if owed { reconnect() }
+            return count
+        default: break
+        }
         return send(o) ? count : nil
     }
 
@@ -163,6 +198,8 @@ final class DeviceLink {
             (w.on, w.at) = ((o["on"] as? String).flatMap(Word.On.init) ?? .idle, at ?? 0)
             remote?.heard(from, w)
         case "gone":
+            // 说的是刚才那句吩咐的：等它回到名单里补说
+            if order?.words["k"] as? Int == k { owed = true }
             remote?.missed(from, k)
         case "ask":
             answer(from, k)
@@ -182,6 +219,7 @@ final class DeviceLink {
             Task {
                 try? await Task.sleep(nanoseconds: UInt64((what == "stop" ? 3 : 1) * pause * 1e9))
                 answer(from, k)
+                if what == "pause" { stayAwake() }
             }
         default:
             break
@@ -200,13 +238,27 @@ final class DeviceLink {
         _ = send(o)
     }
 
-    /// 这台现在放着什么、到哪儿了
+    /// 这台现在放着什么、到哪儿了。正一起看着、整屏锁着的叫不动，说忙；
+    /// 不往云端说的（Plex、文件夹里的），又不是别的设备叫它放的，一个字都不说
     private var now: Word {
+        if WatchParty.shared.inRoom || MaintenanceLock.shared.isUp { return Word(on: .busy) }
         if let opening { return opening }
         guard let s = PlayerCoordinator.shared.showing else { return Word() }
         let named = !s.isPart && tells(s.path)
+        guard named || s.turn == sent else { return Word() }
         return Word(on: s.isFailed ? .failed : s.isStarting ? .starting : s.isPaused ? .paused : .playing,
                     path: named ? s.path : nil, series: named ? s.series : nil, episode: s.episode, at: s.at, length: s.length, turn: s.turn)
+    }
+
+    /// 被遥控着停下的先不自动锁屏：系统只在片子正放着时不锁，一锁连接就断，那边再按「播放」就没有反应。
+    /// 接着放了、关了就放开，最多二十分钟
+    private func stayAwake() {
+        awake?.cancel()
+        StayAwake.set("remote", true)
+        awake = Task {
+            for _ in 0..<240 where PlayerCoordinator.shared.showing?.isPaused == true && !Task.isCancelled { try? await Task.sleep(nanoseconds: UInt64(doze * 1e9)) }
+            if !Task.isCancelled { StayAwake.set("remote", false) }
+        }
     }
 
     // MARK: 放（被叫的那台）
@@ -225,6 +277,7 @@ final class DeviceLink {
             guard PlayerCoordinator.shared.isSummonable else { return answer(device, k, .busy) }
             Perf.log("another device asked this one to play")
             PlayerCoordinator.shared.summoned(e, model: model)
+            sent = PlayerCoordinator.shared.showing?.turn
             answer(device, k)
         }
     }
@@ -247,8 +300,11 @@ final class DeviceLink {
                 _ = try? await ExternalStore.first(Task { await ExternalStore.shared.seek(series ?? path, film: nil) }, within: 12)
                 guard isListed() else { return nil }
             } else {
-                // 刚打开 App，片库还在路上：等一等。一直没有的照样放，路径说的是同一个片库
-                for _ in 0..<25 where !isListed() && !(model.libraryFetched && model.seriesFetched) {
+                // 刚打开 App，片库还在路上；或者那边有刚上的新一季，这台手上的是早先取的：取一次，等一等。
+                // 一直没有的照样放，路径说的是同一个片库
+                let late = !(model.libraryFetched && model.seriesFetched), fresh = Flag()
+                if !late { Task { await model.refreshAll(); fresh.isUp = true } }
+                for _ in 0..<25 where !isListed() && !(late ? model.libraryFetched && model.seriesFetched : fresh.isUp) {
                     try? await Task.sleep(nanoseconds: 200_000_000)
                     if Task.isCancelled { return nil }
                 }

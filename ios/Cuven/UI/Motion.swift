@@ -267,9 +267,11 @@ struct SeriesMenuItems: View {
     let series: Series
     /// 「查看详情」：只给点了不进详情的卡（DetailMenuButton）
     var detail: Route? = nil
+    /// 「在其他设备上播放」：外面已经有正看着的那一集了，就不再出一项
+    var remote = true
 
     var body: some View {
-        RemoteSeasonMenuItem(series: series)
+        if remote { RemoteSeasonMenuItem(series: series) }
         if let detail { DetailMenuButton(route: detail) }
         WatchlistMenuButton(key: series.path, kind: .series)
         ServerMenuItems(path: series.path)

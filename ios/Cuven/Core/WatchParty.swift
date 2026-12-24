@@ -42,6 +42,16 @@ import UIKit
 //   · 投到电视上（隔空播放）时和画中画一样：手机锁屏、去用别的 App，电视照样跟着房间（offscreenOK）。
 //   · 断网：一直试着重连（最多半小时），连上就跟上大家；断着时按的播放 / 暂停，连上以后照房间现在的位置发出去。
 
+/// 屏幕先别自动锁。几处都会要（一起看等着人、被别的设备遥控着停下）：都不要了才放开
+@MainActor
+enum StayAwake {
+    private static var reasons = Set<String>()
+    static func set(_ why: String, _ on: Bool) {
+        if on { reasons.insert(why) } else { reasons.remove(why) }
+        UIApplication.shared.isIdleTimerDisabled = !reasons.isEmpty
+    }
+}
+
 @MainActor
 @Observable
 final class WatchParty {
@@ -1678,11 +1688,11 @@ final class WatchParty {
         waitingAwake = want
         awakeTask?.cancel()
         awakeTask = nil
-        UIApplication.shared.isIdleTimerDisabled = want
+        StayAwake.set("party", want)
         guard want else { return }
         awakeTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(20 * 60))
-            if !Task.isCancelled { UIApplication.shared.isIdleTimerDisabled = false }
+            if !Task.isCancelled { StayAwake.set("party", false) }
         }
     }
 

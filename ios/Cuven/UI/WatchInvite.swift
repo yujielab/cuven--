@@ -341,10 +341,10 @@ final class WatchInboxStore {
             }
             guard g == self.gen, self.socket == nil, UIApplication.shared.applicationState != .background else { return }
             // x=2：认得分享的影片（带着钥匙、散场以后还留着的那几条）；n=1、d：自己的几台设备互相叫一声（CloudNudge），d 是这台的编号；
-            // m：这台叫什么，别的设备能叫它放片（DeviceLink）；e：它在自己的 Emby、Jellyfin 那里的编号，有服务器的才说
+            // m：这台叫什么，别的设备能叫它放片（DeviceLink）；e：它在自己的 Emby、Jellyfin 那里的编号，同意了 Cuven Max Cloud 才说
             var query = [URLQueryItem(name: "x", value: "2"), URLQueryItem(name: "n", value: "1"), URLQueryItem(name: "d", value: ExternalCloudAPI.device)]
             query.append(URLQueryItem(name: "m", value: DeviceModel.name))
-            if ExternalStore.shared.servers.contains(where: \.kind.isMediaServer) { query.append(URLQueryItem(name: "e", value: ExternalStore.device.id)) }
+            if ExternalCloud.shared.agreed, ExternalStore.shared.servers.contains(where: { $0.kind == .emby || $0.kind == .jellyfin }) { query.append(URLQueryItem(name: "e", value: ExternalStore.device.id)) }
             var r = URLRequest(url: WatchParty.base.appendingPathComponent("v1/inbox/ws").appending(queryItems: query))
             r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             // WebSocket 的这个时限是「多久没收到东西就断」：以前 20 秒、心跳却 25 秒一次，
@@ -498,7 +498,7 @@ final class WatchInboxStore {
         case "peers":
             let n = o["n"] as? Int ?? 0
             CloudNudge.shared.peers(n)
-            DeviceLink.shared.found(o["list"])
+            DeviceLink.shared.found(o["list"], others: n)
             // 断线重连上来的：断着的那一会儿别的设备可能改过
             if !greeted, n > 0 { CloudSync.shared.appActive() }
             greeted = true

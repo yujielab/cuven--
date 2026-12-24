@@ -30,33 +30,49 @@ struct RemoteMenuItem: View {
     static func symbol(_ path: String) -> String { DeviceLink.shared.offers(path) ? "ipad.and.iphone" : "tv" }
 }
 
-/// 一季的海报上的那一项：接着该看的那一集。是哪一集，点了才去问分集。「继续观看」那张卡已经有正看着的那一集，不再出一项
+/// 剧集海报上的那一项：接着该看的那一集。是哪一集，点了才去问分集
 struct RemoteSeasonMenuItem: View {
     @Environment(AppModel.self) private var model
     @Environment(\.listsContinue) private var listed
     let series: Series
 
     var body: some View {
-        if !listed, DeviceLink.shared.offers(season: series.path) {
+        if DeviceLink.shared.offers(season: series.path) {
             Button(L("在其他设备上播放"), systemImage: "ipad.and.iphone") { Task { await open() } }
         }
     }
 
     private func open() async {
-        let model = self.model, season = series.path
-        guard let f = await SeriesDetailView.upcoming(series, model) else {
+        let model = self.model, card = series, listed = self.listed
+        let found = (try? await ExternalStore.first(Task { await Self.upcoming(card, only: listed, model) }, within: 8)) ?? nil
+        // 等着的这会儿里人已经在看别的了：不盖上去
+        guard PlayerCoordinator.shared.onScreen == nil else { return }
+        guard let (s, f) = found else {
             let a = UIAlertController(title: L("无法播放"), message: L("无法载入剧集。请稍后再试。"), preferredStyle: .alert)
             a.addAction(UIAlertAction(title: L("好"), style: .default))
             UIApplication.topViewController()?.present(a, animated: true)
             return
         }
-        ExternalRemoteHost.show(f.path, title: series.displayTitle(model.seriesMetas[season]) + " · " + SeriesDetailView.badge(f), series: season, episode: f.ep,
-                                from: model.playback.half(f, of: season)) { [weak model] in
+        let name = [s.displayTitle(model.seriesMetas[s.path]), s.seasonText, SeriesDetailView.badge(f)].compactMap { $0 }.joined(separator: " · ")
+        ExternalRemoteHost.show(f.path, title: name, series: s.path, episode: f.ep, from: model.playback.half(f, of: s.path)) {
             Task {
-                guard let model, let e = await DeviceLink.shared.entry(f.path, series: season, episode: f.ep, at: nil, length: nil) else { return }
+                guard let e = await DeviceLink.shared.entry(f.path, series: s.path, episode: f.ep, at: nil, length: nil) else { return }
                 PlayerCoordinator.shared.summoned(e, model: model)
             }
         }
+    }
+
+    /// 海报上的是最新那一季，人可能还看着前面的：几季（几处的同一季）里找最近看过的那一季，看完了的接下一季。
+    /// only：「继续观看」里一张卡就是一季，照它的来
+    private static func upcoming(_ card: Series, only: Bool, _ model: AppModel) async -> (Series, EpisodeFile)? {
+        let key = model.showKey(card), all = only ? [card] : model.series.filter { model.showKey($0) == key }.flatMap { model.sources(of: $0) }
+            .filter { DeviceLink.shared.offers(season: $0.path) }.sorted { $0.seasonSlot < $1.seasonSlot }
+        var s = all.compactMap { x in model.playback.lastEpisode(of: x.path).map { (season: x, at: $0.updated) } }.max { $0.at < $1.at }?.season ?? card
+        var f = await SeriesDetailView.upcoming(s, model)
+        if let e = model.playback.lastEpisode(of: s.path), e.path == f?.path, e.fraction >= 0.9, let next = all.first(where: { $0.seasonSlot > s.seasonSlot }) {
+            (s, f) = (next, await SeriesDetailView.upcoming(next, model))
+        }
+        return f.map { (s, $0) }
     }
 }
 
@@ -110,7 +126,7 @@ struct ExternalRemoteSheet: View {
         switch t.kind {
         case .silent: return .error(L("这台设备没有开始播放。请确认它已打开，然后重试。"))
         case .busy: return .error(L("「\(t.name)」正在使用中，现在无法播放。"))
-        case .missing: return .error(L("无法在「\(t.name)」上播放。请在那台设备上添加此影片所在的服务器，然后重试。"))
+        case .missing: return .error(L("无法在「\(t.name)」上播放。请确认那台设备能连接此影片所在的服务器，然后重试。"))
         case .failed: return .error(L("「\(t.name)」无法播放这部影片。"))
         case .lost: return .error(L("与「\(t.name)」的连接已断开。"))
         }
@@ -121,7 +137,7 @@ struct ExternalRemoteSheet: View {
     @ViewBuilder private var picker: some View {
         if let l = remote.screens {
             if l.isEmpty {
-                Text(remote.findsTV ? L("在电视或其他设备上打开 Cuven Max、Emby 或 Jellyfin，并登录同一个账户。") : L("在另一台设备上打开 Cuven Max，并登录同一个账户。"))
+                Text(hint)
                     .font(.subheadline)
                     .foregroundStyle(DSInk.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -140,6 +156,16 @@ struct ExternalRemoteSheet: View {
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, minHeight: 120)
+        }
+    }
+
+    /// 一台都没有：教人怎么让它出现
+    private var hint: String {
+        switch remote.hint {
+        case .outdated: return L("请将另一台设备上的 Cuven Max 更新到最新版本，然后重试。")
+        case .offline: return NetworkAuto.shared.offline ? L("未接入互联网。请检查网络连接后重试。") : L("网络连接不稳定。请检查网络连接后重试。")
+        case .open: return L("在另一台设备上打开 Cuven Max，并登录同一个账户。")
+        case .openTV: return L("在电视或其他设备上打开 Cuven Max、Emby 或 Jellyfin，并登录同一个账户。")
         }
     }
 
@@ -177,9 +203,14 @@ struct ExternalRemoteSheet: View {
                 progress(drag ?? remote.position(at: t.date), length)
             }
             HStack(spacing: 40) {
+                // 刚断过、还没听它说现在到哪儿：时间是猜的，先不让跳。暂停、停照样按得动，连上了就送到
                 key("gobackward.10", small, L("后退 10 秒")) { remote.seek(to: remote.position(at: Date()) - 10) }
+                    .disabled(remote.isBehind)
+                    .opacity(remote.isBehind ? 0.4 : 1)
                 key(paused ? "play.fill" : "pause.fill", big, paused ? L("播放") : L("暂停")) { remote.toggle() }
                 key("goforward.10", small, L("前进 10 秒")) { remote.seek(to: remote.position(at: Date()) + 10) }
+                    .disabled(remote.isBehind)
+                    .opacity(remote.isBehind ? 0.4 : 1)
             }
             .disabled(remote.isStarting)
             .opacity(remote.isStarting ? 0.4 : 1)
@@ -203,7 +234,7 @@ struct ExternalRemoteSheet: View {
                        drag = nil
                    })
             .tint(.white)
-            .disabled(length <= 0 || remote.isStarting)
+            .disabled(length <= 0 || remote.isStarting || remote.isBehind)
             .accessibilityLabel(L("播放进度"))
             .accessibilityValue(Self.clock(at))
             HStack {

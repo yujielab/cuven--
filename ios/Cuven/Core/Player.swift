@@ -443,6 +443,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var whenActive: (pending: Pending, gen: Int)?
     /// 每次点播放加一：上一部留下、还没弹的提示对不上就不弹了
     private var closeGen = 0
+    /// 第几次点的播放，说给遥控它的那台听（showing）：自己接下一集、换一份片源、换成顶替它的那个文件，都还是这一次。
+    /// 每次打开 App 从一个随便的数起：重开以后放的别的片子，不会被当成上回那一次
+    private var turnNumber = Int.random(in: 1...900_000_000)
 
     // 用的时候再算：换了界面语言跟着变
     private static var unstable: String { L("网络不稳定，正在重新连接…") }
@@ -463,6 +466,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         mediaResets = 0
         // 上一部出错留下、还没弹的提示不弹了（又点了新的）
         closeGen += 1
+        turnNumber += 1
         closingAlert = nil
         whenActive = nil
         // 点了「播放」是一个动作、不是一个结果：轻触一下（HIG Playing haptics）；调用的地方不要再自己震
@@ -705,15 +709,15 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         var isPaused = false, isStarting = false, isFailed = false
         /// 分成几段的其中一段
         var isPart = false
-        /// 第几次点的播放：自己接下一集、换一份片源，都还是这一次
+        /// 第几次点的播放（turnNumber）
         var turn = 0
     }
 
     var showing: Showing? {
         guard let path = beganPath else { return nil }
-        // 片源还没挂上时，手上的还是上一部
-        let r = current?.path == path ? current : nil
-        var s = Showing(path: path, series: r?.seriesPath ?? beganAs.series, episode: r?.episode ?? beganAs.episode, turn: closeGen)
+        // 片源还没挂上时，手上的还是上一部；放起来以后换成了规格低一点的那个文件，还是这一部
+        let r = startedPlaying || current?.path == path ? current : nil
+        var s = Showing(path: path, series: r?.seriesPath ?? beganAs.series, episode: r?.episode ?? beganAs.episode, turn: turnNumber)
         s.isPart = r?.part != nil || partStart?.path == path
         s.isFailed = gaveUp
         s.isStarting = !startedPlaying && !gaveUp
@@ -733,7 +737,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     /// 同一个账户的另一台 Cuven Max（DeviceLink）。turn：说的是哪一次播放，这台已经换了别的看就不听
     func obey(_ o: EmbyClient.RemoteOrder, turn: Int) {
-        guard let path = beganPath, turn == closeGen else { return }
+        guard let path = beganPath, turn == turnNumber else { return }
         carry(o, path)
     }
 
@@ -741,7 +745,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private func carry(_ o: EmbyClient.RemoteOrder, _ path: String) {
         guard !MaintenanceLock.shared.isUp, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
         plog("remote: \(o)")
-        let attached = observedItem != nil && current?.path == path, fresh = attached && p.currentItem?.status == .unknown
+        let attached = observedItem != nil && (startedPlaying || current?.path == path), fresh = attached && p.currentItem?.status == .unknown
         func go(_ on: Bool) {
             // 还没开播的不停：加载画面要等真的放起来才收
             guard startedPlaying else { return }
@@ -769,7 +773,16 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 }
             }
         case .stop:
-            if let vc = controller, vc.presentingViewController != nil { vc.dismiss(animated: true) } else { p.pause() }
+            // 小窗里放着别的、正在打开这一部：这一部不要了
+            if inPiP, !startedPlaying { return cancelLoading() }
+            guard let vc = controller, vc.presentingViewController != nil else { return p.pause() }
+            guard vc.isBeingPresented else { return vc.dismiss(animated: true) }
+            // 正弹出来的这半秒里收，系统当没听见：弹好了再收
+            let turn = turnNumber
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                if let self, self.turnNumber == turn, let path = self.beganPath { self.carry(.stop, path) }
+            }
         }
     }
 
@@ -930,8 +943,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 return
             }
             plog("playing the file that replaced it")
+            let turn = self.turnNumber
             self.play(now, model: model)
-            self.resumeOverride = position
+            (self.resumeOverride, self.turnNumber) = (position, turn)
         }
     }
 
