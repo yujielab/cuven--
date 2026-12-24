@@ -44,7 +44,7 @@ export function build() {
   put('<!--HERO-->', rd('hero.html').trim());
   put('<!--HEAD-->', ld({ '@context': 'https://schema.org', '@graph': [org,
     { '@type': 'WebSite', '@id': SITE + '/#site', name: 'Cuven Max', alternateName: ['Cuven', 'Cuven max', 'cuven.us'], url: SITE + '/', inLanguage: 'zh-CN', publisher: { '@id': SITE + '/#org' } },
-    { '@type': 'MobileApplication', '@id': SITE + '/#app', name: 'Cuven Max', operatingSystem: 'iOS 26, iPadOS 26', applicationCategory: 'MultimediaApplication', description: about, url: SITE + '/', image: SITE + '/img/icon-512.png', screenshot: SITE + '/img/og-1.jpg', inLanguage: ['zh-CN', 'en'],
+    { '@type': 'MobileApplication', '@id': SITE + '/#app', name: 'Cuven Max', operatingSystem: 'iOS 26, iPadOS 26', applicationCategory: 'MultimediaApplication', description: about, url: SITE + '/', image: SITE + '/img/icon-512.png', screenshot: SITE + '/img/og-2.jpg', inLanguage: ['zh-CN', 'en'],
       featureList: [...page.matchAll(/<h2>([\s\S]*?)<\/h2>/g)].map(m => text(m[1])).slice(1, 8), publisher: { '@id': SITE + '/#org' }, offers: { '@type': 'Offer', price: '100', priceCurrency: 'USDT', url: 'https://share.cuven.us/pay' } },
     ...Object.values(FILMS).map(film)] }));
 
@@ -85,7 +85,7 @@ export function wants() {
   const page = rd('index.html') + rd('hero.html'), files = [...page.matchAll(/\/(clip\/[\w.-]+\.mp4)/g)].map(m => m[1]), names = new Set([...page.matchAll(/data-(?:clip|pair)="([\w-]+)"/g)].map(m => m[1]));
   // 横着、竖着各拍了一版的（data-tall），多要一份 -t
   for (const [, n] of page.matchAll(/data-clip="([\w-]+)"[^>]* data-tall/g)) names.add(n + '-t');
-  return [...[...names].flatMap(n => [`clip/${n}.mp4`, `clip/${n}-h.mp4`, `clip/${n}.webp`]), 'clip/light-x.mp4', ...files, ...[...rd('reel.js').matchAll(/'(win-[\w.-]+)'/g)].map(m => 'img/' + m[1]), ...[...page.matchAll(/\/(img\/[\w.-]+)/g)].map(m => m[1]), 'img/og-1.jpg',
+  return [...[...names].flatMap(n => [`clip/${n}.mp4`, `clip/${n}-h.mp4`, `clip/${n}.webp`]), 'clip/light-x.mp4', ...files, ...[...rd('reel.js').matchAll(/'(win-[\w.-]+)'/g)].map(m => 'img/' + m[1]), ...[...page.matchAll(/\/(img\/[\w.-]+)/g)].map(m => m[1]), 'img/og-2.jpg',
     ...Object.values(FILMS).flatMap(f => ['master.m3u8', 'film.mp4', 'poster.webp'].map(x => `film/${f.at}/${x}`))].filter((x, i, l) => l.indexOf(x) === i);
 }
 

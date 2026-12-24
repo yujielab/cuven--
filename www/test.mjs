@@ -43,7 +43,8 @@ const get = (p, headers = {}, init = {}) => mf.dispatchFetch((p.startsWith('http
 }
 // ── 给搜索引擎的文件，不带 www 的
 {
-  t('robots', (await (await get('/robots.txt')).text()).split('\n').filter(Boolean), ['User-agent: *', 'Allow: /', 'Sitemap: https://www.cuven.us/sitemap.xml']);
+  const robots = (await (await get('/robots.txt')).text()).split('\n\n'); t('robots：拿去训练模型的不行，搜索引擎照常', [robots.length, /^User-agent: GPTBot\n/.test(robots[0]) && /\nUser-agent: Google-Extended\n/.test(robots[0]) && robots[0].endsWith('\nDisallow: /'), /Googlebot|bingbot|Baiduspider|Applebot\n|OAI-SearchBot/.test(robots[0]), robots[1].split('\n').filter(l => !l.startsWith('Content-Signal')), robots[2].trim()], [3, true, false, ['User-agent: *', 'Allow: /'], 'Sitemap: https://www.cuven.us/sitemap.xml']);
+  t('不得用来训练：机器可读的声明', [(await (await get('/.well-known/tdmrep.json')).json())[0]['tdm-reservation'], (await get('/img/icon-96.png')).headers.get('tdm-reservation'), (await get('/')).headers.get('tdm-policy')], [1, '1', 'https://www.cuven.us/#rights']);
   const m = await get('/sitemap.xml'); t('站点地图', [m.headers.get('content-type'), [...(await m.text()).matchAll(/<loc>([^<]+)/g)].map(x => x[1])], ['application/xml; charset=utf-8', ['https://www.cuven.us/', 'https://www.cuven.us/films/max', 'https://www.cuven.us/films/cloud']]);
   t('IndexNow 的钥匙', await (await get('/' + 'a'.repeat(32) + '.txt')).text(), 'a'.repeat(32));
   const b = await get('https://cuven.us/films/max?x=1'); t('不带 www 的跳过去', [b.status, b.headers.get('location')], [301, 'https://www.cuven.us/films/max?x=1']);

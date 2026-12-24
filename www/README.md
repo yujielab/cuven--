@@ -19,7 +19,7 @@
 | `tools/clips.py` | 把拍好的原片压成网页用的：H.264、HEVC、封面；横着、竖着各拍了一版的一起压 |
 | `tools/pair.py` | 前后对比的两条片子叠成一条（上半幅原片、下半幅增强后），网页上拖着那条线看的就是它 |
 | `tools/gaps.cjs` | 尺子：九种屏幕上，从头到尾每两样东西之间空多少 |
-| `worker.js` | 路由、R2 的分段读取（Range，iPhone 放视频一定要）和边缘缓存、robots、404 |
+| `worker.js` | 路由、R2 的分段读取（Range，iPhone 放视频一定要）和边缘缓存、robots、不得用来训练模型的机器可读声明（`tdm-reservation`、`tdmrep.json`）、404 |
 | `build.mjs` | 拼好要传的几个文件：样式进页面、结构化信息（应用、宣传片）、影片页 `/films/<名字>`、站点地图 |
 | `serve.mjs`、`test.mjs` | 本机看样子、测试 |
 | `deploy.py` | 上线 |

@@ -2,7 +2,7 @@
 //   /                 介绍页
 //   /films/<名字>      单独看一支影片（没有脚本时的去处，也让搜索引擎认得出这是影片）
 //   /film/… /clip/… /img/…   桶里的文件：名字带版本，存一年；支持 Range（iPhone 放视频一定要）
-//   /robots.txt /sitemap.xml /<钥匙>.txt   给搜索引擎的
+//   /robots.txt /sitemap.xml /<钥匙>.txt   给搜索引擎的；/.well-known/tdmrep.json：不得用来训练人工智能（机器可读）
 // 说明见 www/README.md；文件由 www/build.mjs 拼好再传。
 import PAGE from './index.html';
 import JS from './site.txt';
@@ -17,10 +17,16 @@ const KIND = { mp4: 'video/mp4', m4s: 'video/mp4', m3u8: 'application/vnd.apple.
 const SAFE = {
   'strict-transport-security': 'max-age=31536000; includeSubDomains',
   'x-content-type-options': 'nosniff',
+  'tdm-reservation': '1',
+  'tdm-policy': 'https://www.cuven.us/#rights',
   'referrer-policy': 'strict-origin-when-cross-origin',
   // cloudflareinsights：Cloudflare 自带的访问统计（域名设置里开着，自己插进页面的）
   'content-security-policy': "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
+/** 搜索引擎照常收录；拿去训练模型的，一家一家写明不行。欧盟 2019/790 号指令要求用机器能读的方式声明，所以响应头（tdm-reservation）和 tdmrep.json 也写着 */
+const TRAIN = ['GPTBot', 'ClaudeBot', 'anthropic-ai', 'Google-Extended', 'Applebot-Extended', 'CCBot', 'Bytespider', 'TikTokSpider', 'Meta-ExternalAgent', 'FacebookBot', 'Amazonbot', 'cohere-ai', 'cohere-training-data-crawler', 'AI2Bot', 'Diffbot', 'ImagesiftBot', 'Omgilibot', 'PanguBot', 'Timpibot', 'Webzio-Extended', 'img2dataset'];
+const POLICY = SITE + '/#rights';
+const ROBOTS = `${TRAIN.map(b => 'User-agent: ' + b).join('\n')}\nDisallow: /\n\nUser-agent: *\nContent-Signal: search=yes, ai-train=no\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`;
 /** 小的整个存进边缘缓存；影片几十 MB，一次只要几秒的一段，直接从桶里取那一段 */
 const KEEP = 16e6;
 
@@ -67,7 +73,8 @@ async function route(req, env, ctx) {
     case '/reel.js': return script(REEL, url, mark(JS, 'reel'));
     case '/films/max': return page(FILM_MAX);
     case '/films/cloud': return page(FILM_CLOUD);
-    case '/robots.txt': return text(`User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`, 'text/plain', 3600);
+    case '/robots.txt': return text(ROBOTS, 'text/plain', 3600);
+    case '/.well-known/tdmrep.json': return text(JSON.stringify([{ location: '/', 'tdm-reservation': 1, 'tdm-policy': POLICY }]), 'application/json', 3600);
     case '/sitemap.xml': return text(SITEMAP, 'application/xml', 3600);
     case '/favicon.ico': return media(req, env, ctx, '/img/icon-96.png');
   }
