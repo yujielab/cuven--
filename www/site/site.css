@@ -60,13 +60,16 @@ br.s{display:none}
 .bar-more{display:none}
 
 /* 开场 */
-.hero{position:relative;background:#fff;--paper:#fff;--hero-w:min(1560px,98vw,calc((100svh - var(--nav))*1.42));--hero-x:57%;--hero-y:45.5%}
+.hero{position:relative;background:#fff;--paper:#fff;--hero-w:min(1800px,112vw,calc((100svh - var(--nav))*1.5));--hero-x:50%;--hero-y:42%}
 /* 黑底的开场（换上 hero-n1 那张，页面加 class="night" data-dark） */
 .hero.night{background:#000;color:#f5f5f7;--paper:#000;--hero-w:max(100vw,calc((100svh - var(--nav))*1.78));--hero-x:50%;--hero-y:47%}
 .night .pill.dark{background:#f5f5f7;color:#1d1d1f}
 .night .pill.dark:hover{background:#fff}
 .night .pill.line{color:#f5f5f7;box-shadow:inset 0 0 0 1px rgba(245,245,247,.8)}
 .night .pill.line:hover{background:#f5f5f7;color:#1d1d1f}
+.js .device{animation:come 1.1s cubic-bezier(.22,.8,.3,1) both}
+@keyframes come{from{opacity:0;transform:translate3d(0,30px,0) scale(.97)}}
+@media (prefers-reduced-motion:reduce){.js .device{animation:none}}
 .pin{position:sticky;top:var(--nav);height:calc(100svh - var(--nav));min-height:480px;overflow:hidden;background:var(--paper)}
 .device{position:absolute;inset:0}
 .device img,.device video{position:absolute;left:var(--hero-x);top:var(--hero-y);width:var(--hero-w);max-width:none;height:auto;transform:translate(-50%,-50%)}
@@ -119,7 +122,7 @@ b{color:var(--ink);font-weight:600}
 .rail li{flex:none;width:var(--card-w);scroll-snap-align:start}
 .shot{position:relative;height:var(--card-h);border-radius:var(--r);overflow:hidden;background:#000;isolation:isolate}
 .shot.mist{background:var(--mist)}
-.shot video,.shot>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:var(--at,50%) 50%}
+.shot video,.shot>img,.shot>picture>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:var(--at,50%) 50%}
 figcaption{--up:var(--g2);width:84%;color:var(--mute);font-size:16px;line-height:23.5px;font-weight:500}
 .cover{transition:opacity .35s}
 .on>.cover{opacity:0}
@@ -423,7 +426,7 @@ html:not(.gl) .made{display:none}
     --g0:14px;--g1:21px;--g2:32px;--g3:44px;--g4:64px;--g5:80px;--g6:134px;--gap:16px;--pad:30px;--padl:76px;--out:max(24px,calc((100vw - 780px)/2))}
   .bar-links{gap:20px}
   .mark{--mark:54px}
-  .hero{--hero-w:min(98vw,calc((100svh - var(--nav))*1.25));--hero-x:61%;--hero-y:44%}
+  .hero{--hero-w:min(112vw,calc((100svh - var(--nav))*1.3));--hero-y:40%}
   .intro p{font-size:17px;line-height:25px}
   .verse p{font-size:32px;line-height:42px}
   .verse p+p{margin-top:42px}
@@ -477,7 +480,7 @@ html:not(.gl) .made{display:none}
   .intro .mark{margin:0 auto}
   .intro p{font-size:15.5px;line-height:23px}
   .haze::after{display:none}
-  .hero{--hero-w:138vw;--hero-x:50%;--hero-y:39.5%}
+  .hero{--hero-w:112vw;--hero-y:32%}
   .hero.night{--hero-w:205vw;--hero-y:38%}
   .verse{padding:22svh 24px 30svh}
   .verse p{font-size:clamp(20px,5.9vw,29px);line-height:1.4}
@@ -585,7 +588,7 @@ html:not(.gl) .made{display:none}
 }
 /* iPad 竖着 */
 @media (min-width:735px) and (max-width:1068px) and (max-aspect-ratio:1/1){
-  .hero{--hero-w:118vw;--hero-x:50%;--hero-y:41%}
+  .hero{--hero-w:112vw;--hero-y:40%}
   /* 东西都在两边的那段画面，竖着裁就只剩中间一片黑：整幅放进来 */
   .stage.wide video,.stage.wide .cover{inset:50% 0 auto;height:auto;aspect-ratio:16/9;translate:0 -50%;-webkit-mask:linear-gradient(#0000,#000 14%,#000 82%,#0000);mask:linear-gradient(#0000,#000 14%,#000 82%,#0000)}
 }
