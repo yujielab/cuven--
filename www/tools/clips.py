@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('mark', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mark.py'))
 mark = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mark)
