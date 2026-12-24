@@ -143,7 +143,7 @@ export default ({ read, code, cut, ok, swift }) => {
     theirs.videos = []; eyes.cancel(); tv.showing = nil
     // 那边刚上了新的一季，iPad 手上的片库是早先取的：再取一次
     let s2 = "/tv/剧/S2", fresh = theirs.refreshed; theirs.onRefresh = { theirs.series.append(Series(path: s2, name: "某剧")) }
-    (r, eyes) = sheet(s2 + "/E01.mkv", "某剧 · 第 1 集", series: s2, episode: 1); await r.start(on: r.screens![0], at: nil); ok(await till { tv.summons.last?.seriesPath == s2 }, "新的一季也放得了"); same([tv.summons.last?.title, String(theirs.refreshed - fresh)], ["某剧（片库）", "1"], "片名、是哪一季都对，只多取一次"); eyes.cancel(); tv.showing = nil; theirs.onRefresh = nil
+    (r, eyes) = sheet(s2 + "/E01.mkv", "某剧 · 第 1 集", series: s2, episode: 1); await r.start(on: r.screens![0], at: nil); ok(await till { tv.summons.last?.seriesPath == s2 }, "新的一季也放得了"); same([tv.summons.last?.title, String(theirs.refreshed - fresh)], ["某剧（片库）", "1"], "片名、是哪一季都对，只多取一次，也只取剧集表"); eyes.cancel(); tv.showing = nil; theirs.onRefresh = nil
     (r, eyes) = sheet("/ram/没列出来的.mkv"); await r.start(on: r.screens![0], at: 60); ok(await till { tv.summons.last?.path == "/ram/没列出来的.mkv" } && tv.summons.last?.title == "没列出来的", "片库里没列的照样放"); eyes.cancel(); tv.showing = nil
     // 还在找，手机上点了停止：不放了
     (theirs.libraryFetched, theirs.videos) = (false, []); let n = tv.summons.count
@@ -173,6 +173,9 @@ export default ({ read, code, cut, ok, swift }) => {
     (tv.showing!.path, tv.showing!.series, tv.showing!.at) = ("ext:cccccccc/88", "ext:cccccccc/tv/8/1", 200)
     ok(await till { Int(r.position(at: Date())) >= 200 }, "它换到 Plex 那一份：不说是哪一部，照样看得见放到哪儿"); same(r.current?.playing?.title, "某剧 · 第 2 集", "片名不变"); r.toggle(); ok(await till { tv.showing?.isPaused == true }, "也停得住")
     tv.showing!.episode = 3; ok(await till { r.current?.playing?.title == "某剧（界面） · 第 3 集" }, "它在 Plex 那一份上接了第 3 集"); same((await r.handOver())?.path, e3, "回到手机放的也是第 3 集：同一季里按集号找"); eyes.cancel()
+    // 它到了第 9 集，这一季里没有（没网、问不到也一样）：放原来那一集，不拿第 9 集停在的那一秒
+    tv.showing = nil; mine.playback.entries[e2] = entry(e2, 66); (r, eyes) = sheet(e2, "某剧 · 第 2 集", series: "/tv/剧/S1", episode: 2); await r.start(on: r.screens![0], at: 66); _ = await till { tv.showing != nil }; tv.showing?.isStarting = false; _ = await till { !r.isStarting }
+    (tv.showing!.path, tv.showing!.series, tv.showing!.episode, tv.showing!.at) = ("ext:cccccccc/89", "ext:cccccccc/tv/8/1", 9, 1500); _ = await till { Int(r.position(at: Date())) >= 1500 }; let kept = await r.handOver(); same([kept?.path, kept.map { String(Int($0.position)) }], [e2, "66"], "找不到那一集：放原来的，从自己记着的那儿起，不记错地方"); eyes.cancel(); mine.playback.entries[e2] = nil
     (r, eyes) = sheet(e2, "某剧 · 第 2 集", series: "/tv/剧/S1", episode: 2); await r.start(on: r.screens![0], at: 100); _ = await till { tv.showing != nil }; tv.showing?.isStarting = false; _ = await till { !r.isStarting }
     (tv.showing!.path, tv.showing!.series, tv.showing!.at) = ("ext:cccccccc/88", "ext:cccccccc/tv/8/1", 200); _ = await till { Int(r.position(at: Date())) >= 200 }; same((await r.handOver())?.path, e2, "还是那一集的，回到手机放原来那一份")
     // 那边的人自己换了别的看
@@ -203,7 +206,8 @@ struct Meta { var backdrop: String? }
 }
 @MainActor final class AppModel {
     var videos: [Video] = [], series: [Series] = [], seriesMetas: [String: Meta] = [:], libraryFetched = true, seriesFetched = true, playback = PlaybackStore(), refreshed = 0, onRefresh: (() -> Void)?
-    func refreshAll(pulled: Bool = false) async { refreshed += 1; try? await Task.sleep(nanoseconds: 5_000_000); onRefresh?() }
+    func refreshLibrary() async { refreshed += 100; try? await Task.sleep(nanoseconds: 5_000_000) }
+    func refreshSeries() async { refreshed += 1; try? await Task.sleep(nanoseconds: 5_000_000); onRefresh?() }
     func video(path: String) -> Video? { videos.first { $0.path == path } }
     func season(path: String) -> Series? { series.first { $0.path == path } }
     func storedTitle(path: String, seriesPath: String?, fallback: String) -> String { seriesPath.flatMap { season(path: $0) }.map { $0.name + "（片库）" } ?? fallback }

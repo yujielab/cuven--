@@ -773,8 +773,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 }
             }
         case .stop:
-            // 小窗里放着别的、正在打开这一部：这一部不要了
-            if inPiP, !startedPlaying { return cancelLoading() }
+            // 小窗里放着别的、正在打开这一部：这一部不要了。已经挂上、只是还没放起来的，留在小窗里停着
+            if inPiP, !startedPlaying {
+                cancelLoading()
+                holdPaused = true
+                return p.pause()
+            }
             guard let vc = controller, vc.presentingViewController != nil else { return p.pause() }
             guard vc.isBeingPresented else { return vc.dismiss(animated: true) }
             // 正弹出来的这半秒里收，系统当没听见：弹好了再收

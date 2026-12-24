@@ -303,7 +303,7 @@ final class DeviceLink {
                 // 刚打开 App，片库还在路上；或者那边有刚上的新一季，这台手上的是早先取的：取一次，等一等。
                 // 一直没有的照样放，路径说的是同一个片库
                 let late = !(model.libraryFetched && model.seriesFetched), fresh = Flag()
-                if !late { Task { await model.refreshAll(); fresh.isUp = true } }
+                if !late { Task { if series == nil { await model.refreshLibrary() } else { await model.refreshSeries() }; fresh.isUp = true } }
                 for _ in 0..<25 where !isListed() && !(late ? model.libraryFetched && model.seriesFetched : fresh.isUp) {
                     try? await Task.sleep(nanoseconds: 200_000_000)
                     if Task.isCancelled { return nil }

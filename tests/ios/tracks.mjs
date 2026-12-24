@@ -124,7 +124,7 @@ ${cut(code('Cuven/External/ExternalText.swift'), 'static func isDual(')}
     same(c.showing, Remote.Showing(path: "/ram/2", series: "/tv/剧", episode: 4, at: 77, isStarting: true, turn: 5), "正在打开下一集：是哪一集、会从哪儿起；还是这一次播放")
     c.resumeOverride = 12; same(c.showing?.at, 12, "叫它从哪儿起就说哪儿"); c.partStart = ("/ram/2", 0); same(c.showing?.isPart, true, "分成几段的")
     // 小窗里放着别的、正在打开这一部时叫停：这一部不要了，不是去停小窗里的
-    c.inPiP = true; c.obey(.stop, turn: 5); same(c.cancelled, 1, "小窗里放着别的：不要正在打开的这一部"); c.inPiP = false
+    c.inPiP = true; c.player!.timeControlStatus = .playing; c.obey(.stop, turn: 5); same(c.cancelled, 1, "小窗里放着别的：不要正在打开的这一部"); ok(c.holdPaused && c.player!.timeControlStatus == .paused, "已经挂上的也不会自己放起来"); (c.inPiP, c.holdPaused) = (false, false)
     let vc = Remote.Screen(); (c.controller, vc.presentingViewController, vc.isBeingPresented) = (vc, 1, true); c.obey(.stop, turn: 5); same(vc.dismissed, 0, "正弹出来：这会儿收，系统当没听见"); vc.isBeingPresented = false; try? await Task.sleep(nanoseconds: 700_000_000); same(vc.dismissed, 1, "弹好了再收"); c.obey(.stop, turn: 5); same(vc.dismissed, 2, "平时马上收"); c.controller = nil
     c.beganPath = nil; same(c.showing, nil, "什么都没开着")
   `, `struct FilmPart { var before: Double }

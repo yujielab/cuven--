@@ -321,16 +321,22 @@ final class ExternalRemote {
     /// 记住停在哪儿。看到头了的，再放从头起
     private func leave(at t: Double, of length: Double?) { left = length.map { $0 > 0 && t / $0 >= 0.95 } == true ? 0 : t }
 
-    /// 那边后来换成了哪一集：再叫谁放、回到这台放的就是它。换到别处那一份的（网慢、连不上），这台还是放原来的
-    private func follow() async {
-        guard let n = word.episode, n != film.episode, let sp = film.series else { return }
+    /// 那边后来换成了哪一集：再叫谁放、回到这台放的就是它。换到别处那一份的（网慢、连不上），这台还是放原来的。
+    /// 回 false：找不到是哪一份，还是原来那一集——那边停在第几秒说的是另一集，不能用
+    private func follow() async -> Bool {
+        guard let n = word.episode, n != film.episode, let sp = film.series else { return true }
         let name = named(word), listed = word.series.map { ExternalStore.shared.model?.season(path: $0) != nil } == true
         let there = word.path.flatMap { p in listed ? Film(path: p, title: name, series: word.series, episode: n) : nil }
         // 同一处的：就是它说的那一集（也可能是下一季的）
-        if let there, ExternalPath.server(of: there.path) == ExternalPath.server(of: path) { return film = there }
+        if let there, ExternalPath.server(of: there.path) == ExternalPath.server(of: path) {
+            film = there
+            return true
+        }
         // 在别处那一份上、说不出是哪一部的：原来那一季里找第几集
         let files = try? await ExternalStore.first(Task { try await APIClient.shared.episodes(seriesPath: sp) }, within: 6)
-        if let f = files?.first(where: { $0.ep == n }) { film = Film(path: f.path, title: name, series: sp, episode: n) } else if let there { film = there }
+        guard let found = files?.first(where: { $0.ep == n }).map({ Film(path: $0.path, title: name, series: sp, episode: n) }) ?? there else { return false }
+        film = found
+        return true
     }
 
     // MARK: 吩咐
@@ -339,11 +345,11 @@ final class ExternalRemote {
     func start(on s: ExternalScreen, at position: Double?) async {
         guard !isStarting, !isAsking else { return }
         isAsking = true
-        await follow()
+        let same = await follow()
         let may = s.isOwn ? await DeviceLink.shared.allowed(path) : true
         isAsking = false
         guard may, current == nil else { return }
-        let at = left ?? position, length = word.length ?? ExternalStore.shared.model?.playback.entry(path)?.duration
+        let at = same ? left ?? position : position, length = word.length ?? ExternalStore.shared.model?.playback.entry(path)?.duration
         var now = s
         now.playing = .init(item: s.isOwn ? path : item, title: title, show: nil, position: at ?? 0, length: s.isOwn ? length.flatMap { $0 > 0 ? $0 : nil } : nil, isPaused: false)
         (touched, turn, parted, trouble, problem, isBehind) = (true, nil, nil, nil, nil, false)
@@ -355,7 +361,7 @@ final class ExternalRemote {
             (asked, current, isStarting, answered, heard) = (k, now, true, Date(), Date())
             return
         }
-        (current, isStarting, began, heard) = (now, true, Date(), Date())
+        (current, isStarting, began, heard, word) = (now, true, Date(), Date(), DeviceLink.Word())
         do { try await run { [item, source] in try await $0.play(item, source: source, at: at ?? 0, on: s.id) } } catch {
             (current, isStarting, problem) = (nil, false, ExternalStore.plain(error))
         }
@@ -406,9 +412,8 @@ final class ExternalRemote {
                 DeviceLink.shared.say("ask", to: c.id)
                 for _ in 0..<30 where answered == since { try? await Task.sleep(nanoseconds: UInt64(pace / 30 * 1e9)) }
             }
-            let at = current == nil ? left ?? 0 : await stop()
-            await follow()
-            return await DeviceLink.shared.entry(path, series: film.series, episode: film.episode, at: at, length: word.length)
+            let at = current == nil ? left ?? 0 : await stop(), same = await follow()
+            return await DeviceLink.shared.entry(path, series: film.series, episode: film.episode, at: same ? at : nil, length: same ? word.length : nil)
         }
         let at = await stop()
         func near() -> Bool { store.model?.playback.entries[path].map { abs($0.position - at) < 15 } == true }
