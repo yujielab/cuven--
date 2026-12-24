@@ -51,21 +51,21 @@ br.s{display:none}
 .bar-more{display:none}
 
 /* 开场 */
-.hero{position:relative;background:#fff;--paper:#fff;--hero-w:min(1500px,104vw,calc((100svh - var(--nav))*1.65));--hero-y:46%}
-/* 黑底的开场 */
-.hero.night{background:#000;color:#f5f5f7;--paper:#000;--hero-w:max(100vw,calc((100svh - var(--nav))*1.78));--hero-y:47%}
+.hero{position:relative;background:#fff;--paper:#fff;--hero-w:min(1560px,98vw,calc((100svh - var(--nav))*1.42));--hero-x:57%;--hero-y:45.5%}
+/* 黑底的开场（换上 hero-n1 那张，页面加 class="night" data-dark） */
+.hero.night{background:#000;color:#f5f5f7;--paper:#000;--hero-w:max(100vw,calc((100svh - var(--nav))*1.78));--hero-x:50%;--hero-y:47%}
 .night .pill.dark{background:#f5f5f7;color:#1d1d1f}
 .night .pill.dark:hover{background:#fff}
 .night .pill.line{color:#f5f5f7;box-shadow:inset 0 0 0 1px rgba(245,245,247,.8)}
 .night .pill.line:hover{background:#f5f5f7;color:#1d1d1f}
 .pin{position:sticky;top:var(--nav);height:calc(100svh - var(--nav));min-height:480px;overflow:hidden;background:var(--paper)}
 .device{position:absolute;inset:0}
-.device img{position:absolute;left:50%;top:var(--hero-y);width:var(--hero-w);max-width:none;height:auto;transform:translate(-50%,-50%)}
+.device img{position:absolute;left:var(--hero-x);top:var(--hero-y);width:var(--hero-w);max-width:none;height:auto;transform:translate(-50%,-50%)}
 .device .sharp{opacity:calc(1 - var(--p,0)*1.15)}
-.device .soft{opacity:var(--p,0)}
+.device .soft{width:calc(var(--hero-w)*1.3);opacity:calc(var(--p,0)*.9)}
 .haze{position:absolute;inset:0}
-.haze::before{content:"";position:absolute;inset:0;background:var(--paper);opacity:calc(var(--p,0)*.62)}
-.haze::after{content:"";position:absolute;inset:auto 0 0;height:42%;background:linear-gradient(0deg,var(--paper) 10%,transparent);opacity:.86}
+.haze::before{content:"";position:absolute;inset:0;background:var(--paper);opacity:calc(var(--p,0)*.76)}
+.haze::after{content:"";position:absolute;inset:auto 0 0;height:26%;background:linear-gradient(0deg,var(--paper) 18%,transparent)}
 .intro{position:absolute;inset:auto max(24px,calc((100vw - 1260px)/2)) 56px;display:flex;align-items:flex-end;justify-content:space-between;gap:24px;opacity:calc(1 - var(--p,0)*2.6)}
 .intro p{margin-top:14px;font-size:20px;line-height:28px;font-weight:600}
 .intro-go{display:flex;gap:12px;flex:none}
@@ -181,8 +181,8 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
 .price{padding-top:20px;padding-bottom:170px}
 .why{display:grid;grid-template-columns:repeat(12,1fr);gap:20px;max-width:1240px;margin:72px auto 0;padding:0 20px}
 .why li{grid-column:span 4;display:flex;flex-direction:column;justify-content:space-between;gap:56px;min-height:340px;padding:38px 36px 36px;border-radius:28px;background:var(--mist)}
-.why li:nth-child(1),.why li:nth-child(4){grid-column:span 7}
-.why li:nth-child(2),.why li:nth-child(3){grid-column:span 5}
+.why li:nth-child(1),.why li:nth-child(4),.why li:nth-child(5){grid-column:span 7}
+.why li:nth-child(2),.why li:nth-child(3),.why li:nth-child(6){grid-column:span 5}
 .why li{position:relative}
 .why em{position:absolute;top:36px;right:36px;padding:4px 14px;border-radius:999px;background:rgba(255,255,255,.18);color:#fff;font-size:13px;line-height:22px;font-style:normal;font-weight:500}
 .why .gpu{overflow:hidden;background:#000;--mute:#a1a1a6}
@@ -198,7 +198,8 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
 .why p{max-width:440px;color:var(--mute);font-size:16px;line-height:28px;font-weight:500;text-wrap:pretty}
 .why .night{background:#000;--mute:#a1a1a6}
 .why .night b{color:#f5f5f7}
-.why .night strong{font-size:168px;background:linear-gradient(100deg,#4f86ff,#8fd0ff 60%,#fff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.why .night strong{background:linear-gradient(100deg,#4f86ff,#8fd0ff 60%,#fff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.why .night.wide strong,.why .blue strong{font-size:168px}
 .why .blue{background:linear-gradient(150deg,#0a2bff,#0b7bff);color:#fff;--mute:rgba(255,255,255,.84)}
 .why .blue b{color:#fff}
 .why-end{margin-top:52px;padding:0 24px;color:var(--mute);font-size:17px;line-height:30px;text-align:center;text-wrap:balance}
@@ -252,6 +253,7 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
   :root{--col:692px;--card-w:min(692px,calc(100vw - 88px));--card-h:446px;--big:48px;--big-lh:60px}
   .bar-links{gap:20px}
   .mark{--mark:54px}
+  .hero{--hero-w:min(98vw,calc((100svh - var(--nav))*1.25));--hero-x:61%;--hero-y:44%}
   .intro{inset-inline:52px;bottom:44px}
   .intro p{font-size:17px;line-height:25px}
   .verse p{font-size:32px;line-height:47px}
@@ -276,7 +278,7 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
   .why li:nth-child(1),.why li:nth-child(4){grid-column:span 12}
   .why li:last-child{grid-column:span 12;min-height:0}
   .why .opus strong small:only-child{font-size:80px}
-  .why strong{font-size:80px}.why .night strong{font-size:128px}
+  .why strong{font-size:80px}.why .night.wide strong,.why .blue strong{font-size:120px}
   .why p{font-size:15px;line-height:26px}
   .door h2{font-size:36px;line-height:47px}
   .door p{font-size:16px;line-height:28px}
@@ -304,8 +306,8 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
   .intro{inset-inline:24px;bottom:34px;flex-direction:column;align-items:center;text-align:center;gap:20px}
   .intro .mark{margin:0 auto}
   .intro p{margin-top:9px;font-size:15.5px;line-height:23px}
-  .haze::after{height:44%}
-  .hero{--hero-w:124vw;--hero-y:40%}
+  .haze::after{display:none}
+  .hero{--hero-w:138vw;--hero-x:50%;--hero-y:39.5%}
   .hero.night{--hero-w:205vw;--hero-y:38%}
   .verse{padding:22svh 24px 30svh}
   .verse p{font-size:clamp(20px,5.9vw,29px);line-height:1.5}
@@ -350,7 +352,7 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
   .price{padding-top:0;padding-bottom:84px}
   .why{gap:12px;margin-top:44px;padding:0 12px}
   .why li,.why li:nth-child(n){grid-column:span 12;min-height:0;padding:28px 24px;gap:26px;border-radius:24px}
-  .why strong{font-size:64px}.why .night strong{font-size:clamp(84px,25vw,128px)}
+  .why strong{font-size:64px}.why .night.wide strong,.why .blue strong{font-size:clamp(84px,25vw,120px)}
   .why p{font-size:14px;line-height:24px}
   .why em{top:24px;right:22px}
   .why .gpu::after{top:24px;right:22px;width:88px;height:88px;background-size:9px 9px,9px 9px,auto}
@@ -367,9 +369,12 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
   .door.films ul{grid-template-columns:1fr;gap:14px;margin-top:30px}
   .door.films li span{margin-top:10px;font-size:14px}
 }
+/* iPad 竖着 */
+@media (min-width:735px) and (max-width:1068px) and (max-aspect-ratio:1/1){.hero{--hero-w:118vw;--hero-x:50%;--hero-y:41%}}
 /* iPhone Duo 横过来折着、手机横拿：高度很小 */
 @media (max-width:1068px) and (max-height:480px){
   .pin{min-height:0}
+  .hero{--hero-w:calc((100svh - var(--nav))*1.24);--hero-x:60%;--hero-y:40%}
   .intro{bottom:20px;flex-direction:row;text-align:left}
   .mark{--mark:36px}
   .intro .mark{margin:0}

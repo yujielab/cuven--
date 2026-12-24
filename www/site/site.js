@@ -73,9 +73,10 @@
     c.ctl.addEventListener('click', () => { c.by = true; if (v.paused || v.ended) { c.stop = false; c.go(); } else { c.stop = true; v.pause(); } });
     v.addEventListener('playing', () => { is('playing'); ring(c); });
     v.addEventListener('pause', () => is(v.ended ? 'ended' : 'paused'));
+    v.addEventListener('emptied', () => is('paused'));
     v.addEventListener('ended', () => is('ended'));
     v.addEventListener('loadeddata', () => c.ctl.classList.add('ready'));
-    v.addEventListener('error', () => { box.classList.remove('on'); c.ctl.classList.remove('ready'); });
+    v.addEventListener('error', () => { if (v.src) { box.classList.remove('on'); c.ctl.classList.remove('ready'); } });
     clips.set(v, c);
     if (calm.matches || save) c.ctl.classList.add('ready');
   }
@@ -90,7 +91,21 @@
       else if (!e.isIntersecting) { c.seen = 0; if (!c.v.paused) c.v.pause(); }
     }
   }, { threshold: [0, .5] });
-  for (const v of clips.keys()) { near.observe(v); watch.observe(v); }
+  // 三十来段视频，看过的都留着的话手机内存撑不住：离开三屏以外就放掉，滚回来再从缓存里取
+  const far = new IntersectionObserver(l => {
+    for (const e of l) {
+      const v = e.target, c = clips.get(v);
+      if (e.isIntersecting || !v.src) continue;
+      v.pause();
+      c.box.classList.remove('on');
+      c.ctl.classList.remove('ready');
+      c.seen = 0;
+      v.removeAttribute('src');
+      v.load();
+      near.observe(v);
+    }
+  }, { rootMargin: '300% 100%' });
+  for (const v of clips.keys()) { near.observe(v); watch.observe(v); far.observe(v); }
   document.addEventListener('visibilitychange', () => { for (const c of clips.values()) if (document.hidden) { if (!c.v.paused) { c.v.pause(); c.back = true; } } else if (c.back) { c.back = false; c.go(); } });
 
   // ── 横滑的卡片：两颗箭头，一次一张

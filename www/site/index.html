@@ -7,7 +7,7 @@
 <meta name="description" content="Cuven Max 是一款私人影院 App：点开就放，放的就是原画。支持杜比视界、HDR10+ 和杜比全景声，能接上自己的 Emby、Jellyfin、Plex、WebDAV，还能和朋友隔着屏幕一起看。支持 iPhone、iPhone Duo 和 iPad。">
 <link rel="canonical" href="https://www.cuven.us/">
 <meta name="robots" content="index,follow,max-image-preview:large,max-video-preview:-1">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#ffffff">
 <meta name="format-detection" content="telephone=no">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Cuven Max">
@@ -28,7 +28,7 @@
 <body>
 <a class="skip" href="#main">跳到正文</a>
 
-<header class="bar dark" id="bar">
+<header class="bar" id="bar">
   <div class="bar-in">
     <a class="bar-name" href="/">Cuven Max</a>
     <button class="bar-more" type="button" aria-expanded="false" aria-controls="bar-links" aria-label="打开菜单"><svg viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1.5l5 5 5-5"/></svg></button>
@@ -46,7 +46,7 @@
 <main id="main">
 
 <!-- 开场：产品钉在原处，文字从上面滚过去 -->
-<section class="hero night" data-scene="hero" data-dark>
+<section class="hero" data-scene="hero">
   <div class="pin">
     <div class="device" aria-hidden="true"><!--HERO--></div>
     <div class="haze"></div>
@@ -220,8 +220,10 @@
     <li><strong>14<small>万行</small></strong><p><b>最难的几样，都是自己写的。</b>换封装、插帧、半折时的光影，没有现成的可以拿来用。慢是慢了点，可画质和速度就是从这儿来的。</p></li>
     <li class="gpu"><strong>10×10</strong><p><b>插帧和以后的每一个模型，都在大算力上练。</b>我们承诺：插帧，还有未来所有的神经网络模型，都由 10×10 块 H100 的算力中心持续迭代。练好一版，就更新给你一版。</p></li>
     <li class="wide opus"><em>即将推出</em><strong><small>无限量</small></strong><p><b>翻译，交给 Claude Opus 5.6，不限量。</b>外语综艺等不到中文字幕？付费用户想翻多少就翻多少，用的是最聪明的那一档模型，费用我们来出。<a class="note" href="#n7" aria-label="脚注 7">7</a></p></li>
+    <li class="wide blue"><strong>10<small>年</small></strong><p><b>付一次，更新十年。</b>我们承诺：从你付款那天起，长达十年的技术更新都算在里面了。新系统、新功能、新模型，出一样，就给你一样。<a class="note" href="#n8" aria-label="脚注 8">8</a></p></li>
+    <li class="night"><strong>72<small>小时</small></strong><p><b>苹果发新设备，三天内就配好。</b>不只是能打开。界面和动效，都会为它单独设计一遍，就像我们给 iPhone Duo 做的那样。<a class="note" href="#n8" aria-label="脚注 8">8</a></p></li>
     <li><strong><small>一台一签</small></strong><p><b>每一份，都有真人经手。</b>你付款以后，会有人按你的设备单独签名，再把账户给你开好。不是一个安装包，发给所有人。</p></li>
-    <li class="blue"><strong>0</strong><p><b>没有广告，没有月费。</b>片子前面不塞广告，功能也不拆开来卖。付过这一次，功能全都给你。</p></li>
+    <li><strong>0</strong><p><b>没有广告，没有月费。</b>片子前面不塞广告，功能也不拆开来卖。付过这一次，功能全都给你。</p></li>
     <li><strong>24<small>小时</small></strong><p><b>背后一直有机器在跑。</b>一起看的房间、云上的备份，白天黑夜都开着，这部分的开销，也算在里面了。</p></li>
   </ul>
   <p class="why-end">还是觉得贵？没关系，先<a href="/films/max" data-film="max">看完那支片子</a>，想好了再来。</p>
@@ -231,7 +233,7 @@
 <section class="doors" id="get">
   <div class="door get">
     <div><h2>今晚，<br>就看起来？</h2>
-      <p>100 USDT，一次付清。签名和账户我们都给你办好，你留个邮箱和设备，签好了就能装。</p>
+      <p>100 USDT，付一次，更新十年。签名和账户我们都给你办好，你留个邮箱和设备，签好了就能装。</p>
       <p class="door-go"><a class="pill blue" href="https://share.cuven.us/pay">获取 Cuven Max</a><a class="more" href="https://share.cuven.us/login">已有账户，登录下载</a></p></div>
     <img src="/img/icon-512.png" width="512" height="512" alt="Cuven Max 的图标" loading="lazy" decoding="async">
   </div>
@@ -256,6 +258,7 @@
       <li id="n5">100 尼特与 10,000 尼特分别是 SDR（ITU-R BT.1886）和 PQ（SMPTE ST 2084）标准的亮度上限。实际亮度取决于影片和屏幕。</li>
       <li id="n6">2026 年 12 月由 Cuven 测试：同一段 24 秒的 4K HEVC 影片，换封装用去处理器 0.36 秒，转成 H.264（x264 veryfast，CRF 23）用去 186 秒。</li>
       <li id="n7">面向付费用户的承诺。Claude Opus 5.6 翻译即将推出，用在没有中文字幕的外语综艺上，上线以后会在 App 里开启。</li>
+      <li id="n8">面向付费用户的承诺：自付款之日起，最长十年的技术更新；Apple 最新设备发布后 72 小时内，提供兼容它的版本，以及专属的界面设计与动效。</li>
     </ol>
     <p>Cuven Max 需要 iOS 26 或更新版本，支持 iPhone、iPhone Duo 和 iPad。画面为演示效果。屏幕上出现的影片名称、海报和剧照归各自的权利人所有，只用来展示界面。</p>
     <p>iPhone、iPad、AirPods 是 Apple Inc. 的商标。杜比、杜比视界、杜比全景声是杜比实验室的商标。Emby、Jellyfin、Plex 是各自所有者的商标。Claude 是 Anthropic 的商标，H100 是 NVIDIA 的产品。Cuven 与上述公司没有从属或合作关系。</p>
