@@ -145,10 +145,9 @@ export default async function reel(root, fail) {
   if (!gpu || !pics) return fail(gpu ? '图没取到' : '没有能用的显卡接口');
   let alive = true;
   gpu.lost.then(e => { if (alive) { alive = false; cancelAnimationFrame(raf); fail(e?.message || '显卡断开了'); } });
-  gpu.image(3, levels(pics[0], 2048, 1152));
-  gpu.image(4, levels(pics[1], 2048, 1152));
-  gpu.image(7, [levels(pics[2], 1024, 576)[0]]);
-  gpu.bytes(5, noise(), 256);
+  // 一样一样来，中间让一让：这时候人多半正在滚
+  const rest = () => new Promise(r => setTimeout(r, 8));
+  for (const job of [() => gpu.image(3, levels(pics[0], 2048, 1152)), () => gpu.image(4, levels(pics[1], 2048, 1152)), () => gpu.image(7, [levels(pics[2], 1024, 576)[0]]), () => gpu.bytes(5, noise(), 256)]) { await rest(); if (!alive) return; job(); }
 
   // ── 版面
   let NX, NY, COUNT;
@@ -242,13 +241,23 @@ export default async function reel(root, fail) {
   }
 
   // ── 一帧一帧
-  let raf = 0, t0 = 0, prev = 0, slow = 0, n = 0;
+  let raf = 0, t0 = 0, prev = 0, slow = 0, n = 0, was = 0, few = 0, tune = !root.dataset.scale;
   const frame = ms => {
     raf = requestAnimationFrame(frame);
     t0 ||= ms;
     const dt = ms - prev; prev = ms;
-    // 跟不上就降一档画布，不丢帧
-    if (dt < 200 && !root.dataset.scale) { slow = lerp(slow || dt, dt, .05); if (++n > 50 && slow > 23) { n = 0; slow = 0; if (scale > .55) { scale *= .82; size(); } else if (NX > 400) grid(NX > 640 ? 640 : NX * .75 | 0); } }
+    // 跟不上就降一档画布，再不行降光点。降了也没变快的（低电量模式只给 30 帧）换回来，不再动
+    if (tune && dt < 200) {
+      slow = lerp(slow || dt, dt, .05);
+      if (++n > 50 && slow > 23) {
+        const vain = was && slow > was * .93;
+        was = slow;
+        if (!few && (vain || scale < .55)) { few = NX; if (vain) scale = 1; size(); grid(Math.min(NX, 480)); }
+        else if (few) { if (vain) grid(few); tune = false; }
+        else { scale *= .8; size(); }
+        n = 0; slow = 0;
+      }
+    }
     const t = (ms - t0) / 1000, p = root.dataset.at ? +root.dataset.at : clamp((scrollY - top) / run);
     if (ms > held) {
       to.x = Math.sin(t * .53) * .55 + Math.sin(t * 1.31) * .18; to.y = Math.cos(t * .41) * .35;
