@@ -1,0 +1,257 @@
+// 自己的几台设备互相叫着放片、当遥控器（DeviceLink、ExternalRemote）。
+// App 自己的两份原样编进来，手机和 iPad 各一个 DeviceLink，中间的房间服务照 watch/worker.js 的规矩转话（真的那一头在 watch/test-cloud.mjs）
+export default ({ read, code, cut, ok, swift }) => {
+  const plain = s => s.replace(/@ObservationIgnored |@Observable\n?/g, '').replace(/^import .*$/gm, '').replace(/private(\(set\))? /g, '').replace(/static let shared/g, 'static var shared');
+  const link = code('Cuven/Core/DeviceLink.swift'), rs = code('Cuven/External/ExternalStore+Remote.swift'), pl = code('Cuven/Core/Player.swift');
+  const inbox = code('Cuven/UI/WatchInvite.swift'), sheet = code('Cuven/UI/ExternalRemoteView.swift'), detail = code('Cuven/UI/WebDetail.swift'), arc = code('Cuven/UI/DetailArcMenu.swift');
+
+  ok(/URLQueryItem\(name: "m", value: DeviceModel\.name\)/.test(inbox) && /if ExternalStore\.shared\.servers\.contains\(where: \\\.kind\.isMediaServer\) \{ query\.append\(URLQueryItem\(name: "e"/.test(inbox), '收件箱：报上这台叫什么；有自己的服务器才说它在那里的编号');
+  ok((inbox.match(/DeviceLink\.shared\.lost\(\)/g) || []).length === 2 && /DeviceLink\.shared\.clear\(\)/.test(cut(inbox, 'private func clear()')) && /DeviceLink\.shared\.found\(o\["list"\]\)/.test(inbox) && /case "cast":\s*DeviceLink\.shared\.heard\(o\)/.test(inbox), '断开、连不上都说一声；换了人清掉');
+  ok(!/title|name/.test(cut(link, 'func say(').replace(/"[a-z]+"/g, '')) && !/Perf\.log\([^)]*(path|title|name)/.test(link), '说出去的没有片名，诊断里也没有');
+  ok(/onRemote: remoteAction\(meta\)/.test(detail) && /onRemote: remoteAction\(next\)/.test(detail) && /Stop\(id: "remote"/.test(arc) && /case "remote":[\s\S]{0,80}onRemote\?\(\)/.test(arc), '电影、剧集的详情页和 iPhone Duo 的「+」里都有');
+  ok(/onRestart != nil \|\| onShare != nil \|\| onRemote != nil/.test(detail), '没看过的片库影片也有「…」');
+  ok(/PlayerCoordinator\.shared\.summoned\(next, model: model\)/.test(sheet), '在此设备上继续：从那台停下的那一处、那一集起');
+
+  // 房间服务认得的几样，App 说的都在里面
+  const worker = read('../watch/worker.js'), kept = /return \{ do: m\.do, ([\s\S]*?)\};/.exec(worker)?.[1] || '';
+  const said = [...(cut(link, 'func say(') + cut(link, 'private func answer(')).matchAll(/o\["(\w+)"\]/g)].map(m => m[1]);
+  ok(said.length > 6 && said.every(k => new RegExp(`\\b${k}: `).test(kept)), 'App 说的每一样房间服务都转', said.filter(k => !new RegExp(`\\b${k}: `).test(kept)));
+  const verbs = /const CASTS = new Set\(\[([^\]]*)\]/.exec(worker)?.[1] || '';
+  ok(['play', 'pause', 'resume', 'seek', 'stop', 'ask', 'state'].every(v => verbs.includes(`'${v}'`) && link.includes(`"${v}"`) || rs.includes(`"${v}"`)), '说的几句话也都认得');
+
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalAddress.swift', 'Cuven/External/ExternalKept.swift', 'Cuven/Core/TitleText.swift'], `
+    let phone = DeviceLink.shared, pad = DeviceLink(), air = Air(phone, pad), tv = PlayerCoordinator.shared, store = ExternalStore.shared
+    let mine = AppModel(), theirs = AppModel()
+    (phone.model, store.model, pad.model) = (mine, mine, theirs)
+    for m in [mine, theirs] {
+        m.videos = [Video(path: "/ram/沙丘.mkv", name: "沙丘.mkv"), Video(path: "ext:aaaaaaaa/7", name: "七.mkv")]
+        m.series = [Series(path: "/tv/剧/S1", name: "某剧")]
+    }
+    store.servers = [ExternalServer(id: "aaaaaaaa", kind: .emby, name: "家", base: "https://nas", username: "a"), ExternalServer(id: "cccccccc", kind: .plex, name: "P", base: "https://p", username: "a"),
+                     ExternalServer(id: "dddddddd", kind: .webdav, name: "盘", base: "https://d", username: "a")]
+    (phone.pause, pad.pause) = (0.002, 0.002)
+    func rest(_ ms: Double = 30) async { try? await Task.sleep(nanoseconds: UInt64(ms * 1e6)) }
+    /// 等它成了，最多一秒
+    func till(_ f: () -> Bool) async -> Bool { for _ in 0..<200 { if f() { return true }; await rest(5) }; return f() }
+    func sheet(_ path: String, _ title: String = "沙丘", series: String? = nil, episode: Int? = nil) -> (ExternalRemote, Task<Void, Never>) {
+        let r = ExternalRemote(path, title: title, series: series, episode: episode)!
+        (r.pace, r.silence, r.patience) = (0.02, (0.2, 0.3), 0.2)
+        return (r, Task { await r.watch() })
+    }
+    let dune = "/ram/沙丘.mkv", mine7 = "ext:aaaaaaaa/7"
+
+    // ── 菜单里什么时候有 ──
+    ok(!phone.offers(dune), "没见过别的设备：没有这一项")
+    phone.found(nil); ok(!phone.offers(dune) && phone.since == nil, "后台还是老的：当没有这回事")
+    phone.found([["id": "phone", "name": "自己"], ["id": "pad", "name": " iPad Pro ", "e": "ab12"], ["id": "x"], ["name": "没有编号"]])
+    same(phone.devices.map(\\.name), ["Cuven Max", "iPad Pro"], "列别的设备，不列自己；没名字的也认得出"); same(phone.devices.last?.outside, "ab12", "它在服务器那里的编号")
+    ok(phone.offers(dune) && phone.offers(mine7) && phone.offers("ext:dddddddd/x"), "片库里的、自己服务器上的都能送过去")
+    ok(!phone.offers("ext:cccccccc/1") && !phone.offers("ext:aaaaaaaa/tv/9/1") && !phone.offers("ext:aaaaaaaa/split") && !phone.offers("ext:aaaaaaaa/extra") && !phone.offers("ext:eeeeeeee/1") && !phone.offers(""), "Plex、一季、分成几段的、花絮、不认识的服务器：没有")
+    ok(phone.offers("ext:ffffffff/gift"), "朋友分享来的也行")
+    phone.lost(); ok(phone.devices.isEmpty && phone.offers(dune), "它走了：菜单里还留着，点开教人怎么让它出现")
+    phone.clear(); ok(!phone.offers(dune), "换了人：不留")
+    air.meet()
+
+    // ── 叫 iPad 放片库里的一部，当遥控器 ──
+    var (r, eyes) = sheet(dune)
+    same(r.screens?.map(\\.name), ["iPad"], "片库里的一部：不用等哪台服务器，马上列出来"); ok(!r.findsTV, "也不教人去开电视")
+    ok(await till { air.said("phone").contains("ask") }, "点开时问一声它在放什么")
+    await rest(); ok(r.current == nil, "它什么都没放：等人挑")
+    mine.playback.entries[dune] = entry(dune, 1830)
+    await r.start(on: r.screens![0], at: 1830)
+    ok(r.isStarting && r.current?.name == "iPad", "叫了，等它放起来")
+    ok(await till { tv.summons.count == 1 }, "iPad 听到了")
+    let asked = air.first("play")!
+    ok(asked["path"] as? String == dune && asked["at"] as? Double == 1830 && asked["len"] as? Double == 7200 && asked["to"] as? String == "pad" && Set(asked.keys) == ["t", "to", "do", "k", "path", "at", "len"], "说的只有哪一部、从第几秒")
+    same([tv.summons[0].path, tv.summons[0].title, tv.summons[0].name], [dune, "沙丘（片库）", "沙丘.mkv"], "片名是它自己片库里的"); same(tv.summons[0].position, 1830, "从那儿起")
+    await rest(60); ok(r.isStarting && r.current != nil, "它还在打开：接着等，不算没动静")
+    tv.showing?.isStarting = false; tv.showing?.at = 1831
+    ok(await till { !r.isStarting && Int(r.position(at: Date())) == 1831 }, "放起来了，时间对得上"); same(r.current?.playing?.length, 7200, "多长也知道")
+    r.toggle(); ok(r.current?.playing?.isPaused == true, "手机上马上变")
+    ok(await till { tv.orders == ["pause 1"] }, "iPad 停了：说的是第几次播放")
+    r.seek(to: 3000); ok(await till { tv.orders.last == "seek(3000.0) 1" }, "跳过去"); await rest(60)
+    ok(r.current?.playing?.isPaused == true && Int(r.position(at: Date())) == 3000, "它报上来的对得上，不弹回去")
+    ok(!air.log.contains { $0["do"] as? String != "play" && $0["from"] as? String == "phone" && $0["path"] != nil }, "放起来以后说的话里不再带是哪一部")
+    // 叫它停之前就在路上的那句回话晚到了：不算
+    air.slow = 40; await rest(120); r.toggle(); var flips = 0; for _ in 0..<25 { if r.current?.playing?.isPaused != false { flips += 1 }; await rest(5) }; same(flips, 0, "晚到的旧回话不把按钮弹回去"); air.slow = 0; await rest(90)
+    // iPad 上的人自己停了、关了
+    tv.showing?.isPaused = true; ok(await till { r.current?.playing?.isPaused == true }, "那边按了暂停，这边跟着")
+    tv.showing = nil; ok(await till { r.current == nil }, "那边关了：回到挑设备"); same(r.trouble, nil, "不当成出错")
+
+    // ── 说不出去、没动静 ──
+    air.padUp = false; await r.start(on: ExternalScreen(id: "pad", name: "iPad", isOwn: true), at: nil)
+    ok(await till { r.trouble == .init(kind: .silent, name: "iPad") } && r.current == nil, "它已经不在了：马上说")
+    air.padUp = true; air.deaf = true; await r.start(on: ExternalScreen(id: "pad", name: "iPad", isOwn: true), at: nil)
+    ok(await till { r.trouble?.kind == .silent }, "连着却不吭声：过一会儿也说"); air.deaf = false
+    phone.lost(); air.phoneUp = false; await r.start(on: ExternalScreen(id: "pad", name: "iPad", isOwn: true), at: nil)
+    ok(r.trouble?.kind == .lost && !r.isStarting, "这台断着：说断开了"); air.phoneUp = true; air.meet()
+    tv.isSummonable = false; await r.start(on: r.screens![0], at: nil); ok(await till { r.trouble?.kind == .busy }, "正一起看着：它说忙"); tv.isSummonable = true
+    ok(tv.summons.count == 1, "这几回都没有放")
+    await r.start(on: r.screens![0], at: nil); ok(await till { tv.summons.count == 2 } && r.trouble == nil, "再叫就放；上回的话收起来")
+    same(tv.summons[1].position, 0, "这台没看过、它也没看过：从头")
+    // 手机锁了屏又解开：不算它没动静
+    tv.showing?.isStarting = false; ok(await till { !r.isStarting }, "放着")
+    phone.lost(); air.phoneUp = false; await rest(400); ok(r.current != nil, "手机断着的时候：遥控器留着"); air.phoneUp = true; air.meet(); await rest(100); ok(r.current != nil && r.trouble == nil, "连上接着遥控")
+    air.deaf = true; ok(await till { r.current == nil && r.trouble == .init(kind: .lost, name: "iPad") }, "它断了好一会儿：说断开了"); air.deaf = false
+    eyes.cancel(); await rest(); ok(phone.remote == nil, "弹层收起来：不再听")
+    ok(tv.showing != nil, "收起来，那边照放")
+
+    // ── 再点开：它正放着的就是这一部，直接是遥控器 ──
+    (r, eyes) = sheet(dune); ok(await till { r.current?.name == "iPad" && !r.isStarting }, "直接是遥控器")
+    let left = await r.stop(); ok(left >= 0 && r.current == nil, "停下来"); ok(await till { tv.showing == nil }, "iPad 停了"); await rest(80); r.heard("pad", .init(on: .playing, path: dune, at: 9)); ok(r.current == nil, "停了以后不会又认回来")
+    eyes.cancel()
+    tv.show(mine7); store.agreed = false; (r, eyes) = sheet(mine7); await rest(80); ok(r.current == nil && air.last("state")?["path"] == nil && air.last("state")?["on"] as? String == "playing", "没同意 Cuven Max Cloud：不说出放的是自己服务器上的哪一部")
+    let plays = air.count("play"); ExternalCloud.shared.answer = false; await r.start(on: ExternalScreen(id: "pad", name: "iPad", isOwn: true), at: 5)
+    ok(air.count("play") == plays && r.current == nil && ExternalCloud.shared.asks == 1, "送自己服务器上的：先问，不同意就不说"); ExternalCloud.shared.answer = true
+    await r.start(on: ExternalScreen(id: "pad", name: "iPad", isOwn: true), at: 5); ok(await till { tv.summons.last?.path == mine7 }, "同意了才说"); eyes.cancel(); tv.showing = nil
+
+    // ── iPad 上没有这一部：先去那台服务器上找 ──
+    theirs.videos.removeAll { $0.path == mine7 }; store.onSeek = nil
+    (r, eyes) = sheet(mine7); await r.start(on: ExternalScreen(id: "pad", name: "iPad", isOwn: true), at: nil)
+    ok(await till { r.trouble?.kind == .missing } && store.sought.last == mine7, "找过了也没有：说清楚")
+    store.onSeek = { theirs.videos.append(Video(path: mine7 + "~别的版本", name: "七 4K.mkv")) }
+    await r.start(on: ExternalScreen(id: "pad", name: "iPad", isOwn: true), at: nil); ok(await till { tv.summons.last?.path == mine7 + "~别的版本" }, "那个版本没有，还是这一部"); eyes.cancel(); tv.showing = nil
+    // 片库还在路上：等它；一直没有的照样按路径放
+    (theirs.libraryFetched, theirs.videos) = (false, []); Task { await rest(40); theirs.videos = [Video(path: dune, name: "沙丘.mkv")]; theirs.libraryFetched = true }
+    (r, eyes) = sheet(dune); await r.start(on: r.screens![0], at: nil); ok(r.isStarting, "等着"); ok(await till { tv.summons.last?.title == "沙丘（片库）" }, "刚打开 App、片库还没到：等到了再放"); tv.showing = nil
+    await r.start(on: r.screens![0], at: nil); _ = await till { tv.showing != nil }
+    theirs.videos = []; eyes.cancel(); tv.showing = nil
+    (r, eyes) = sheet("/ram/没列出来的.mkv"); await r.start(on: r.screens![0], at: 60); ok(await till { tv.summons.last?.path == "/ram/没列出来的.mkv" } && tv.summons.last?.title == "没列出来的", "片库里没列的照样放"); eyes.cancel(); tv.showing = nil
+    // 还在找，手机上点了停止：不放了
+    (theirs.libraryFetched, theirs.videos) = (false, []); let n = tv.summons.count
+    (r, eyes) = sheet(dune); await r.start(on: r.screens![0], at: nil); _ = await till { air.last("state")?["on"] as? String == "starting" }; await r.stop(); await rest(40); theirs.libraryFetched = true; await rest(300)
+    same(tv.summons.count, n, "还在找就点了停止：不会过一会儿自己放起来"); eyes.cancel()
+    theirs.videos = [Video(path: dune, name: "沙丘.mkv")]
+
+    // ── 剧集：自己接了下一集，遥控器跟着；回到手机上放的是那一集 ──
+    let e2 = "/tv/剧/S1/E02.mkv", e3 = "/tv/剧/S1/E03.mkv"
+    (r, eyes) = sheet(e2, "某剧 · 第 2 集", series: "/tv/剧/S1", episode: 2); await r.start(on: r.screens![0], at: 100)
+    ok(await till { tv.summons.last?.path == e2 }, "叫它放一集"); same([tv.summons.last?.seriesPath, tv.summons.last?.subtitle, tv.summons.last?.title], ["/tv/剧/S1", "第 2 集", "某剧（片库）"], "是哪一季的第几集：后面的会接着放")
+    tv.showing?.isStarting = false; ok(await till { !r.isStarting }, "放着"); same(r.current?.playing?.title, "某剧 · 第 2 集", "片名照原来的")
+    (tv.showing!.path, tv.showing!.episode, tv.showing!.at) = (e3, 3, 45); ok(await till { r.current?.playing?.title == "某剧（界面） · 第 3 集" }, "接了下一集：片名跟着换"); ok(r.current?.playing?.item == e3, "还是它的遥控器")
+    let next = await r.handOver(); same([next?.path, next?.seriesPath, next?.subtitle], [e3, "/tv/剧/S1", "第 3 集"], "在此设备上继续：放的是第 3 集"); ok(Int(next?.position ?? 0) == 45, "从那儿起")
+    ok(await till { tv.showing == nil }, "iPad 停了")
+    // 它换到了别处的同一部（网慢）：还是遥控得动，回到手机放原来的
+    await r.start(on: r.screens![0], at: 100); _ = await till { tv.showing != nil }; tv.showing?.isStarting = false; _ = await till { !r.isStarting }
+    (tv.showing!.path, tv.showing!.series, tv.showing!.at) = ("ext:cccccccc/88", "ext:cccccccc/tv/8/1", 200)
+    ok(await till { Int(r.position(at: Date())) >= 200 }, "它换到 Plex 那一份：不说是哪一部，照样看得见放到哪儿"); same(r.current?.playing?.title, "某剧 · 第 2 集", "片名不变"); r.toggle(); ok(await till { tv.showing?.isPaused == true }, "也停得住")
+    same((await r.handOver())?.path, e2, "回到手机放原来那一份")
+    // 那边的人自己换了别的看
+    await r.start(on: r.screens![0], at: 0); _ = await till { tv.showing != nil }; tv.showing?.isStarting = false; _ = await till { !r.isStarting }
+    tv.show("/ram/别的.mkv"); ok(await till { r.current == nil } && r.trouble == nil, "那边换了别的看：不再当它的遥控器"); let had = tv.orders.count; r.toggle(); await rest(20); same(tv.orders.count, had, "也不去动它")
+    eyes.cancel(); tv.showing = nil
+
+    // ── 同一台不列两遍；电视还在 ──
+    store.tvs = [ExternalScreen(id: "s1", name: "iPad", app: "Cuven Max", device: "padE"), ExternalScreen(id: "s2", name: "客厅电视", app: "Emby", device: "tvE")]
+    (r, eyes) = sheet(mine7); same(r.screens?.map(\\.name), ["iPad"], "自己的先列出来，不等那台服务器"); ok(await till { r.screens?.map(\\.id) == ["pad", "s2"] }, "同一台 iPad 只列一次，电视在后")
+    store.down = true; await rest(80); same(r.problem, nil, "那台服务器连不上：有 iPad 可以挑就不说"); eyes.cancel(); store.down = false
+    // 电视正放着这一部：点开也直接是遥控器
+    store.tvs[1].playing = .init(item: "7", title: "七", show: nil, position: 500, length: 7200, isPaused: false)
+    (r, eyes) = sheet(mine7); ok(await till { r.current?.name == "客厅电视" }, "电视正放着这一部：直接是遥控器"); await r.stop(); ok(store.told == ["stop"], "停的是电视"); await rest(60); ok(r.current == nil, "停了以后不又认回来"); eyes.cancel()
+    phone.lost(); (r, eyes) = sheet("ext:aaaaaaaa/8"); ok(r.screens == nil, "自己服务器上的、又没有别的设备：等那台服务器回话"); eyes.cancel()
+    ok(ExternalRemote("ext:cccccccc/1", title: "x") == nil, "Plex 上的：没有这一项")
+  `, `
+${cut(code('Cuven/Core/Stores.swift'), 'struct WatchEntry')}
+static func entry(_ p: String, _ at: Double) -> WatchEntry { WatchEntry(path: p, name: "", title: "", position: at, duration: 7200, updated: Date()) }
+struct Video { var path: String, name: String }
+struct Series { var path: String, name: String }
+struct Meta { var backdrop: String? }
+@MainActor final class PlaybackStore {
+    var entries: [String: WatchEntry] = [:]
+    func entry(_ p: String) -> WatchEntry? { entries[p] }
+    func resumePosition(_ p: String) -> Double? { entries[p].map(\\.position) }
+    func absorb(_ l: [WatchEntry], dropping: [String]) { for e in l { entries[e.path] = e } }
+}
+@MainActor final class AppModel {
+    var videos: [Video] = [], series: [Series] = [], seriesMetas: [String: Meta] = [:], libraryFetched = true, seriesFetched = true, playback = PlaybackStore()
+    func video(path: String) -> Video? { videos.first { $0.path == path } }
+    func season(path: String) -> Series? { series.first { $0.path == path } }
+    func storedTitle(path: String, seriesPath: String?, fallback: String) -> String { seriesPath.flatMap { season(path: $0) }.map { $0.name + "（片库）" } ?? fallback }
+    func displayTitle(path: String, seriesPath: String?, fallback: String) -> String { seriesPath.flatMap { season(path: $0) }.map { $0.name + "（界面）" } ?? fallback }
+    func rawTitle(_ v: Video) -> String { String(v.name.prefix { $0 != "." }) + "（片库）" }
+    func year(_ v: Video) -> Int? { 2024 }
+    func backgroundArtString(_ v: Video) -> String? { nil }
+}
+enum FileName { static func title(_ n: String) -> String { String(n.prefix { $0 != "." }) } }
+enum L10n { static func t(_ s: String) -> String { s } }
+enum Perf { static func log(_ s: String) {} }
+enum DemoData { static let enabled = false }
+enum ExternalCloudAPI { static let device = "phone" }
+@MainActor final class ExternalMore { static let shared = ExternalMore(); func isExtra(_ p: String) -> Bool { p.hasSuffix("extra") } }
+@MainActor final class ExternalShare { static let shared = ExternalShare(); func isGift(_ p: String) -> Bool { p.hasSuffix("gift") } }
+@MainActor final class ExternalCloud { static let shared = ExternalCloud(); var answer = true, asks = 0
+    var agreed: Bool { ExternalStore.shared.agreed }
+    func consent() async -> Bool { if agreed { return true }; asks += 1; ExternalStore.shared.agreed = answer; return answer } }
+struct EmbyClient: Sendable {
+    enum RemoteOrder: Equatable, Sendable { case pause, resume, toggle, stop, seek(Double) }
+    func screens() async throws -> [ExternalScreen] { if await ExternalStore.shared.down { throw ExternalError.unreachable }; return await ExternalStore.shared.tvs }
+    func play(_ item: String, source: String?, at: Double, on id: String) async throws {}
+    func tell(_ o: RemoteOrder, on id: String) async throws { await ExternalStore.shared.hear("\\(o)") }
+}
+${cut(code('Cuven/External/EmbyClient+Remote.swift'), 'struct ExternalScreen')}
+@MainActor final class ExternalScreens { static let shared = ExternalScreens()
+    static func server(_ id: String) -> ExternalServer? { ExternalStore.shared.server(id).flatMap { $0.kind == .emby ? $0 : nil } }
+    func offers(_ p: String) -> Bool { false }; func met(_ id: String) {} }
+@MainActor final class ExternalStore {
+    static let shared = ExternalStore()
+    var servers: [ExternalServer] = [], agreed = true, sought: [String] = [], onSeek: (() -> Void)?, tvs: [ExternalScreen] = [], told: [String] = [], down = false
+    weak var model: AppModel?
+    func server(_ id: String?) -> ExternalServer? { servers.first { $0.id == id } }
+    func isSplit(_ p: String) -> Bool { p.hasSuffix("split") }
+    func hear(_ s: String) { told.append(s); if s == "stop" { tvs[1].playing = nil } }
+    func seek(_ p: String?, film: Int?) async { sought.append(p ?? ""); try? await Task.sleep(nanoseconds: 5_000_000); onSeek?() }
+    func pullState(_ s: ExternalServer) async {}
+    func media<T: Sendable>(_ s: ExternalServer, _ body: @Sendable (EmbyClient) async throws -> T) async throws -> T { try await body(EmbyClient()) }
+    static func plain(_ e: Error) -> ExternalError { e as? ExternalError ?? .badResponse }
+    ${cut(code('Cuven/External/ExternalStore.swift'), 'static func first<T: Sendable>(')}
+}
+/// iPad 上的播放器：被点名、听吩咐
+@MainActor final class PlayerCoordinator {
+    static let shared = PlayerCoordinator()
+    ${cut(pl, 'struct Showing')}
+    var showing: Showing?, summons: [WatchEntry] = [], orders: [String] = [], isSummonable = true, turn = 0
+    var held = 0; func pauseForMaintenance() { held += 1 }
+    func show(_ p: String) { turn += 1; showing = Showing(path: p, length: 7200, turn: turn) }
+    func summoned(_ e: WatchEntry, model: AppModel) { summons.append(e); turn += 1; showing = Showing(path: e.path, series: e.seriesPath, episode: e.episode, at: e.position, length: 7200, isStarting: true, turn: turn) }
+    func obey(_ o: EmbyClient.RemoteOrder, turn: Int) {
+        guard turn == showing?.turn else { return }
+        orders.append("\\(o) \\(turn)")
+        switch o { case .pause: showing?.isPaused = true; case .resume, .toggle: showing?.isPaused = false; case .seek(let t): showing?.at = t; case .stop: showing = nil }
+    }
+}
+/// 房间服务：只转认得的那几样，to 换成 from；叫不到的说一声
+@MainActor final class Air {
+    var log: [[String: Any]] = [], phoneUp = true, padUp = true, deaf = false, slow = 0.0
+    let phone: DeviceLink, pad: DeviceLink
+    init(_ a: DeviceLink, _ b: DeviceLink) {
+        (phone, pad) = (a, b)
+        a.send = { [unowned self] o in self.pass(o, "phone") }
+        b.send = { [unowned self] o in self.pass(o, "pad") }
+    }
+    func meet() { phone.found([["id": "pad", "name": "iPad", "e": "padE"]]) }
+    func said(_ who: String) -> [String] { log.filter { $0["from"] as? String == who }.compactMap { $0["do"] as? String } }
+    func first(_ what: String) -> [String: Any]? { log.first { $0["do"] as? String == what }?.filter { $0.key != "from" } }
+    func last(_ what: String) -> [String: Any]? { log.last { $0["do"] as? String == what } }
+    func count(_ what: String) -> Int { log.filter { $0["do"] as? String == what }.count }
+    func pass(_ o: [String: Any], _ from: String) -> Bool {
+        guard phoneUp || from == "pad" else { return false }
+        // 真的走一遍 JSON：放不进去的（无穷大、可选值）当场就看得出
+        guard let d = try? JSONSerialization.data(withJSONObject: o), var m = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { log.append(["do": "坏的"]); return false }
+        let to = m.removeValue(forKey: "to") as? String
+        m["from"] = from
+        var kept = o; kept["from"] = from; log.append(kept)
+        let wait = slow
+        Task { [m] in
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e6)) }
+            if to == "pad" {
+                guard padUp else { return phone.heard(["t": "cast", "from": "pad", "do": "gone", "k": m["k"] ?? 0]) }
+                if !deaf { pad.heard(m) }
+            } else if phoneUp { phone.heard(m) }
+        }
+        return true
+    }
+}
+${plain(link)}
+@MainActor ${plain(cut(rs, 'final class ExternalRemote')).trim()}
+`]);
+};

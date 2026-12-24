@@ -172,7 +172,11 @@ final class ExternalRemote {
             // 会话的编号可能换了（那边重开过）：按设备名认
             let now = l.first { $0.id == c.id } ?? l.first { $0.name == c.name && $0.app == c.app }
             heard = Date()
-            if let now, now.playing?.item == item { (current, isStarting, problem) = (now, false, nil); return }
+            if let now, now.playing?.item == item {
+                if isStarting { yield() }
+                (current, isStarting, problem) = (now, false, nil)
+                return
+            }
             if isStarting {
                 if Date().timeIntervalSince(began) > patience { drop(.silent) }
             } else {
@@ -237,6 +241,7 @@ final class ExternalRemote {
         turn = w.turn ?? turn
         switch w.on {
         case .playing, .paused, .starting:
+            if isStarting, w.on != .starting { yield() }
             word = w
             c.playing = .init(item: w.path ?? path, title: named(w), show: nil, position: w.at, length: w.length ?? c.playing?.length, isPaused: w.on == .paused)
             (current, heard, isStarting, problem, trouble) = (c, Date(), w.on == .starting, nil, nil)
@@ -258,6 +263,11 @@ final class ExternalRemote {
         guard let sp = w.series ?? series, let n = w.episode, n != episode, n < 1000 else { return title }
         let show = ExternalStore.shared.model?.displayTitle(path: w.path ?? path, seriesPath: sp, fallback: "") ?? ""
         return [show, L10n.t("第 \(n) 集")].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// 那边放起来了：这台的小窗里正放着同一部的停下
+    private func yield() {
+        if PlayerCoordinator.shared.showing?.path == path { PlayerCoordinator.shared.pauseForMaintenance() }
     }
 
     private func drop(_ why: Trouble.Kind?) {
