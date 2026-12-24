@@ -11,6 +11,8 @@
   // ── 随滚动走的几处：位置只在版面变了的时候量一次，滚动时只算数
   const bar = $('#bar'), scenes = $$('[data-scene]').map(el => ({ el, kind: el.dataset.scene, last: {} }));
   const darks = $$('[data-dark]').map(el => ({ el })), parts = $$('.bar-links a[href^="#"]').map(a => ({ a, el: $(a.hash) }));
+  // 浏览器认得滚动时间线的话，开场的淡出、标题的浮动写在 CSS 里，这里不管
+  const native = CSS.supports('animation-timeline: scroll()');
   let vh = innerHeight, nav = 52, tick = 0;
   const top = el => el.getBoundingClientRect().top + scrollY;
   function measure() {
@@ -19,7 +21,7 @@
       s.top = top(s.el); s.h = s.el.offsetHeight;
       const t = $('.title', s.el);
       // 标题自己的位置：量的时候把「浮上来」的那段位移去掉
-      if (t) { s.el.style.setProperty('--rise', 0); s.last = {}; const h = $('h2', t); s.say = top(h); s.sayH = h.offsetHeight; }
+      if (t) { s.el.style.setProperty('--rise', 0); s.el.classList.add('flat'); s.last = {}; const h = $('h2', t); s.say = top(h); s.sayH = h.offsetHeight; s.el.classList.remove('flat'); }
     }
     for (const d of darks) { d.top = top(d.el); d.h = d.el.offsetHeight; }
     for (const p of parts) p.top = top(p.el);
@@ -31,11 +33,11 @@
     const y = scrollY;
     for (const s of scenes) {
       if (s.top > y + vh * 1.2 || s.top + s.h < y - vh * .2) continue;
-      if (s.kind === 'hero') set(s, '--p', clamp(y / (vh * .72)));
+      if (s.kind === 'hero') { if (!native) set(s, '--p', clamp(y / (vh * .72))); }
       else if (!phone.matches) {
         // 进来时标题走得比画面快一点，越来越慢，到位时正好和滚动一样快
         const enter = clamp((y + vh - s.top) / (vh - nav)), at = s.say - y;
-        if (!calm.matches) set(s, '--rise', (1 - enter) ** 2);
+        if (!calm.matches && !native) set(s, '--rise', (1 - enter) ** 2);
         // 标题在的时候压暗一点，走了就把画面还给你
         set(s, '--shade', clamp((at + s.sayH * .6) / (vh * .42)));
       }
@@ -121,7 +123,7 @@
     is('paused');
     c.go = () => { load(c); if (v.ended) v.currentTime = 0; v.play().then(() => box.classList.add('on'), () => { is('paused'); c.ctl.classList.add('ready'); }); };
     c.ctl.addEventListener('click', () => { c.by = true; if (v.paused || v.ended) { c.stop = false; c.go(); } else { c.stop = true; v.pause(); } });
-    v.addEventListener('playing', () => { is('playing'); ring(c); });
+    v.addEventListener('playing', () => { is('playing'); ring(c); if (v.src.endsWith('-x.mp4')) $('.glow-say').hidden = false; });
     v.addEventListener('pause', () => is(v.ended ? 'ended' : 'paused'));
     v.addEventListener('emptied', () => is('paused'));
     v.addEventListener('ended', () => is('ended'));
@@ -132,7 +134,8 @@
   }
   // 认得 HEVC 十比特的给那一份：一半大小，暗处的过渡也更匀；放不出来的换回 H.264
   const FINE = !!document.createElement('video').canPlayType('video/mp4; codecs="hvc1.2.4.L123.B0"');
-  function load(c) { if (!c.v.src || c.v.error) { c.v.src = `/clip/${c.name}${FINE && !c.plain ? '-h' : ''}.mp4`; c.v.load(); } }
+  const GLOW = FINE && matchMedia('(dynamic-range: high)').matches;   // 屏幕能比白更亮：亮度那段换成真 HDR 的
+  function load(c) { if (!c.v.src || c.v.error) { c.v.src = `/clip/${c.name}${!FINE || c.plain ? '' : GLOW && 'glow' in c.v.dataset ? '-x' : '-h'}.mp4`; c.v.load(); } }
   function ring(c) { cancelAnimationFrame(c.tick); if (c.v.paused) return; c.ctl.style.setProperty('--t', clamp(c.v.currentTime / (c.v.duration || 1))); c.tick = requestAnimationFrame(() => ring(c)); }
   const auto = () => !calm.matches && !save;
   const near = new IntersectionObserver(l => { for (const e of l) if (e.isIntersecting && auto()) { load(clips.get(e.target)); near.unobserve(e.target); } }, { rootMargin: '70% 20%' });
@@ -189,6 +192,13 @@
 
   // ── 看完整影片：盖满屏幕放。放不出来的浏览器照链接去单独的那一页
   const theater = $('.theater'), film = $('video', theater);
+  let from = null;
+  /** 一样东西变成另一样：浏览器会视图过渡就让它长过去，不会的直接换 */
+  function morph(a, b, act) {
+    if (!document.startViewTransition || calm.matches) return act();
+    a.style.viewTransitionName = 'film';
+    document.startViewTransition(() => { a.style.viewTransitionName = ''; act(); b.style.viewTransitionName = 'film'; }).finished.finally(() => { b.style.viewTransitionName = ''; });
+  }
   if (theater.showModal) {
     for (const a of $$('[data-film]')) a.addEventListener('click', e => {
       if (e.metaKey || e.ctrlKey || e.shiftKey) return;
@@ -201,11 +211,13 @@
         film.load();
       }
       for (const c of clips.values()) if (!c.v.paused) { c.v.pause(); c.back = true; }
-      theater.showModal();
-      document.documentElement.style.overflow = 'hidden';
+      from = $('img', a) ?? a;
+      morph(from, film, () => { theater.showModal(); root.style.overflow = 'hidden'; });
       film.play().catch(() => {});
     });
-    $('.shut', theater).addEventListener('click', () => theater.close());
+    const shut = () => { if (theater.open) morph(film, from, () => theater.close()); };
+    $('.shut', theater).addEventListener('click', shut);
+    theater.addEventListener('cancel', e => { e.preventDefault(); shut(); });
     theater.addEventListener('close', () => {
       film.pause();
       document.documentElement.style.overflow = '';
