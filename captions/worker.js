@@ -27,10 +27,13 @@
 const MODEL = '@cf/google/gemma-4-26b-a4b-it';
 const VERSION = 1;                      // 提示词大改了就加一：以前翻的不再用
 const LINES_MAX = 40, LINE_MAX = 400, TEXT_MAX = 9000, BODY_MAX = 64 * 1024;
-const USER_LINES = 8000;                // 一个账户一天最多翻几句新的（四集多；翻过的不算）
+const USER_LINES = 3000;                // 一个账户一天最多翻几句新的（翻过的不算）
 const NEURONS_DAY = 9500;               // 免费的 10,000 留一点
-const NEURONS_BATCH = 110;              // 一批先按这么多占着，做完按真用的算
+const ACCOUNT_NEURONS = 3200;           // 一个账户一天最多用掉这么多神经元（约三分之一，一个人占不满）
+const NEURONS_BATCH = 60;               // 占位最少按这么多（一批正常用量）
+const MAX_TOKENS = 2500;                // 让它写一句一句的，不给它写长文的空间
 const NEURON_IN = 9091 / 1e6, NEURON_OUT = 27273 / 1e6;   // 一个字元几个神经元（Gemma 4 26B 的价目）
+const estNeurons = chars => Math.ceil(2 * MAX_TOKENS * NEURON_OUT + 2 * chars * NEURON_IN);   // 一批最坏用多少：读、写两趟
 const DRAFT_WAIT = 8_000, FINAL_WAIT = 50_000, AI_WAIT = 90_000;
 const TRIES = 3;                        // 定稿没做成最多再试几回
 const RETRY = 20_000;
@@ -64,7 +67,7 @@ const note = (step, e) => console.error('captions:', step, e && (e.status || e.n
 const ask = async (ns, name, op, data = {}) => (await ns.get(ns.idFromName(name)).fetch('https://do/' + op, { method: 'POST', body: JSON.stringify(data) })).json();
 const batch = (env, key, op, data) => ask(env.BATCH, key, op, data);
 const meter = (env, op, data) => ask(env.METER, 'meter', op, data);
-const showOf = (env, id, op, data) => ask(env.SHOW, 'show:' + id, op, data);
+const showOf = (env, id, op, data) => ask(env.SHOW, 'show:' + VERSION + ':' + id, op, data);
 
 // MARK: 认人
 
@@ -116,8 +119,8 @@ export function clean(b) {
   return out;
 }
 
-/** 同样的内容同一个编号。前一批是哪个不算进来：不影响这一批是什么 */
-export const keyOf = async i => (await hex(JSON.stringify([VERSION, i.lang, i.show, i.heard, i.lines]))).slice(0, 32);
+/** 同样的内容、同样的上文，同一个编号。正常接着放时上一批的 key 是定死的，还是一个编号；有人拿编造的上文来带偏，只落到他自己那一份 */
+export const keyOf = async i => (await hex(JSON.stringify([VERSION, i.lang, i.show, i.heard, i.lines, i.prev || '']))).slice(0, 32);
 
 export default {
   async fetch(request, env) {
@@ -164,7 +167,7 @@ export class CaptionBatch {
       const leave = await (this.opening ??= meter(this.env, 'take', { uid, lines: input.lines.length }).finally(() => { this.opening = null; }));
       if (!leave.ok) return { state: 'none', why: 'too_many', wait: leave.wait, last: true };
       if (!this.b) {
-        this.b = { ...input, draft: null, final: null, tries: 0, used: Date.now() };
+        this.b = { ...input, uid, draft: null, final: null, tries: 0, used: Date.now() };
         await this.ctx.storage.put('b', this.b);
         await this.ctx.storage.setAlarm(Date.now() + KEEP);
       }
@@ -183,17 +186,24 @@ export class CaptionBatch {
   answer() {
     const b = this.b;
     if (b.final) return { state: 'final', lines: b.final };
-    const tomorrow = this.resting, last = b.tries >= TRIES || !!tomorrow;
-    const more = last ? { last: true, wait: Math.ceil((tomorrow || RETRY) / 1000) } : { wait: this.working ? 5 : Math.ceil(RETRY / 1000) };
+    // 直译到底了没有：有直译，或者彻底没有（没钥匙、DeepL 说用完了、它不收）
+    const settled = !!b.draft || this.noDraft;
+    const tomorrow = this.resting, done = b.tries >= TRIES || !!tomorrow;
+    // 定稿这辈子不会有了，可直译还在路上：先别说 last，过几秒再来问，别让客户端歇一整小时
+    const last = done && settled;
+    const more = last ? { last: true, wait: Math.ceil((tomorrow || RETRY) / 1000) } : { wait: this.working || this.drafting ? 5 : Math.ceil(RETRY / 1000) };
     return b.draft ? { state: 'draft', lines: b.draft, ...more } : { state: 'none', ...more };
   }
 
   /** 直译和定稿都在做着；没人等着了也接着做完 */
   start() {
-    this.drafting ??= this.b.draft || Date.now() < (this.quiet || 0) ? Promise.resolve() : this.draft().catch(e => note('draft', e)).finally(() => {
-      // 没译成的：一分钟里不再问
-      if (!this.b.draft) { this.quiet = Date.now() + 60_000; this.drafting = null; }
-    });
+    if (!this.b.draft && !this.noDraft && !this.drafting && Date.now() >= (this.quiet || 0)) {
+      this.drafting = this.draft().catch(e => note('draft', e)).finally(() => {
+        this.drafting = null;
+        // 没译成、又不是彻底没有的：一分钟里不再问
+        if (!this.b.draft && !this.noDraft) this.quiet = Date.now() + 60_000;
+      });
+    }
     if (!this.working && this.b.tries < TRIES && Date.now() >= (this.again || 0)) {
       this.working = this.finish().catch(async e => {
         note('final', e);
@@ -216,19 +226,29 @@ export class CaptionBatch {
   }
 
   async draft() {
-    const { terms } = await this.info(), d = await deepl(this.env, this.b.lang, this.b.lines, terms);
-    if (!d) return;
+    const terms = (await within(this.terms(), 2000)) || [];
+    const d = await deepl(this.env, this.b.lang, this.b.lines, terms);
+    if (d === false) { this.noDraft = true; return; }   // 彻底没有（没钥匙、用完了、它不收）
+    if (!d) return;                                       // 这回没译成，过会儿可能还行
     this.b.draft = d;
     await this.ctx.storage.put('b', this.b);
   }
 
+  async terms() {
+    if (!this.b.show) return [];
+    const s = await showOf(this.env, this.b.show, 'terms', {}).catch(() => ({}));
+    return s.terms || [];
+  }
+
   async finish() {
-    const b = this.b, leave = await meter(this.env, 'plan');
+    const b = this.b, chars = b.lines.join('').length, est = estNeurons(chars);
+    const leave = await meter(this.env, 'plan', { uid: b.uid, est });
     if (!leave.ok) { this.resting = leave.wait; await this.drafting; return; }
     this.resting = 0;
     let used = 0;
     try {
-      const call = async (system, user) => { const r = await gemma(this.env, system, user); used += r.neurons; return r.text; };
+      // 没等到、回空的调用也记账（有 usage 按 usage，没有就按最坏估）：不然额度算少了，超出要付钱
+      const call = async (system, user) => { try { const r = await gemma(this.env, system, user); used += r.neurons; return r.text; } catch (e) { used += estNeurons(chars); throw e; } };
       const about = await this.info(), before = b.prev ? await batch(this.env, b.prev, 'look').catch(() => ({})) : {};
       const [notes] = await Promise.all([call(readPrompt(b, about), numbered(b.lines)), this.drafting]);
       const read = readNotes(notes, b);
@@ -239,11 +259,11 @@ export class CaptionBatch {
       if (have * 2 < want) throw Object.assign(new Error('short'), { status: 'short' });
       b.final = b.lines.map((l, i) => settle(l, got[i], b.draft?.[i]));
       await this.ctx.storage.put('b', b);
-      // 整部节目都照着叫的只记名字：普通的词换个地方就不一定这么译
+      // 整部节目都照着叫的只记名字：普通的词换个地方就不一定这么译。名字留 30 天，没再出现就忘（CaptionShow.learn）
       const names = read.terms.filter(([a]) => !/^[a-z]/.test(a));
       if (b.show && names.length) await showOf(this.env, b.show, 'learn', { terms: names }).catch(() => {});
     } finally {
-      await meter(this.env, 'spent', { neurons: used }).catch(() => {});
+      await meter(this.env, 'spent', { uid: b.uid, held: est, neurons: used }).catch(() => {});
     }
   }
 
@@ -271,20 +291,26 @@ export class CaptionShow {
       if (!this.s.at || Date.now() - this.s.at > CARD_KEEP) await (this.looking ??= this.look(q.id).finally(() => { this.looking = null; }));
       return json({ card: this.s.card, land: this.s.land, terms: this.s.terms });
     }
+    if (op === 'terms') return json({ terms: this.s.terms });
     if (op === 'learn') {
-      // 先定下的算数：后面的跟着它
-      const have = new Set(this.s.terms.map(t => t[0].toLowerCase()));
+      const now = Date.now();
+      // 三十天没再出现的丢掉：第一批认错的名字不会永远跟着
+      this.s.terms = this.s.terms.filter(t => now - (t[2] || now) < 30 * DAY);
+      const at = new Map(this.s.terms.map((t, i) => [t[0].toLowerCase(), i]));
       for (const [a, z] of q.terms || []) {
-        if (this.s.terms.length >= TERMS_KEEP) break;
-        if (!have.has(a.toLowerCase())) { have.add(a.toLowerCase()); this.s.terms.push([a, z]); }
+        const k = a.toLowerCase(), i = at.get(k);
+        if (i != null) { this.s.terms[i] = [a, z, now]; continue; }   // 先定下的译法不变，只续上时间
+        at.set(k, this.s.terms.push([a, z, now]) - 1);
       }
+      // 满了丢最久没用到的，而不是不收新的
+      if (this.s.terms.length > TERMS_KEEP) this.s.terms = this.s.terms.sort((x, y) => (y[2] || 0) - (x[2] || 0)).slice(0, TERMS_KEEP);
       await this.ctx.storage.put('s', this.s);
     }
     return json({});
   }
 
   async look(id) {
-    const r = await within(fetch(`${this.env.META}/api/tmdb?id=${id}&type=tv`, { headers: { 'User-Agent': 'Cuven-Captions' } }), 6000);
+    const r = await within(fetch(`${this.env.META}/api/tmdb?id=${id}&type=tv&logo=1`, { headers: { 'User-Agent': 'Cuven-Captions' } }), 6000);
     const m = r?.ok ? await r.json().catch(() => null) : null;
     // 没问到：这回没有卡片，过一会儿再问
     if (!m) return;
@@ -305,19 +331,25 @@ export class CaptionMeter {
     const op = new URL(request.url).pathname.slice(1), q = await request.json(), now = Date.now(), day = Math.floor(now / DAY);
     this.m ??= await this.ctx.storage.get('m') ?? {};
     // 换了一天，都从头数
-    if (this.m.day !== day) this.m = { day, neurons: 0, people: {}, deepl: this.m.deepl };
-    const m = this.m, wait = (day + 1) * DAY - now;
+    if (this.m.day !== day) this.m = { day, neurons: 0, lines: {}, spent: {}, deepl: this.m.deepl };
+    const m = this.m, wait = (day + 1) * DAY - now, secs = Math.ceil(wait / 1000);
     if (op === 'take') {
-      const n = (m.people[q.uid] || 0) + q.lines;
-      if (n > USER_LINES) return json({ ok: false, wait: Math.ceil(wait / 1000) });
-      m.people[q.uid] = n;
+      const n = (m.lines[q.uid] || 0) + (q.lines || 0);
+      if (n > USER_LINES) return json({ ok: false, wait: secs });
+      m.lines[q.uid] = n;
     } else if (op === 'plan') {
-      if (m.neurons + this.held + NEURONS_BATCH > NEURONS_DAY) return json({ ok: false, wait });
-      this.held += NEURONS_BATCH;
+      const est = Math.max(NEURONS_BATCH, Math.ceil(Number(q.est) || 0));
+      // 整个服务一天的量；重启后 held 归零，靠 m.neurons 兜底
+      if (m.neurons + this.held + est > NEURONS_DAY) return json({ ok: false, wait });
+      // 一个账户一天最多用掉这么多：一个人占不满大家的
+      if (q.uid && (m.spent[q.uid] || 0) + est > ACCOUNT_NEURONS) return json({ ok: false, wait: secs });
+      this.held += est;
       return json({ ok: true });
     } else if (op === 'spent') {
-      this.held = Math.max(0, this.held - NEURONS_BATCH);
-      m.neurons += Math.max(0, Number(q.neurons) || 0);
+      this.held = Math.max(0, this.held - Math.ceil(Number(q.held) || 0));
+      const used = Math.max(0, Number(q.neurons) || 0);
+      m.neurons += used;
+      if (q.uid) m.spent[q.uid] = (m.spent[q.uid] || 0) + used;
     } else if (op === 'deepl') {
       if (q.out) m.deepl = now + DEEPL_REST;
       else return json({ ok: !(m.deepl > now) });
@@ -336,7 +368,8 @@ const xmlIn = s => s.replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;
 /** 整批放在一份 XML 里一起译：分开译的话前后接不上。没有译成的是 null */
 export async function deepl(env, lang, lines, terms) {
   const key = (env.DEEPL_KEY || '').trim();
-  if (!key || !(await meter(env, 'deepl', {})).ok) return null;
+  if (!key) return false;
+  if (!(await meter(env, 'deepl', {})).ok) return false;
   const names = terms.map(([a, z]) => `${a}=${z}`), style = ['口语化，像中文综艺字幕，短'];
   let line = '';
   // 一条最多三百个字
@@ -350,8 +383,8 @@ export async function deepl(env, lang, lines, terms) {
   let r = await go({ model_type: 'quality_optimized', custom_instructions: style });
   // 有的语言不认「怎么译」那几句：不带着再来一次
   if (r?.status === 400) r = await go({});
-  if (r?.status === 456) await meter(env, 'deepl', { out: true });
-  if (!r?.ok) { note('deepl', { status: r?.status || 'timeout' }); return null; }
+  if (r?.status === 456) { await meter(env, 'deepl', { out: true }); return false; }
+  if (!r?.ok) { note('deepl', { status: r?.status || 'timeout' }); return r && r.status >= 400 && r.status < 500 && r.status !== 429 ? false : null; }
   const text = (await r.json().catch(() => null))?.translations?.[0]?.text;
   if (typeof text !== 'string') return null;
   const got = {};
@@ -365,7 +398,7 @@ async function gemma(env, system, user) {
   const go = async () => {
     const r = await within(env.AI.run(MODEL, {
       messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-      temperature: 0.3, max_tokens: 6000, chat_template_kwargs: { enable_thinking: false },
+      temperature: 0.3, max_tokens: MAX_TOKENS, chat_template_kwargs: { enable_thinking: false },
     }), AI_WAIT);
     const text = r?.choices?.[0]?.message?.content ?? r?.response, u = r?.usage || {};
     if (typeof text !== 'string' || !text.trim()) throw Object.assign(new Error('empty'), { status: r ? 'empty' : 'timeout' });
@@ -373,6 +406,7 @@ async function gemma(env, system, user) {
   };
   try { return await go(); } catch (e) {
     note('gemma', e);
+    if (e.status === 'timeout') throw e;   // 等太久多半是它忙，马上重来只会雪上加霜
     await sleep(1500);
     return await go();
   }
@@ -523,13 +557,13 @@ export function readNotes(text, b) {
     lines: b.lines.map((l, i) => (l && rows[i] && alike(l, rows[i]) >= 0.45 ? rows[i].slice(0, LINE_MAX) : l)),
     who: list('人物', 1),
     gags: list('梗', 2).map(l => '第 ' + l.replace(/[|｜]/, ' 句：').replace(/[|｜]/, ' 可以说：')),
-    terms: list('叫法', 1).map(l => l.split(/[|｜]/).map(x => x.replace(/（[^）]*）|\([^)]*\)/g, '').trim()).slice(0, 2)).filter(([a, z]) => a && z && a.length <= 40 && z.length <= 20 && /\p{Script=Han}/u.test(z)),
+    terms: list('叫法', 1).map(l => l.split(/[|｜]/).map(x => x.replace(/（[^）]*）|\([^)]*\)/g, '').trim()).slice(0, 2)).filter(([a, z]) => a && z && a.length <= 40 && /^[\p{Script=Han}·]{2,8}$/u.test(z)),
   };
 }
 
 /** 译文里有没有不该有的：别的文字，或者整句没译 */
 export function isForeign(z) {
-  if (/[\u3040-\u30ff\uac00-\ud7af\u0e00-\u0e7f\u0400-\u04ff\u0600-\u06ff]/.test(z)) return true;
+  if (/[\u3040-\u30fa\u30fd-\u30ff\uac00-\ud7af\u0e00-\u0e7f\u0400-\u04ff\u0600-\u06ff]/.test(z)) return true;
   const han = (z.match(/\p{Script=Han}/gu) || []).length, words = z.match(/[A-Za-z]{2,}/g) || [];
   return words.length >= 3 && words.join('').length > han * 2;
 }
@@ -541,8 +575,9 @@ export function lostNumber(l, z) {
   return (l.replace(/(\d),(?=\d{3})/g, '$1').match(/\d{2,}/g) || []).some(n => !z.replace(/,/g, '').includes(n) && !spoken.includes(n) && !/[十百千万亿半]/.test(z));
 }
 
-/** 「名字: 」开头的，直译会把名字也译出来 */
-const unlabel = (l, z) => (/^[\p{L}\p{N} .'’&#-]{1,24}[:：]\s*\S/u.test(l) ? z.replace(/^[^:：]{1,16}[:：]\s*/, '') : z);
+/** 原文开头是「名字: 」才剥（全大写、至多三个首字母大写的词、或八个字以内的韩日文；冒号后面不是数字，时间、比分、任务不算） */
+const nameLabel = /^(?:[A-Z][A-Z0-9 .'’-]{0,23}|(?:[\p{Lu}][\p{L}'’-]*[ ]){0,2}[\p{Lu}][\p{L}'’-]*|[\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]{1,8})[:：](?!\d)\s*\S/u;
+const unlabel = (l, z) => (nameLabel.test(l) ? z.replace(/^[^:：]{1,16}[:：](?!\d)\s*/, '') : z);
 const tidy = s => String(s || '').replace(/^\s*(字幕|译文|定稿)\s*[:：]\s*/, '').replace(/^[「『“"]([^「」『』“”"]*)[」』”"]$/, '$1').trim();
 
 /** 最后上屏的那一句：写的那一句过得去就用它，不然用直译；都不行是 null */
@@ -551,7 +586,7 @@ export function settle(l, got, draft) {
   const raw = tidy(got);
   if (/^[-—–]+$/.test(raw)) return '';
   // 「- 」是两个人各说一句时才有的
-  const z = unlabel(l, /^[-—–]/.test(l) ? raw : raw.replace(/^[-—–]+\s*(?=\p{Script=Han})/u, '')), d = draft && !isForeign(draft) ? draft : null;
+  const z = /^[-—–]/.test(l) ? raw : raw.replace(/^[-—–]+\s*(?=\p{Script=Han})/u, ''), d = draft && !isForeign(draft) ? draft : null;
   if (!z || isForeign(z) || z.length > 60) return d;
   return d && lostNumber(l, z) && !lostNumber(l, d) ? d : z;
 }

@@ -36,6 +36,7 @@ function make(over = {}) {
     if (u.hostname.endsWith('deepl.com')) {
       const b = await req.json();
       w.deepl.push({ host: u.hostname, auth: req.headers.get('Authorization'), b });
+      if (w.deeplMs) await new Promise(r => setTimeout(r, w.deeplMs));
       if (w.status !== 200) return J({ message: 'x' }, typeof w.status === 'function' ? w.status(b) : w.status);
       const p = [...b.text[0].matchAll(/<p id="(\d+)">([\s\S]*?)<\/p>/g)].map(m => `<p id="${m[1]}">${(w.translate || (x => '直译' + x.replace(/[A-Za-z ]+/g, '')))(m[2], m[1])}</p>`);
       return J({ translations: [{ text: p.join('') }] });
@@ -190,6 +191,46 @@ console.log('— 不该进来的');
   const bar = await post({ lang: 'en', lines: ['a|b\nc'], want: 'final' }, 'cat');
   ok(bar.state === 'final' && w.ai.at(-1).user.includes('0|原文：a b c'), '竖线、换行变成空格，编号不会乱', w.ai.at(-1).user);
   await done();
+}
+
+console.log('— 直译：冒号是时间、比分、任务时不剥，是名字才剥');
+{
+  const { w, post, done } = make();
+  w.translate = (x, i) => ['9:30准时开始', '3:2', '今天的任务：活下来', '卡勒姆：规矩简单'][i];
+  const d = await post({ lang: 'en', lines: ['We start at 9:30 sharp.', 'The score is 3:2.', "Today's mission: survive.", 'CALLUM: The rule is simple.'], want: 'draft' });
+  ok(d.state === 'draft' && d.lines.join('/') === '9:30准时开始/3:2/今天的任务：活下来/规矩简单', '时间、比分、任务都在，只有名字剥掉', d.lines);
+  await done();
+}
+
+console.log('— 定稿不剥冒号，带「・」的人名也留得住');
+{
+  const { w, post, done } = make();
+  w.write = () => '0|9点30准时开始\n1|有请松子・DELUXE';
+  const f = await post({ lang: 'en', lines: ['We start at 9:30.', 'Here comes Matsuko Deluxe.'], want: 'final' });
+  ok(f.lines.join('/') === '9点30准时开始/有请松子・DELUXE', '定稿里的冒号、人名里的「・」都不动', f.lines);
+  await done();
+}
+
+console.log('— Gemma 没额度、直译还没到：先别说 last');
+{
+  const d = make({ quick: { NEURONS_DAY: 1, FINAL_WAIT: 30 }, world: { deeplMs: 400 } });
+  const r1 = await d.post({ lang: 'en', lines: ['hi there'], want: 'final' });
+  ok(!r1.last, 'Gemma 没额度、直译还在路上：不说 last（不然客户端歇一小时）', r1);
+  await new Promise(z => setTimeout(z, 700));
+  const r2 = await d.post({ lang: 'en', lines: ['hi there'], want: 'final' });
+  ok(r2.state === 'draft' && r2.last, '直译到了：这回才 draft + last', r2);
+  await d.done();
+}
+
+console.log('— 一个账户用不满大家的');
+{
+  const d = make({ quick: { ACCOUNT_NEURONS: 300 }, world: { tokens: [3000, 1000] } });
+  let last;
+  for (let i = 0; i < 6; i++) last = await d.post({ lang: 'en', lines: [`line ${i}`], want: 'final' }, 'greedy');
+  ok(last.state !== 'final', '同一账户用到账户上限：不再给定稿', last);
+  const other = await d.post({ lang: 'en', lines: ['fresh one'], want: 'final' }, 'other');
+  ok(other.state === 'final', '别的账户照常给定稿', other);
+  await d.done();
 }
 
 console.log(`captions: ${pass} passed, ${fail} failed`);
