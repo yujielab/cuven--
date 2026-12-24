@@ -209,9 +209,6 @@ final class ExternalCloud {
         _ = await ask()
     }
 
-    /// 问过了，不愿意（或者后来关掉了）：和服务器有关的什么都不交
-    var isDeclined: Bool { !agreed && state.declined }
-
     private var isUnasked: Bool { agreed ? terms < Self.version && (state.passed ?? 0) < Self.version : !state.declined }
 
     /// 要交东西给云端之前（分享）：它记下同意了没有。刚点「同意」的那一下可能还在路上；again：它说没记着，再告诉它一次

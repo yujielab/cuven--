@@ -363,7 +363,7 @@ actor ExternalReel: ReelService {
             gloss = setup.flatMap { s in
                 switch ExternalGloss.pick(index, beside: sidecars, spoken: s.show.spoken, sounds: spoken) {
                 case .inside(let i)?:
-                    return ExternalGloss.make(GlossWritten(lang: index.subs[i].lang) { _ in ExternalDuet.times(index, i).map(\.start) } read: {
+                    return ExternalGloss.make(GlossWritten(lang: index.subs[i].lang) { _ in ExternalDuet.times(index, i) } read: {
                         try await RemuxSubtitles.cues(index, sub: i, from: $0, to: $1, file, book: said) ?? []
                     } near: { RemuxSubtitles.span(index, sub: i, from: $0, to: $1).map(file.holds) ?? false }, s, "s\(i)")
                 case .beside(let j)?: return ExternalGloss.make(GlossWritten(sidecars[j].lang, texts, j), s, "x" + sidecars[j].lang)
@@ -547,7 +547,7 @@ actor ExternalReel: ReelService {
         case "z":
             guard let gloss, track == 0 else { throw ExternalError.notFound }
             let (from, to) = RemuxSubtitles.window(index, k)
-            try await Self.send(RemuxSubtitles.vtt(await gloss.cues(from: from, to: to)), "text/vtt", reply)
+            try await Self.send(RemuxSubtitles.vtt(try await gloss.cues(from: from, to: to)), "text/vtt", reply)
         default:
             throw ExternalError.notFound
         }

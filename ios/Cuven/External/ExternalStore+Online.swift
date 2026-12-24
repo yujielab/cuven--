@@ -42,17 +42,20 @@ extension ExternalStore {
 
     static let glossFolder = "external-gloss"
 
-    /// 要不要翻：是综艺的才有。有没有中文字幕，打开了文件才知道（ExternalGloss.pick）。
-    /// 说不准是不是综艺的、节目本来就说中文的、中文字幕压在画面上的、不愿意把数据交给 Cuven 的是 nil
-    func gloss(_ path: String, _ o: Opened) async -> ExternalGloss.Setup? {
-        guard let uid = user, !DemoData.enabled, !isClip(path), !ExternalMore.shared.isExtra(path), !ExternalCloud.shared.isDeclined,
+    /// 要不要翻：是综艺的才有。片子里、旁边有没有中文字幕，打开了文件才知道（ExternalGloss.pick）。
+    /// 说不准是不是综艺的、节目本来就说中文的、服务器说有中文字幕的、中文压在画面上的是 nil；没同意接 Cuven Max Cloud 的也是（只有 Plex、文件夹的人没被问过）。
+    /// name：点播放时的文件名，下载在本机的那一份自己不记名字
+    func gloss(_ path: String, _ o: Opened, name: String) async -> ExternalGloss.Setup? {
+        guard let uid = user, !DemoData.enabled, ExternalCloud.shared.agreed, !isClip(path), !ExternalMore.shared.isExtra(path),
               let (id, key) = ExternalPath.split(path), let (series, _) = episode(path, id, key), let t = ExternalPath.tv(series),
-              !ExternalGloss.saysChinese(o.file.name.isEmpty ? listed(path)?.name ?? "" : o.file.name) else { return nil }
+              !o.stream.tracks.contains(where: { !$0.isAudio && ExternalGloss.isChinese($0.lang ?? "") }),
+              ![name, o.file.name, listed(id, key)?.name ?? "", (o.file.href ?? listed(id, key)?.href)?.removingPercentEncoding ?? ""].contains(where: ExternalGloss.saysChinese) else { return nil }
         let show = catalog(id)?.show(t.show), online = NetworkAuto.shared.currentPath?.online != false
         let tmdb = ExternalShelf.known(show?.tmdb) ?? ExternalShelf.known(model?.season(path: series)?.tmdbId ?? model?.seriesMetas[series]?.id)
         var meta = model?.seriesMetas[series]
-        // 从「继续观看」直接放的，资料可能还没取过：问一声，等不了多久
-        if meta?.genreNames == nil, online, let tmdb {
+        // 从「继续观看」直接放的，资料可能还没取过；服务器只写了类型的，还不知道说什么话
+        let known = !(show?.genres ?? []).isEmpty || meta?.genreNames != nil
+        if meta?.originalLanguage == nil, !known || ExternalGloss.isVariety((show?.genres ?? []) + (meta?.genreNames ?? [])), online, let tmdb {
             let job = Task { try? await APIClient.shared.tmdb(query: "", year: nil, type: "tv", id: tmdb, full: false) }
             if let m = await ExternalOnline.value(of: job, within: 2) { meta = m ?? meta }
         }
@@ -60,17 +63,17 @@ extension ExternalStore {
         // TMDB 把粤语记成 cn
         let spoken = meta?.originalLanguage.map { $0 == "cn" ? "yue" : $0 }
         if let spoken, ExternalGloss.isChinese(spoken) { return nil }
-        let name = "\(path)|\(o.stream.size ?? 0)|", up = online ? await GlossPulse.up(uid) : false
+        // 这部剧里亲手关了字幕、选了别的语言的（TrackMemory 排在首选项前面）：等人选了再翻
+        let picked = TrackMemory.shared.current, early = picked?.off != true && picked?.subtitle.map { ExternalGloss.isChinese($0.lang) } != false
+            && (picked?.subtitle != nil || [.auto, .simplified, .traditional, .bilingual].contains(TrackPrefs.subtitle))
+        let mark = "\(path)|\(o.stream.size ?? 0)|", up = online ? await GlossPulse.up(uid) : false
         return ExternalGloss.Setup(show: .init(tmdb: tmdb, spoken: spoken), ask: { body, seconds in
             let r = await ExternalCloudAPI.reach(Backend.captionsBase, uid, "POST", "/v1/captions", body, seconds: seconds)
             return r.0 == 0 ? nil : (r.0, r.1)
-        }, early: [.auto, .simplified, .traditional, .bilingual].contains(TrackPrefs.subtitle), online: up) {
-            GlossKeep.open(ExternalPath.hash(name + $0), in: DiskCache.dir.appendingPathComponent(Self.glossFolder, isDirectory: true))
+        }, early: early, online: up) {
+            GlossKeep.open(ExternalPath.hash(mark + $0), in: DiskCache.dir.appendingPathComponent(Self.glossFolder, isDirectory: true))
         }
     }
-
-    /// 上次看到哪儿：先打开着的那一份，从这儿往后先翻着
-    func startPoint(_ path: String) -> Double { model?.playback.resumePosition(path) ?? 0 }
 
     func isClip(_ path: String) -> Bool {
         guard let (id, key) = ExternalPath.split(path) else { return false }
@@ -105,11 +108,17 @@ extension ExternalStore {
 @MainActor
 private enum GlossPulse {
     private static var seen: (up: Bool, at: Date)?
+    private static var asking: Task<Bool, Never>?
 
+    /// 连同换令牌最多等 3 秒。几处一起问的只问一次；问的那头不要了也接着问完，下次就知道
     static func up(_ user: String) async -> Bool {
         if let s = seen, Date().timeIntervalSince(s.at) < (s.up ? 600 : 60) { return s.up }
-        let up = await ExternalCloudAPI.reach(Backend.captionsBase, user, "GET", "/v1/health", nil, seconds: 3).0 == 200
-        seen = (up, Date())
-        return up
+        let job = asking ?? Task {
+            let up = await ExternalCloudAPI.reach(Backend.captionsBase, user, "GET", "/v1/health", nil, seconds: 5).0 == 200
+            (seen, asking) = ((up, Date()), nil)
+            return up
+        }
+        asking = job
+        return await ExternalOnline.value(of: job, within: 3) ?? false
     }
 }

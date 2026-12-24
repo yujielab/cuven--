@@ -124,8 +124,10 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
 
     /// 这一截不用去服务器就读得到：往前多读的那一截里有，或者整份就在本机
     func holds(_ range: Range<Int64>) -> Bool {
+        // 没下完的文件，索引会指到文件外面去
+        guard range.lowerBound >= 0, range.lowerBound < size else { return false }
         if copy != nil || http.disk != nil || disc?.whole.copy != nil { return true }
-        return ahead.holds(max(0, range.lowerBound)..<max(0, min(range.upperBound, size)))
+        return ahead.holds(range.lowerBound..<min(range.upperBound, size))
     }
 
     func read(_ range: Range<Int64>) async throws -> Data {

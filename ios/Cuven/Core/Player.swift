@@ -1317,8 +1317,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 从本机代理放（预先缓存）：缓冲交给系统——下好的那截从本机读，不费流量
         let proxied = url.host == "127.0.0.1"
         item.preferredForwardBufferDuration = s.precached ? 0 : NetworkSpeed.ahead()
-        // 边放边翻字幕的：播放器要过的那一段改不了了，让它晚些来要，等得到定稿。片子照样往前存着（ExternalAhead），断一会儿网不怕
-        if s.glossed, !s.converted, TrackPrefs.subtitle != .off { item.preferredForwardBufferDuration = 25 }
+        // 边放边翻字幕的：播放器要过的那一段改不了了，让它晚些来要，等得到定稿。片子照样往前存着（ExternalAhead），断一会儿网不怕；
+        // 手机快满了存不了的，照平常那样自己多存
+        if s.glossed, !s.converted, !s.precached, TrackPrefs.subtitle != .off, ExternalAhead.free() >= ExternalAhead.rules.floor { item.preferredForwardBufferDuration = 25 }
         // 账户页「首选音轨 / 首选字幕」：和播放器读播放列表同时进行，通常赶在首帧之前挑好并选上（「自动」也选：
         // 字幕打开服务器标成默认的那条、音轨是片源默认的那条，不交给系统按手机语言挑；TrackPrefs.swift）。
         // 「自然」带上这一集的原声语种

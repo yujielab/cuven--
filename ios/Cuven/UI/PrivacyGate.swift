@@ -287,6 +287,7 @@ struct PrivacyGateView: View {
             // 只有加了自己的服务器、又点了「同意」的人才有（ExternalCloud）
             proseHeading(L("Cuven Smart Library 与 Cuven Max Cloud"))
             proseText(L("如果你在 Cuven Smart Library 中添加了自己的服务器并同意接入 Cuven Max Cloud，服务器的地址、登录凭证、你选择的媒体库、观看进度、运行状况，以及你分享的影片和打开过它的人，会加密传输并存储到 Cuven Max Cloud，仅用于多设备同步、后台监控、一起看和分享，不会提供给第三方。服务器没有提供的封面和标志，会凭影片名称和年份查找。服务器的影片列表也会存储到 Cuven Max Cloud，供能登录同一台服务器的其他用户快速添加，其中不含你的账户、观看记录和家庭视频。收到分享的人看不到你的服务器地址、账户和令牌。你可以随时在「Cuven Smart Library」中关闭，关闭后云端存储的这些数据会被删除，已发出的分享也会停止。"))
+            proseText(L("没有中文字幕的综艺，字幕文字会交给 Cuven 的字幕服务，由 DeepL 和 Gemma 翻译成中文。译文不与你的账户关联，最多保存 180 天；关闭 Cuven Max Cloud 后不再发送。"))
             proseHeading(L("数据传输安全"))
             proseText(L("您的个人信息在传输过程中全程加密。"))
         }

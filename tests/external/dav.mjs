@@ -99,6 +99,8 @@ export class Dav {
   }
 
   send(f, q, r, e) {
+    // lag：每个请求隔这么多毫秒才答（离得远的服务器）
+    if (this.lag && !e.lagged) { e.lagged = true; return void setTimeout(() => this.send(f, q, r, e), this.lag); }
     const size = fs.statSync(f).size, m = this.ranges && /^bytes=(\d+)-(\d*)$/.exec(q.headers.range || '');
     const a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], size - 1) : size - 1;
     const bad = this.fail?.(q.url, a);

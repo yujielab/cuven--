@@ -14,7 +14,10 @@ export async function gloss({ App, Dav, ok, sh, at, get, cues, media_, srt, VX }
     sh('ffmpeg', [...src, '-i', at('gl.en.srt'), ...enc, '-map', '0:v', '-map', '1:a', '-map', '2:s', '-c:s', 'srt', '-metadata:s:a:0', 'language=eng', '-metadata:s:s:0', 'language=eng', at('gl-raw.mkv')]),
     sh('ffmpeg', [...src, ...enc, '-metadata:s:a:0', 'language=eng', at('gl.mp4')]),
   ]);
-  const m = made.find(r => r.code) ?? await sh('mkvmerge', ['-q', '-o', at('gl.mkv'), at('gl-raw.mkv')]), n = m.code ? m : await sh('mkvmerge', ['-q', '-o', at('gl-bare.mkv'), '-S', at('gl-raw.mkv')]);
+  const m = made.find(r => r.code) ?? await sh('mkvmerge', ['-q', '-o', at('gl.mkv'), at('gl-raw.mkv')]);
+  // 没有字幕的；另带一条中文、只在名字里说了的
+  const n = m.code ? m : (await Promise.all([sh('mkvmerge', ['-q', '-o', at('gl-bare.mkv'), '-S', at('gl-raw.mkv')]),
+    sh('mkvmerge', ['-q', '--command-line-charset', 'UTF-8', '-o', at('gl-named.mkv'), at('gl-raw.mkv'), '--language', '0:und', '--track-name', '0:简体中文', at('gl.zh.srt')])])).sort((a, b) => b.code - a.code)[0];
   if (m.code === 'ENOENT') { app.end(); return; }
   ok(m.code === 0 && n.code === 0, '翻字幕：样片做得出来', [m.err, m.out, n.out]);
 
@@ -42,7 +45,7 @@ export async function gloss({ App, Dav, ok, sh, at, get, cues, media_, srt, VX }
   });
   await new Promise(z => service.listen(0, '127.0.0.1', z));
   const base = `http://127.0.0.1:${service.address().port}`, reset = o => { Object.assign(w, { asks: [], draft: 0, final: 0, mode: 'ok', most: 0, now: 0, turn: w.turn + 1 }, o); };
-  const dav = await new Dav({ 'en.mkv': at('gl.mkv'), 'bare.mkv': at('gl-bare.mkv'), 'en.srt': at('gl.en.srt'), 'zh.srt': at('gl.zh.srt'), 'film.mp4': at('gl.mp4') }, { auth: 'none' }).listen();
+  const dav = await new Dav({ 'en.mkv': at('gl.mkv'), 'bare.mkv': at('gl-bare.mkv'), 'en.srt': at('gl.en.srt'), 'zh.srt': at('gl.zh.srt'), 'film.mp4': at('gl.mp4'), 'named.mkv': at('gl-named.mkv') }, { auth: 'none' }).listen();
   const D = dav.address, menu = async u => media_((await get(u)).text), names = l => l.map(s => `${s.LANGUAGE} ${s.NAME} ${s.DEFAULT}`).join();
   const sub = (f, lang) => ({ url: `${D}/${f}`, ext: 'srt', lang }), G = (o = {}) => ({ url: `${base}/${w.turn}`, tmdb: 77, spoken: 'en', rules: { calm: 0.15, patience: 1.2, lead: 240 }, ...o });
   const open = async o => { const r = await app.ask('raw', o); return { r, l: r.error ? [] : await menu(r.url) }; };
@@ -103,6 +106,62 @@ export async function gloss({ App, Dav, ok, sh, at, get, cues, media_, srt, VX }
   o = await open({ url: D + '/en.mkv' });
   ok(names(o.l) === 'en 英语 NO' && w.asks.length === 0, '翻字幕：不是综艺的和原来一样', names(o.l));
 
+  o = await open({ url: D + '/named.mkv', gloss: G() });
+  ok(!names(o.l).includes('智能') && w.asks.length === 0, '翻字幕：中文那条没写语言、只在名字里说了的，也是有中文', names(o.l));
+
+  // 定稿还在等着，人拖到了别处：马上去问那儿的，不等原来的让位
+  reset({ final: 20_000 });
+  o = await open({ url: D + '/en.mkv', gloss: G({ rules: { calm: 0.3, patience: 5, lead: 240, most: 1 } }) });
+  const vtt = async (o, k) => { const t = Date.now(), r = await get(new URL(`z0/${k}.vtt`, o.r.url).href); return { text: r.text, code: r.status ?? r.code, took: Date.now() - t }; };
+  const list = (await get(new URL(o.l[0].URI, o.r.url).href)).text.match(/^z0.*vtt$/gm) ?? [];
+  await vtt(o, 0);
+  let far = await vtt(o, list.length - 1);
+  ok(/直译(69|70)/.test(far.text) && far.took < 2500, '翻字幕：拖到别处，那儿的马上去问', far);
+
+  // 用户的服务器离得远：不为读整批原文拖住这一段；先放原文，过一会儿就有译文
+  reset();
+  dav.lag = 400;
+  o = await open({ url: D + '/en.mkv', gloss: G({ rules: { calm: 0.3, patience: 1.5, lead: 240 } }) });
+  const slow = await vtt(o, 1);
+  ok(/This is line number|定稿|直译/.test(slow.text) && slow.took < 4000, '翻字幕：服务器离得远，不拖着', [slow.took, slow.text.slice(0, 160)]);
+  dav.lag = 0;
+  await new Promise(z => setTimeout(z, 2500));
+  ok(/定稿\d/.test((await vtt(o, 1)).text), '翻字幕：过一会儿就是译文');
+
+  // 原文读不到：报错让播放器过会儿再来，不给一份空的
+  reset();
+  o = await open({ url: D + '/en.mkv', gloss: G({ early: false }) });
+  dav.fail = () => 503;
+  far = await vtt(o, 5);
+  ok(far.code === 503, '翻字幕：原文读不到，叫播放器过会儿再来', far);
+  dav.fail = null;
+  ok(/定稿/.test((await vtt(o, 5)).text), '翻字幕：服务器好了就有');
+
+  // 打开时在线的中文还没查完：查完有人翻的，就不用机器翻的
+  const finder = http.createServer((q, r) => {
+    const u = new URL(q.url, 'http://x');
+    if (u.pathname.endsWith('/vtt')) { r.writeHead(200); return r.end('WEBVTT\n\n' + say.map(([a, b], i) => { const c = s => new Date(s * 1000).toISOString().slice(11, 23); return `${c(a)} --> ${c(b)}\n人翻的${i + 1}\n`; }).join('\n')); }
+    r.writeHead(200, { 'Content-Type': 'application/json' });
+    r.end(JSON.stringify(finder.found ? { subs: [{ srclang: 'zh-Hans', label: '简体中文-(智能)', main: true }], pending: false } : { subs: [], pending: true }));
+  });
+  await new Promise(z => finder.listen(0, '127.0.0.1', z));
+  const about = { url: `http://127.0.0.1:${finder.address().port}`, tmdb: 77, season: 1, episode: 2, name: 'x.mkv', duration: 142 };
+  reset();
+  o = await open({ url: D + '/en.mkv', online: about, gloss: G({ rules: { calm: 0.3, patience: 6, lead: 240 } }) });
+  finder.found = true;
+  const waited = await vtt(o, 0);
+  ok(names(o.l) === 'zh-Hans 简体中文-(智能) YES,en 英语 NO' && /人翻的1\n/.test(waited.text) && w.asks.length === 0, '翻字幕：在线的中文晚几秒查到，放人翻的，一句都不去翻', [names(o.l), waited.text.slice(0, 120), w.asks.length]);
+  o = await open({ url: D + '/en.mkv', online: about, gloss: G() });
+  const own = o.l.find(x => x.NAME === '简体中文-(智能)');
+  ok(own?.DEFAULT === 'YES' && !own.URI.startsWith('z') && /人翻的1\n/.test((await get(new URL(own.URI.replace('.m3u8', '/0.vtt'), o.r.url).href)).text) && w.asks.length === 0, '翻字幕：一打开就查到的，直接是在线那条', names(o.l));
+  finder.close(); finder.closeAllConnections();
+
+  // 「是不是综艺」问得慢：不耽误打开，这一次就不翻
+  reset();
+  const t2 = Date.now();
+  o = await open({ url: D + '/en.mkv', gloss: G({ late: 4 }) });
+  ok(names(o.l) === 'en 英语 NO' && Date.now() - t2 < 2500, '翻字幕：问得慢的不等', [names(o.l), Date.now() - t2]);
+
   // 字幕在旁边
   o = await open({ url: D + '/bare.mkv', subtitles: [sub('en.srt', 'en')], gloss: G() });
   c = await read(o);
@@ -133,6 +192,15 @@ export async function gloss({ App, Dav, ok, sh, at, get, cues, media_, srt, VX }
   o = await open({ url: D + '/en.mkv', gloss: G({ keep, online: false }) });
   c = await read(o);
   ok(names(o.l).startsWith('zh-Hans 简体中文-(智能) YES') && c.length === 68 && c[0][2] === '定稿1' && w.asks.length === 0, '翻字幕：翻过的没有网也放得出来，不再问', [names(o.l), c.length, w.asks.length]);
+  // 旁边那份字幕换过了：时间、句数都一样，也不拿旧的顶
+  const other = at('gl.other.srt'), K = { keep, rules: { calm: 0.15, patience: 3 } };
+  fs.writeFileSync(other, srt(say.map(([a, b], i) => [a, b, `Other words ${i + 101}`])));
+  o = await open({ url: D + '/bare.mkv', subtitles: [sub('en.srt', 'en')], gloss: G(K) });
+  await read(o); await new Promise(z => setTimeout(z, 1900));
+  dav.files['swap.srt'] = other;
+  o = await open({ url: D + '/bare.mkv', subtitles: [sub('swap.srt', 'en')], gloss: G(K) });
+  c = await read(o);
+  ok(c[0][2] === '定稿101', '翻字幕：换过的字幕重新翻', c[0]);
 
   // MP4：由引擎拆成分段放
   if (VX) {

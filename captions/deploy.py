@@ -52,6 +52,9 @@ def main():
         sys.exit(f'线上的迁移标签是 {tag}，不是这个脚本认识的：先弄清楚谁改过')
 
     key = os.environ.get('DEEPL_API', '').strip()
+    # 免费的钥匙以 :fx 结尾，用完就停；别的是按量付费的，没有上限
+    if key and not key.endswith(':fx') and os.environ.get('DEEPL_PAID') != 'yes':
+        sys.exit('DEEPL_API 不是免费的钥匙：用它会按字数收费，没有上限。真的要用，先问过主人，再加上 DEEPL_PAID=yes')
     meta = {
         'main_module': 'worker.js',
         'compatibility_date': '2026-12-01',

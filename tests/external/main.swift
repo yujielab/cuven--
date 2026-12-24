@@ -130,7 +130,7 @@ actor Driver {
             if c["list"] as? Bool == true { stream.container = "hls" }
             if let p = c["pauses"] as? [Double] { SidecarTexts.pauses = p }
             stream.size = (c["size"] as? Int).map(Int64.init)
-            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration), notes: c["notes"] as? Bool ?? false, gloss: gloss(c))
+            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration), notes: c["notes"] as? Bool ?? false, gloss: gloss(c), late: (c["gloss"] as? [String: Any])?["late"] as? Double ?? 0)
         case "keep":
             guard let d = draft else { throw Bad(what: "sign in first") }
             var stream = try await original(c, d)
@@ -243,7 +243,7 @@ actor Driver {
         guard let g = c["gloss"] as? [String: Any], let url = (g["url"] as? String).flatMap(URL.init) else { return nil }
         if let r = g["rules"] as? [String: Double] {
             var x = ExternalGloss.Rules()
-            (x.calm, x.patience, x.lead) = (r["calm"] ?? 0.2, r["patience"] ?? 1.5, r["lead"] ?? 240)
+            (x.calm, x.patience, x.lead, x.most) = (r["calm"] ?? 0.2, r["patience"] ?? 1.5, r["lead"] ?? 240, Int(r["most"] ?? 3))
             x.pauses = [0.05, 0.1, 0.1]
             ExternalGloss.rules = x
         }
@@ -328,7 +328,9 @@ actor Driver {
     }
     private let kept = Kept()
 
-    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool, online: ExternalOnline? = nil, notes: Bool = false, gloss: ExternalGloss.Setup? = nil) async throws -> [String: Any] {
+    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool, online: ExternalOnline? = nil, notes: Bool = false, gloss setup: ExternalGloss.Setup? = nil, late: Double = 0) async throws -> [String: Any] {
+        // 是不是综艺，和打开影片同时在问：late 秒以后才有回音
+        let gloss = setup.map { g in Task { () -> ExternalGloss.Setup? in try? await Task.sleep(nanoseconds: UInt64(late * 1e9)); return g } }
         count += 1
         let token = "t\(count)"
         var out: [String: Any] = ["token": token, "container": stream.container]
@@ -349,7 +351,8 @@ actor Driver {
             let beside = await ExternalSubtitles.prepare(stream, files: files, inside: true, http: http)
             let relay = ExternalRelay(http: http, master: master, headers: stream.access, token: token, single: true,
                                       subtitles: ExternalSubtitles.add(await online?.lines(nil) ?? [], from: online, to: beside, inside: []), duration: stream.duration,
-                                      chapters: stream.chapters, sounds: stream.sounds, sound: EmbyClient.sound(in: master), gloss: gloss)
+                                      chapters: stream.chapters, sounds: stream.sounds, sound: EmbyClient.sound(in: master),
+                                      gloss: await ExternalGloss.take(gloss, online, duration: stream.duration ?? 0, within: 1))
             relay.onSound { i in Task { await self.pick(i) } }
             relay.patience = 1
             server.mount(relay, token: token)

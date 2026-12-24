@@ -181,8 +181,9 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
                 if rel != "master.m3u8" { text = fragments.list(text, at: body.url ?? url) } else if single { text = Self.first(text) }
                 text = rewrite(text, at: body.url ?? url)
                 if rel == "master.m3u8" {
-                    gloss?.warm(at: ExternalReel.start(query) ?? 0)
                     text = ExternalReel.starting(add(text), query)
+                    // 片子的列表自己带着字幕的，没有列翻的那条
+                    if text.contains(ExternalGloss.uri) { gloss?.warm(at: ExternalReel.start(query) ?? 0) }
                 }
                 if text.contains("#EXTINF") { note(text) }
                 let out = Data(text.utf8)
@@ -384,7 +385,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             }
             guard parts.count == 2, let k = Int(parts[1].replacingOccurrences(of: ".vtt", with: "")), k >= 0 else { return await refuse(404, reply) }
             let from = Double(k) * Self.step, to = from + Self.step
-            let (list, at) = kind == "z" ? (await gloss?.cues(from: from, to: to) ?? [], await tick(Date().addingTimeInterval(5))) : both ? await ready(from, to) : await ready(j, from, to)
+            let (list, at) = kind == "z" ? (try await gloss?.cues(from: from, to: to) ?? [], await tick(Date().addingTimeInterval(5))) : both ? await ready(from, to) : await ready(j, from, to)
             try await ExternalReel.send(RemuxSubtitles.vtt(list.filter { $0.start < from + Self.step && $0.end > from }, clock: at), "text/vtt", reply)
         } catch { reply.abort() }
     }

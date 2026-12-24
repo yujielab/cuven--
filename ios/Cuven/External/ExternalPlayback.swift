@@ -302,8 +302,8 @@ final class ExternalPlayback {
         let online = opened.stream.subtitles.contains { $0.isOnline } || ExternalMore.shared.isExtra(path) || NetworkAuto.shared.currentPath?.online == false ? nil : ExternalStore.shared.online(path, opened)
         if kept != nil { online?.patience = 1.5 }
         if let online { ExternalNotes.recall(path, opened, online) }
-        // 是综艺的，没有中文字幕就翻。和打开文件同时问
-        async let glossing = ExternalStore.shared.gloss(path, opened)
+        // 是综艺的，没有中文字幕就翻。和打开文件同时问，谁也不等谁
+        let glossing = Task { await ExternalStore.shared.gloss(path, opened, name: name) }
         if eased != nil {
             Perf.log("external: asking the server for \(opened.stream.cap ?? 0) bps")
         } else if !convert, opened.stream.isList, let list = opened.stream.url {
@@ -312,14 +312,14 @@ final class ExternalPlayback {
                 async let found = online?.lines(nil) ?? []
                 let relay = ExternalRelay(http: opened.http, master: list, headers: opened.stream.headers, token: token, single: false,
                                           subtitles: ExternalSubtitles.add(await found, from: online, to: await beside, inside: []), duration: opened.stream.duration,
-                                          chapters: opened.stream.chapters, list: true, gloss: await glossing)
+                                          chapters: opened.stream.chapters, list: true, gloss: await ExternalGloss.take(glossing, online, duration: opened.stream.duration ?? 0, within: 1))
                 return try await keep(Session(key: key, path: path, token: token, reel: relay, entry: "master.m3u8", isHLS: true, video: nil, converted: false, opened: opened), mine, t0)
             }
             guard await opened.stream.converts() else { throw ExternalError.unreachable }
             Perf.log("external: the playlist can't be read, asking the server to convert")
         } else if !convert, opened.stream.url != nil {
             do {
-                film = try await Self.read(path, opened, online, await glossing)
+                film = try await Self.read(path, opened, online, glossing)
             } catch let e as ExternalError {
                 // 真的给转才算：不给的，说的是本机放不了
                 guard !ahead, case .unsupported(let why) = e, await opened.stream.converts() else { throw e }
@@ -344,7 +344,8 @@ final class ExternalPlayback {
             async let found = online?.lines(nil) ?? []
             let relay = ExternalRelay(http: opened.http, master: master, headers: opened.stream.access, token: token, single: AVPlayer.eligibleForHDRPlayback,
                                       subtitles: ExternalSubtitles.add(await found, from: online, to: await beside, inside: []), duration: opened.stream.duration,
-                                      chapters: opened.stream.chapters, sounds: opened.client == nil ? [] : opened.stream.sounds, sound: EmbyClient.sound(in: master), gloss: await glossing)
+                                      chapters: opened.stream.chapters, sounds: opened.client == nil ? [] : opened.stream.sounds, sound: EmbyClient.sound(in: master),
+                                      gloss: await ExternalGloss.take(glossing, online, duration: opened.stream.duration ?? 0, within: 1))
             listen(relay, path)
             s = Session(key: key, path: path, token: token, reel: relay, entry: "master.m3u8", isHLS: true, video: nil, converted: true, opened: opened)
         }
@@ -357,11 +358,8 @@ final class ExternalPlayback {
             throw ExternalError.cancelled
         }
         Perf.log("external: \(s.opened.stream.url?.isFileURL == true ? "downloaded, " : "")\(s.converted ? "server conversion" : s.isHLS ? "repackaged" : "original") ready in \(Perf.ms(since: t0)) ms\(s.video.map { " (\($0.summary))" } ?? "")")
-        if ahead {
-            s.unseen = (film, Date().timeIntervalSince(t0))
-            // 点下去时，开头几句多半已经是定稿了
-            film?.reel.gloss?.warm(at: ExternalStore.shared.startPoint(s.path))
-        }
+        // 详情页上先打开着的不先翻：额度是大家的，不为没点播放的花
+        if ahead { s.unseen = (film, Date().timeIntervalSince(t0)) }
         else if s.opened.stream.url?.isFileURL != true { ExternalCloud.shared.played(s.path, s.opened.stream, film, since: t0) }
         PrecacheServer.shared.mount(s.reel, token: s.token)
         sessions.append(s)
@@ -701,7 +699,7 @@ final class ExternalPlayback {
         return String(decoding: d.prefix(64), as: UTF8.self).contains("#EXTM3U")
     }
 
-    private nonisolated static func read(_ path: String, _ o: ExternalStore.Opened, _ online: ExternalOnline?, _ gloss: ExternalGloss.Setup?) async throws -> ExternalFilm {
+    private nonisolated static func read(_ path: String, _ o: ExternalStore.Opened, _ online: ExternalOnline?, _ gloss: Task<ExternalGloss.Setup?, Never>) async throws -> ExternalFilm {
         // 放过的 MKV：索引在本机，服务器说的大小也没变，不再为了知道多大、是什么去读一遍文件头
         let known = o.stream.size.flatMap { ExternalIndexCache.known(path, size: $0, modified: o.file.modified) }
         return try await ExternalFilm.open(path, o.stream, files: o.stream.item == nil, http: o.http, transcoding: RemuxAudio.isAvailable, online: online, gloss: gloss, known: known,
