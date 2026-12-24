@@ -79,10 +79,16 @@ struct ExternalFilm: Sendable {
                 let inside = mp4.tracks.filter { ["sbtl", "subt", "clcp"].contains($0.kind) }.map { $0.lang ?? "und" }
                 let beside = ExternalSubtitles.add(await found, from: online, to: await subtitles, inside: inside)
                 // 没有中文字幕的综艺：翻成中文的那条要一段一段地给，MP4 原样放做不到，改由引擎拆成分段放。
-                // 画面要能原样拷（speed 是无穷大）、那一条真的列得出来才走，别的照旧原样放。片子自带文字轨的 MP4 还不翻
+                // 画面要能原样拷（speed 是无穷大）、那一条真的列得出来才走，别的照旧原样放
                 var since = began
-                if inside.isEmpty, mp4.dvProfile == nil, Engine.isAvailable, let g = await gloss(), case .beside(let j)? = ExternalGloss.pick(nil, beside: beside, spoken: g.show.spoken),
-                   ExternalGloss.lists(g, "x" + beside[j].lang), let engine = try? await Engine.open(file, name: "film.mp4") {
+                func glosses(_ g: ExternalGloss.Setup) -> Bool {
+                    guard !inside.contains(where: { ExternalGloss.isChinese($0) }) else { return false }
+                    if case .beside(let j)? = ExternalGloss.pick(nil, beside: beside, spoken: g.show.spoken) { return ExternalGloss.lists(g, "x" + beside[j].lang) }
+                    // 片子自带的别的语言；一条字幕都没有的，听得懂才行。没有网的，以前翻过才行
+                    guard beside.allSatisfy({ $0.forced || !ExternalGloss.isChinese($0.lang, $0.name) }), !inside.isEmpty || g.ear != nil else { return false }
+                    return (0..<4).contains { ExternalGloss.lists(g, (inside.isEmpty ? "v" : "l") + String($0)) }
+                }
+                if mp4.dvProfile == nil, Engine.isAvailable, let g = await gloss(), glosses(g), let engine = try? await Engine.open(file, name: "film.mp4") {
                     if engine.speed == .infinity, let film = try? await segmented(.engine(engine), engine.index, await subtitles, await found), film.reel.gloss != nil { return film }
                     engine.close()
                     since = Date()

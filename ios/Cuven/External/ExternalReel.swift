@@ -223,6 +223,9 @@ final class SegmentPass: @unchecked Sendable {
     }
 }
 
+/// 翻字幕、听写那头要手上的数据时找它：放映建好了才接上
+private final class ReelTap: @unchecked Sendable { weak var reel: ExternalReel? }
+
 /// 除了 MKV、MP4 的片子怎么拆（Engine/）：分好了段，一段一段地要
 protocol ReelEngine: AnyObject, Sendable {
     var index: RemuxIndex { get }
@@ -230,6 +233,8 @@ protocol ReelEngine: AnyObject, Sendable {
     var speed: Double { get }
     /// 视频边出边推给 pass，音轨、字幕最后一起回
     func run(_ pass: SegmentPass) async throws -> SegmentPass.Output
+    /// 听写、看画面用的：第 k 段，只用手上已经有的数据，不碰播放那几条线。一会儿拆不出来的是 nil
+    func take(_ k: Int, _ wants: RemuxSegment.Wants) async -> (output: SegmentPass.Output, video: Data)?
     func close()
 }
 
@@ -300,6 +305,8 @@ actor ExternalReel: ReelService {
     private nonisolated let duet: ExternalDuet?
     /// 没有中文字幕的综艺，翻成中文的那条
     nonisolated let gloss: ExternalGloss?
+    /// 没有任何字幕、要听写的是第几条音轨：读视频时顺手把它也单独拆出来
+    private nonisolated let listened: Int?
     /// 并那一条、翻那一条时读过的句子
     private nonisolated let said: RemuxSubtitles.Book
     /// 默认开着的是旁边那几条里的哪一条
@@ -359,17 +366,32 @@ actor ExternalReel: ReelService {
             subs += Self.listed(sidecars)
             // 能放的几条音轨，默认的在前
             let main = RemuxPlaylist.defaultAudio(index, transcoding: transcoding), sounds = index.audio.enumerated().filter { !$0.element.commentary }.sorted { ($0.offset == main ? -1 : $0.offset) < ($1.offset == main ? -1 : $1.offset) }
-            let spoken = sounds.map(\.element.lang)
+            let spoken = sounds.map(\.element.lang), tap = ReelTap()
+            let source = setup.flatMap { ExternalGloss.pick(index, beside: sidecars, spoken: $0.show.spoken, sounds: spoken, ear: $0.ear?.lang) }
             gloss = setup.flatMap { s in
-                switch ExternalGloss.pick(index, beside: sidecars, spoken: s.show.spoken, sounds: spoken) {
+                switch source {
                 case .inside(let i)?:
                     return ExternalGloss.make(GlossWritten(lang: index.subs[i].lang) { _ in ExternalDuet.times(index, i) } read: {
                         try await RemuxSubtitles.cues(index, sub: i, from: $0, to: $1, file, book: said) ?? []
                     } near: { RemuxSubtitles.span(index, sub: i, from: $0, to: $1).map(file.holds) ?? false }, s, "s\(i)")
                 case .beside(let j)?: return ExternalGloss.make(GlossWritten(sidecars[j].lang, texts, j), s, "x" + sidecars[j].lang)
+                case .loose(let i)?:
+                    let reader = GlossLoose(index, i) { k in await tap.reel?.loose(i, k) ?? nil }
+                    return ExternalGloss.make(GlossLive(lang: index.subs[i].lang, heard: false, kept: s.keep("l\(i)")?.pieces ?? []) { await reader.read($0) }, s, "l\(i)")
+                case .heard(let i)?:
+                    guard let ear = s.ear else { return nil }
+                    let from = GlossHearing.Source(segment: { t in
+                        Self.segment(index, at: t).map { k in let w = RemuxSubtitles.window(index, k); return (k, w.0, w.1) }
+                    }, sound: { k in await tap.reel?.voice(i, k) ?? nil }, sight: ear.sight.map { look in { k, t in
+                        guard let d = await tap.reel?.picture(k) ?? nil else { return nil }
+                        return await look(d, t + Double(RemuxIndex.shift))
+                    } })
+                    let hearing = GlossHearing(from, spoken: ear.lang, open: ear.open)
+                    return ExternalGloss.make(GlossLive(lang: ear.lang, heard: true, kept: s.keep("v\(i)")?.pieces ?? [], read: { await hearing.read($0) }, close: { hearing.close() }), s, "v\(i)")
                 case nil: return nil
                 }
             }
+            if case .heard(let i)? = source, gloss != nil { listened = i } else { listened = nil }
             // 有翻的那条，就是一条中文都没有：默认开着的是它
             let shown = gloss == nil ? Self.shown(subs, own: index.subs.count) : nil
             if let shown { subs[shown].isDefault = true }
@@ -382,11 +404,13 @@ actor ExternalReel: ReelService {
             }
             first = shown.flatMap { $0 >= index.subs.count ? $0 - index.subs.count : nil }
             master = RemuxPlaylist.master(index, transcoding: transcoding, audioName: audioName, subtitles: subs)
+            tap.reel = self
         } else {
             master = ""
             first = nil
             duet = nil
             gloss = nil
+            listened = nil
         }
     }
 
@@ -614,7 +638,73 @@ actor ExternalReel: ReelService {
         }
         if !video, let i, index.audio[i].mode == .copy { w.raw = [] }
         w.subs = Set(index.subs.indices.filter { !index.subs[$0].hasCues && blocks[$0]?[k] == nil })
+        if video, let i = listened { w.audio.insert(i) }
         return w
+    }
+
+    // MARK: 手上已有的数据（听写、没记位置的字幕）
+
+    /// 第 k 段的字幕块：跟着视频拆出来过的直接给
+    func loose(_ i: Int, _ k: Int) async -> [RemuxSubtitleBlock]? {
+        if let b = blocks[i]?[k] { return b }
+        var w = RemuxSegment.Wants()
+        (w.video, w.subs) = (false, [i])
+        guard !closed, let b = await take(k, w)?.output.subs[i] else { return nil }
+        blocks[i, default: [:]][k] = b
+        return b
+    }
+
+    /// 第 k 段的声音，单声道。拆不出、解不开的当这一段没有声音，不卡在这儿
+    func voice(_ i: Int, _ k: Int) async -> GlossSound? {
+        guard !closed, let index = film.index, index.audio.indices.contains(i) else { return nil }
+        let d: Data
+        if let have = shelf["a\(i)/\(k)"] { d = have } else {
+            var w = RemuxSegment.Wants()
+            (w.video, w.audio) = (false, [i])
+            guard let got = await take(k, w)?.output.audio[i] else { return nil }
+            d = got
+        }
+        let silence = GlossSound(samples: [], rate: 48000, start: RemuxSubtitles.window(index, k).0)
+        #if canImport(CuvenVx)
+        guard !d.isEmpty else { return silence }
+        guard var s = await Task.detached(priority: .utility, operation: { EngineVoice.mono(RemuxInit.audio(index, i) + d) }).value else { return silence }
+        // 分段里的时间整体往后挪过
+        s.start -= Double(RemuxIndex.shift)
+        return s
+        #else
+        return silence
+        #endif
+    }
+
+    /// 第 k 段的画面，装好的 fMP4：看一眼上面写着什么字
+    func picture(_ k: Int) async -> Data? {
+        guard !closed, let index = film.index, let v = await take(k, RemuxSegment.Wants())?.video, !v.isEmpty else { return nil }
+        return RemuxInit.video(index) + v
+    }
+
+    /// 播放器取回来过的、往前多存着的数据里有第 k 段才拆，不为它去服务器
+    private nonisolated func take(_ k: Int, _ wants: RemuxSegment.Wants) async -> (output: SegmentPass.Output, video: Data)? {
+        guard let index = film.index, (0..<index.segmentCount).contains(k) else { return nil }
+        if case .engine(let e) = film { return await e.take(k, wants) }
+        let range = index.range(of: k)
+        // 一段几十 MB 的（4K 原盘）不为听写去拆
+        guard range.count < 48 << 20, file.holds(range) else { return nil }
+        return await Task.detached(priority: .utility) { [file] in
+            let parser = RemuxSegment(index, k, wants: wants)
+            var at = range.lowerBound, video = Data()
+            func add(_ l: [Data]) { if wants.video { for d in l { video.append(d) } } }
+            while at < range.upperBound, !parser.isDone {
+                guard let d = try? await file.read(at..<min(range.upperBound, at + 1 << 20)), !d.isEmpty, let l = try? parser.feed(d) else { return nil }
+                add(l)
+                at += Int64(d.count)
+            }
+            guard let l = try? parser.finish() else { return nil }
+            add(l)
+            var out = SegmentPass.Output()
+            for i in wants.audio { out.audio[i] = parser.audioSegment(i) }
+            for i in wants.subs { out.subs[i] = parser.subtitleBlocks(i) }
+            return (out, video)
+        }.value
     }
 
     /// 开始读一段

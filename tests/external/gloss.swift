@@ -18,7 +18,7 @@ extension Unit {
                                  cues: lines.map { n in (0..<n).map { RemuxCue(start: Double($0), end: Double($0) + 0.5, text: "a") } }, place: place)
         }
         func pick(_ l: [ExternalReel.Sidecar], _ spoken: String? = nil, sounds: [String] = []) -> String {
-            switch ExternalGloss.pick(nil, beside: l, spoken: spoken, sounds: sounds) { case .beside(let j)?: return "\(j)"; case .inside(let i)?: return "s\(i)"; case nil: return "-" }
+            switch ExternalGloss.pick(nil, beside: l, spoken: spoken, sounds: sounds) { case .beside(let j)?: return "\(j)"; case .inside(let i)?: return "s\(i)"; case .loose(let i)?: return "l\(i)"; case .heard(let i)?: return "v\(i)"; case nil: return "-" }
         }
         same(pick([side("en")]), "0", "只有英文")
         same(pick([side("en"), side("zh-Hans")]), "-", "有中文的不翻")
@@ -49,6 +49,36 @@ extension Unit {
                           ("Schspiel.E01.mkv", false), ("", false), ("Running.Man.E700.中韩双字.1080p.mkv", true), ("节目.中英双字幕.mkv", true), ("节目.中文特效字幕.mkv", true), ("節目.簡體中文.內嵌.mkv", true), ("Running Man 中字/E700.mkv", true),
                           ("Running.Man.E700.内封韩英字幕.mkv", false), ("The Traitors (GB) S03E01 1080p.mkv", false), ("节目 无中文字幕.mkv", false), ("Show 1.5 GB.mkv", false), ("[Sub] Show 01 [GB_JP].mkv", true)] {
             same(ExternalGloss.saysChinese(n), want, "文件名：\(n)")
+        }
+
+        // 一条能用的都没有：听得懂才听
+        var none = RemuxIndex(json: ["ko", "en"], subs: [])
+        for i in none.audio.indices { none.audio[i].mode = .copy }
+        func hear(_ ear: String?, _ x: RemuxIndex) -> String { if case .heard(let i)? = ExternalGloss.pick(x, beside: [], spoken: "ko", ear: ear) { return "v\(i)" } else { return "-" } }
+        same([hear("ko", none), hear("en", none), hear("ja", none), hear(nil, none)], ["v0", "v1", "-", "-"], "听节目说的那种话的那条音轨")
+        none.audio[0].lang = "und"
+        same(hear("ko", none), "v0", "音轨没标语言：听第一条没标的")
+        none.audio[0].mode = .transcode
+        same(hear("ko", none), "-", "要转码的音轨先不听")
+
+        // 一个词一个词攒成一句一句
+        func say(_ l: [(String, Double, Double)], through: Double = 100) -> [String] {
+            var x = GlossLines()
+            return (x.add(l.map { w in GlossWord(text: w.0, start: w.1, end: w.2) }, through: through) + x.flush()).map { "\($0.text) \(($0.start * 10).rounded() / 10)-\(($0.end * 10).rounded() / 10)" }
+        }
+        same(say([("Where", 1, 1.3), (" are", 1.3, 1.5), (" you?", 1.5, 1.9), (" Here", 2, 2.4), (" I", 2.4, 2.5), (" am.", 2.5, 2.8)]), ["Where are you? 1.0-2.2", "Here I am. 2.0-3.1"], "到句末标点断开")
+        same(say([("잠깐", 1, 1.4), (" 뭐야", 3, 3.4)]), ["잠깐 1.0-1.9", "뭐야 3.0-3.9"], "停久了断开")
+        same(say([("Mr.", 1, 1.2), (" Kim", 1.2, 1.5), (" left.", 1.5, 2)]), ["Mr. Kim left. 1.0-2.3"], "Mr. 不是句末")
+        var long: [(String, Double, Double)] = []
+        for i in 0..<40 { let t = Double(i) * 0.3; long.append((i == 9 ? " word9," : " word\(i)", t, t + 0.25)) }
+        same(say(long).count > 2, true, "一口气说很久的断成几句")
+        var y = GlossLines()
+        same(y.add([GlossWord(text: "안녕", start: 1, end: 1.4)], through: 1.5).count, 0, "还没说完的先留着")
+        same([y.pending ?? 0, Double(y.add([], through: 3).count)], [1, 1], "后来知道停了")
+
+        // 画面上是不是已经有中文
+        for (t, lang, want) in [("我们今天去哪里", "ko", true), ("런닝맨\n우리 오늘 어디 가", "ko", false), ("런닝맨\n我们今天去哪里", "ko", true), ("東京都内某所", "ja", false), ("你们到底在干什么", "ja", true), ("今日はどこ行くの", "ja", false), ("KBS", "ko", false), ("", "ko", false)] {
+            same(GlossHearing.isChinese(t, lang), want, "画面上写着：\(t)")
         }
 
         // 分批

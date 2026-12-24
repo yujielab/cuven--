@@ -1395,6 +1395,7 @@
   "没有其他文件夹": "No More Folders",
   "没有可播放的剧集": "No Episodes Available",
   "没有可显示的简介。": "No biography available.",
+  "没有字幕时，这台设备听写出来的文字，不含声音": "Text this device transcribes when there are no subtitles. No audio is sent",
   "没有影片": "No Titles",
   "没有找到「%@」": "No Results for “%@”",
   "没有找到这部影片": "Title Not Found",

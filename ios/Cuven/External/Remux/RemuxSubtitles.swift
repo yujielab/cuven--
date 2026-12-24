@@ -98,9 +98,12 @@ enum RemuxSubtitles {
 
     /// 从 RemuxSegment 留下来的块
     static func segment(_ index: RemuxIndex, sub i: Int, _ segment: Int, blocks: [RemuxSubtitleBlock]) -> Data {
-        guard index.subs.indices.contains(i) else { return vtt([]) }
-        let cues = blocks.compactMap { cue(index, index.subs[i], $0.time, $0.duration, RemuxBytes($0.data)) }
-        return vtt(SubtitleClean.clean(cues, duration: index.duration, partial: true))
+        vtt(cues(index, sub: i, blocks: blocks))
+    }
+
+    static func cues(_ index: RemuxIndex, sub i: Int, blocks: [RemuxSubtitleBlock]) -> [RemuxCue] {
+        guard index.subs.indices.contains(i) else { return [] }
+        return SubtitleClean.clean(blocks.compactMap { cue(index, index.subs[i], $0.time, $0.duration, RemuxBytes($0.data)) }, duration: index.duration, partial: true)
     }
 
     private static func scan(_ index: RemuxIndex, _ i: Int, _ segment: Int, _ source: RemuxSource) async throws -> Data {

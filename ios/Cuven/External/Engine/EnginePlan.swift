@@ -55,7 +55,7 @@ struct EnginePlan {
     private static func names(_ media: EngineMedia) -> [String] { media.streams.map { "\($0.kind) \($0.codec) \($0.id)" } }
 
     private static let seconds: Int64 = 1_000_000
-    private static let texts: Set<String> = ["subrip", "text", "ass", "ssa", "webvtt"]
+    private static let texts: Set<String> = ["subrip", "text", "ass", "ssa", "webvtt", "mov_text"]
 
     /// source 只用来告诉它码率多高。disc：光盘镜像里的正片，多长、几段、什么语言都写在播放列表里了
     init(_ media: EngineMedia, source: EngineSource, disc: ExternalDisc? = nil, encoder make: ((EngineCanvas) throws -> EngineEncoder)?) throws {

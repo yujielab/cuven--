@@ -14,6 +14,8 @@ export async function gloss({ App, Dav, ok, sh, at, get, cues, media_, srt, VX }
     sh('ffmpeg', [...src, '-i', at('gl.en.srt'), ...enc, '-map', '0:v', '-map', '1:a', '-map', '2:s', '-c:s', 'srt', '-metadata:s:a:0', 'language=eng', '-metadata:s:s:0', 'language=eng', at('gl-raw.mkv')]),
     sh('ffmpeg', [...src, ...enc, '-metadata:s:a:0', 'language=eng', at('gl.mp4')]),
   ]);
+  // 有人说话、没有字幕的：每四秒一阵声音，从第 1 秒响到第 2.5 秒
+  made.push(...await Promise.all(['mkv', 'mp4'].map(x => sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24', '-f', 'lavfi', '-i', "aevalsrc='0.4*sin(2*PI*880*t)*between(mod(t,4),1,2.5)':s=48000", ...enc, '-metadata:s:a:0', 'language=kor', at('gl-talk.' + x)]))));
   const m = made.find(r => r.code) ?? await sh('mkvmerge', ['-q', '-o', at('gl.mkv'), at('gl-raw.mkv')]);
   // 没有字幕的；另带一条中文、只在名字里说了的
   const n = m.code ? m : (await Promise.all([sh('mkvmerge', ['-q', '-o', at('gl-bare.mkv'), '-S', at('gl-raw.mkv')]),
@@ -45,7 +47,7 @@ export async function gloss({ App, Dav, ok, sh, at, get, cues, media_, srt, VX }
   });
   await new Promise(z => service.listen(0, '127.0.0.1', z));
   const base = `http://127.0.0.1:${service.address().port}`, reset = o => { Object.assign(w, { asks: [], draft: 0, final: 0, mode: 'ok', most: 0, now: 0, turn: w.turn + 1 }, o); };
-  const dav = await new Dav({ 'en.mkv': at('gl.mkv'), 'bare.mkv': at('gl-bare.mkv'), 'en.srt': at('gl.en.srt'), 'zh.srt': at('gl.zh.srt'), 'film.mp4': at('gl.mp4'), 'named.mkv': at('gl-named.mkv') }, { auth: 'none' }).listen();
+  const dav = await new Dav({ 'en.mkv': at('gl.mkv'), 'bare.mkv': at('gl-bare.mkv'), 'en.srt': at('gl.en.srt'), 'zh.srt': at('gl.zh.srt'), 'film.mp4': at('gl.mp4'), 'named.mkv': at('gl-named.mkv'), 'raw.mkv': at('gl-raw.mkv'), 'talk.mkv': at('gl-talk.mkv'), 'talk.mp4': at('gl-talk.mp4') }, { auth: 'none' }).listen();
   const D = dav.address, menu = async u => media_((await get(u)).text), names = l => l.map(s => `${s.LANGUAGE} ${s.NAME} ${s.DEFAULT}`).join();
   const sub = (f, lang) => ({ url: `${D}/${f}`, ext: 'srt', lang }), G = (o = {}) => ({ url: `${base}/${w.turn}`, tmdb: 77, spoken: 'en', rules: { calm: 0.15, patience: 1.2, lead: 240 }, ...o });
   const open = async o => { const r = await app.ask('raw', o); return { r, l: r.error ? [] : await menu(r.url) }; };
@@ -201,6 +203,62 @@ export async function gloss({ App, Dav, ok, sh, at, get, cues, media_, srt, VX }
   o = await open({ url: D + '/bare.mkv', subtitles: [sub('swap.srt', 'en')], gloss: G(K) });
   c = await read(o);
   ok(c[0][2] === '定稿101', '翻字幕：换过的字幕重新翻', c[0]);
+
+  // 片子自带、文件里没记每句在哪儿的：跟着视频一段一段拆出来翻
+  reset();
+  const LV = { live: { size: 12, span: 40, nap: 0.05 }, rules: { calm: 0.3, patience: 4, lead: 240 } };
+  /** 像播放器那样：画面跑在前面几段，字幕一段一段跟着要。跨段的合成一条 */
+  const watch = async (o, i = 0) => {
+    const v = (await get(new URL('v.m3u8', o.r.url).href)).text.match(/^v\/\d+\.\w+$/gm) ?? [], z = (await get(new URL(o.l[i].URI, o.r.url).href)).text.match(/^\w+\/\d+\.vtt$/gm) ?? [], out = [];
+    for (let k = 0; k < 4 && k < v.length; k++) await get(new URL(v[k], o.r.url).href);
+    for (let k = 0; k < z.length; k++) {
+      if (k + 4 < v.length) await get(new URL(v[k + 4], o.r.url).href);
+      const t = (await get(new URL(z[k], o.r.url).href)).text;
+      for (const m of t.matchAll(/([\d:.]+) --> ([\d:.]+)[^\n]*\n([\s\S]*?)(?=\n\n|\n*$)/g)) { const s = x => x.split(':').reduce((a, b) => a * 60 + +b, 0), c = [s(m[1]), s(m[2]), m[3]]; if (!out.some(x => x[0] === c[0] && x[2] === c[2])) out.push(c); }
+    }
+    return out.sort((a, b) => a[0] - b[0]);
+  };
+  o = await open({ url: D + '/raw.mkv', gloss: G(LV) });
+  c = o.l.length ? await watch(o) : [];
+  const right = c.filter(x => say.some(s => Math.abs(s[0] - x[0]) < 0.01)).length;
+  ok(names(o.l).startsWith('zh-Hans 简体中文-(智能) YES') && c.length > 60 && right === c.length && c.every(x => /^(定稿|直译|- )/.test(x[2])), '翻字幕：没记位置的自带字幕，边放边拆边翻', [names(o.l), c.length, right, c.slice(0, 3)]);
+  ok(w.asks.every(a => a.lang === 'en' && !a.heard), '翻字幕：这种也不算听写', w.asks.length);
+
+  // 一条字幕都没有：听写。假的听写把一阵声音当一个词，写着它第几秒开口
+  if (VX) {
+    const at4 = Array.from({ length: 60 }, (_, i) => i * 4 + 1);
+    const heard = (l, t) => { const c = l.filter(x => /\d/.test(x[2])); return [c.length, c.filter(x => at4.some(a => Math.abs(a - x[0]) < 0.12 && Math.abs(+/(\d+)/.exec(x[2])[1] / 10 - a) < 0.12)).length, t]; };
+    for (const [f, name] of [['talk.mkv', 'MKV'], ['talk.mp4', 'MP4']]) {
+      reset();
+      const keep = at('gl-heard-' + f);
+      fs.rmSync(keep, { recursive: true, force: true });
+      const E = { ...LV, ear: 'ko', spoken: 'ko', keep };
+      o = await open({ url: `${D}/${f}`, gloss: G({ ...E, ear: undefined }) });
+      ok(!names(o.l).includes('智能'), `听写 ${name}：听不懂这种话的不列`, names(o.l));
+      o = await open({ url: `${D}/${f}`, gloss: G(E) });
+      c = o.l.length ? await watch(o) : [];
+      const [n, hit] = heard(c);
+      ok(names(o.l) === 'zh-Hans 简体中文-(智能) YES' && n >= 28 && hit === n, `听写 ${name}：没有字幕的听出来再翻，时间对得上`, [names(o.l), o.r.how, n, hit, c.slice(0, 4)]);
+      ok(w.asks.length > 0 && w.asks.every(a => a.heard && a.lang === 'ko' && a.lines.every(l => /^말\d+\.$/.test(l))), `听写 ${name}：说清楚是听出来的，发出去的只有字`, w.asks[0]);
+      ok(c.every(x => !/말/.test(x[2])), `听写 ${name}：没翻好的不放听出来的原文`, c.slice(0, 3));
+      await new Promise(z => setTimeout(z, 1800));
+      reset();
+      o = await open({ url: `${D}/${f}`, gloss: G({ ...E, online: false }) });
+      c = o.l.length ? await read(o) : [];
+      ok(c.length >= 20 && w.asks.length === 0, `听写 ${name}：听过翻过的存着，再看不用再听`, [names(o.l), c.length]);
+    }
+    // 画面上压着中文字幕的：到此为止。看画面要手上有数据：往前多存的那一截打开
+    reset();
+    await app.ask('ahead', { root: at('gl-spool'), rules: { lead: 1 << 20, part: 1 << 20 }, free: 50e9 });
+    o = await open({ url: D + '/talk.mkv', gloss: G({ ...LV, ear: 'ko', spoken: 'ko', screen: '我们今天到底要去哪里' }) });
+    await app.ask('ahead', { token: o.r.token, on: true });
+    c = await watch(o);
+    ok(c.length === 0 && w.asks.length === 0, '听写：画面上已经有中文字幕，不听了', [c.length, w.asks.length]);
+    o = await open({ url: D + '/talk.mkv', gloss: G({ ...LV, ear: 'ko', spoken: 'ko', screen: '우리 오늘 어디 가' }) });
+    await app.ask('ahead', { token: o.r.token, on: true });
+    c = await watch(o);
+    ok(c.length > 20 && w.asks.length > 0, '听写：画面上是韩文的照听', [c.length, w.asks.length, c.slice(0, 3), o.r.error]);
+  }
 
   // MP4：由引擎拆成分段放
   if (VX) {

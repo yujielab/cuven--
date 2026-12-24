@@ -107,7 +107,7 @@ enum Unit {
     }
 }
 
-private extension RemuxIndex {
+extension RemuxIndex {
     /// 只有这几条音轨、字幕的索引
     init(json sounds: [String], subs: [String]) {
         self.init(size: 1, duration: 100, video: Video(number: 1), audio: sounds.enumerated().map { i, l in var a = Audio(number: i + 2); a.lang = l; return a }, muxed: 0,

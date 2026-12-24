@@ -67,12 +67,20 @@ extension ExternalStore {
         let picked = TrackMemory.shared.current, early = picked?.off != true && picked?.subtitle.map { ExternalGloss.isChinese($0.lang) } != false
             && (picked?.subtitle != nil || [.auto, .simplified, .traditional, .bilingual].contains(TrackPrefs.subtitle))
         let mark = "\(path)|\(o.stream.size ?? 0)|", up = online ? await GlossPulse.up(uid) : false
-        return ExternalGloss.Setup(show: .init(tmdb: tmdb, spoken: spoken), ask: { body, seconds in
+        // 一条字幕都没有时手机自己听：听不懂这种话的没有
+        var ear: ExternalGloss.Ear?
+        #if canImport(Speech) && os(iOS)
+        let net = NetworkAuto.shared.currentPath
+        if let spoken { ear = await GlossEars.offer(spoken, metered: net?.metered != false || net?.constrained != false) }
+        #endif
+        var out = ExternalGloss.Setup(show: .init(tmdb: tmdb, spoken: spoken), ask: { body, seconds in
             let r = await ExternalCloudAPI.reach(Backend.captionsBase, uid, "POST", "/v1/captions", body, seconds: seconds)
             return r.0 == 0 ? nil : (r.0, r.1)
         }, early: early, online: up) {
             GlossKeep.open(ExternalPath.hash(mark + $0), in: DiskCache.dir.appendingPathComponent(Self.glossFolder, isDirectory: true))
         }
+        out.ear = ear
+        return out
     }
 
     func isClip(_ path: String) -> Bool {

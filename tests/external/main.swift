@@ -34,6 +34,36 @@ signal(SIGPIPE, SIG_IGN)
 
 struct Bad: Error { var what: String }
 
+/// 假的听写：一阵有声音的算一个词，写着它是第几秒开口的。静下来 0.3 秒才算说完
+final class ToneEar: GlossEar, @unchecked Sendable {
+    private let lock = NSLock()
+    private var words: [GlossWord] = [], open: (start: Double, last: Double)?, told = 0.0
+
+    private func end(_ t: Double) {
+        guard let o = open, t - o.last >= 0.3 else { return }
+        words.append(GlossWord(text: " 말\(Int((o.start * 10).rounded())).", start: o.start, end: o.last))
+        open = nil
+    }
+
+    func hear(_ s: GlossSound) async throws {
+        lock.withLock {
+            // 10 毫秒看一眼响不响
+            let n = Int(s.rate / 100)
+            for i in stride(from: 0, to: s.samples.count - n, by: n) {
+                let t = s.start + Double(i) / s.rate, loud = s.samples[i..<i + n].reduce(0) { $0 + abs($1) } / Float(n) > 0.02
+                if loud { open = (open?.start ?? t, t + 0.01) } else { end(t) }
+            }
+            told = max(told, open?.start ?? s.end)
+        }
+    }
+
+    func settle(through t: Double) async throws { lock.withLock { end(t + 1); told = max(told, t) } }
+
+    func take() -> (words: [GlossWord], through: Double) { lock.withLock { defer { words = [] }; return (words, told) } }
+
+    func close() {}
+}
+
 actor Driver {
     nonisolated let server = LocalServer()
     let device = ExternalDevice(name: "测试机 iPhone", id: "cuven-test-device", version: "9.9")
@@ -248,12 +278,22 @@ actor Driver {
             ExternalGloss.rules = x
         }
         let root = (g["keep"] as? String).map { URL(fileURLWithPath: $0) }
-        return ExternalGloss.Setup(show: .init(tmdb: g["tmdb"] as? Int, spoken: g["spoken"] as? String), ask: { body, seconds in
+        if let r = g["live"] as? [String: Double] {
+            var x = GlossLive.Rules()
+            (x.size, x.span, x.nap) = (Int(r["size"] ?? 26), r["span"] ?? 60, r["nap"] ?? 0.1)
+            GlossLive.rules = x
+        }
+        var out = ExternalGloss.Setup(show: .init(tmdb: g["tmdb"] as? Int, spoken: g["spoken"] as? String), ask: { body, seconds in
             var r = URLRequest(url: url, timeoutInterval: seconds)
             (r.httpMethod, r.httpBody) = ("POST", body)
             guard let (d, h) = try? await URLSession.shared.data(for: r) else { return nil }
             return ((h as! HTTPURLResponse).statusCode, d)
         }, early: g["early"] as? Bool ?? true, online: g["online"] as? Bool ?? true) { source in root.map { GlossKeep.open("film-" + source, in: $0) } }
+        if let lang = g["ear"] as? String {
+            let screen = g["screen"] as? String
+            out.ear = .init(lang: lang, open: { ToneEar() }, sight: screen.map { s in { @Sendable d, t in d.isEmpty ? nil : s } })
+        }
+        return out
     }
 
     private func original(_ c: [String: Any], _ d: ExternalConnect.Draft) async throws -> ExternalStream {

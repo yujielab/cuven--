@@ -31,6 +31,8 @@
 	<string>使用面容 ID 快速、安全地登录你的账户。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于连接你在家里或本地网络中的 WebDAV、Emby、Jellyfin 和 Plex 服务器。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>没有中文字幕的综艺节目，用来在这台设备上听写节目的声音，再翻译成字幕。声音不会离开这台设备。</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

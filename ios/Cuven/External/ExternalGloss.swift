@@ -29,6 +29,8 @@ final class ExternalGloss: @unchecked Sendable {
         var online = true
         /// 打开时在线的中文还没说准的
         var better: Better?
+        /// 这台设备听得懂节目说的话：一条字幕都没有时才用得上
+        var ear: Ear?
         var keep: @Sendable (_ source: String) -> GlossKeep? = { _ in nil }
     }
 
@@ -40,11 +42,19 @@ final class ExternalGloss: @unchecked Sendable {
         return s
     }
 
-    /// inside：片子里的第几条；beside：旁边的（和在线找来的）第几条
-    enum Source: Equatable, Sendable { case inside(Int), beside(Int) }
+    /// inside：片子里的第几条；loose：也是片子里的，文件没记每句在哪儿，要边放边拆；beside：旁边的（和在线找来的）第几条；
+    /// heard：一条字幕都没有，听第几条音轨
+    enum Source: Equatable, Sendable { case inside(Int), loose(Int), beside(Int), heard(Int) }
 
     /// 在线的中文还没查完的：接着查，找到了回人翻的那一整份；确定没有的是 nil
     typealias Better = @Sendable () async -> [RemuxCue]?
+
+    /// 手机上的听写。lang：听哪种话；open：开一次，这会儿还开不了（模型在下）回 nil；sight：一段画面（fMP4）里第几秒写着什么字
+    struct Ear: Sendable {
+        var lang: String
+        var open: GlossHearing.Open
+        var sight: (@Sendable (_ data: Data, _ at: Double) async -> String?)?
+    }
 
     /// 去问字幕服务，最多等几秒。没连上是 nil
     typealias Ask = @Sendable (_ body: Data, _ seconds: Double) async -> (code: Int, data: Data)?
@@ -146,7 +156,8 @@ final class ExternalGloss: @unchecked Sendable {
     // MARK: 翻哪一条
 
     /// 有中文的（哪一种都算）、一条能用的都没有的是 nil。spoken：节目自己的语言；sounds：几条音轨是什么语言，默认放的在前
-    static func pick(_ x: RemuxIndex?, beside: [ExternalReel.Sidecar], spoken: String?, sounds: [String] = []) -> Source? {
+    /// ear：听得懂哪种话，听不了的是 nil
+    static func pick(_ x: RemuxIndex?, beside: [ExternalReel.Sidecar], spoken: String?, sounds: [String] = [], ear: String? = nil) -> Source? {
         let inside = x?.subs ?? []
         // 强制字幕一部就几句，不算有中文；整条都标着强制的算
         func whole(_ forced: Bool, _ count: Int?) -> Bool { !forced || (count ?? 0) >= 200 }
@@ -169,9 +180,17 @@ final class ExternalGloss: @unchecked Sendable {
         for (j, s) in beside.enumerated() where !s.isPicture && !s.forced && usable(s.name) && s.cues.map({ $0.count >= 40 }) != false {
             // 旁边那条还没取回来、不知道是什么语言的，可能就是中文：先看它
             let unread = s.cues == nil && s.place != .more && rank(s.lang) == 0
-            list.append((.beside(j), [unread ? -1 : s.place == .own || s.place == .beside ? 0 : 1, rank(s.lang), s.isHearing ? 1 : 0, inside.count + j]))
+            list.append((.beside(j), [unread ? -1 : s.place == .more ? 2 : 0, rank(s.lang), s.isHearing ? 1 : 0, inside.count + j]))
         }
-        return list.min { $0.order.lexicographicallyPrecedes($1.order) }?.at
+        // 没记每句在哪儿的要边放边拆，刚开头那几句赶不上：有整份的先用整份的
+        for (i, s) in inside.enumerated() where s.format != .picture && !s.forced && !s.hasCues && usable(s.name) {
+            list.append((.loose(i), [1, rank(s.lang), s.hearingImpaired ? 1 : 0, i]))
+        }
+        if let best = list.min(by: { $0.order.lexicographicallyPrecedes($1.order) }) { return best.at }
+        // 一条能用的都没有：听节目说的那种话的那条音轨，没标语言的听第一条。图形字幕没写语言的，说不定就是中文：不听
+        guard let x, let ear, !inside.contains(where: { $0.format == .picture && !$0.forced && ["", "und"].contains(base($0.lang)) }) else { return nil }
+        let voices = x.audio.indices.filter { x.audio[$0].mode == .copy && !x.audio[$0].commentary }
+        return (voices.first { base(x.audio[$0].lang) == base(ear) } ?? voices.first { ["", "und"].contains(base(x.audio[$0].lang)) }).map { .heard($0) }
     }
 
     static func base(_ lang: String) -> String { lang.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? "" }
@@ -262,7 +281,8 @@ final class ExternalGloss: @unchecked Sendable {
         if let h = sync({ human }) { return cut(h) }
         var out: [RemuxCue] = []
         for n in list {
-            if let w = sync({ works[n] }) { out += Self.compose(w); continue }
+            if let w = sync({ works[n] }) { out += Self.compose(w, heard: text.heard); continue }
+            if text.heard { continue }
             // 这一批还没读完：只有这一段的原文
             let a = await text.start(n) ?? from, next = text.next(n), b = next == nil ? nil : await text.start(next!)
             out += plain.filter { $0.start >= a - 0.001 && $0.start < (b ?? .infinity) - 0.001 }
@@ -446,7 +466,7 @@ final class ExternalGloss: @unchecked Sendable {
             }
             return nil
         }
-        if let (b, said, lines) = done { keep?.add(b, said, lines) }
+        if let (b, said, lines) = done { keep?.add(b, said, lines, to: text.end(n)) }
         gate.open()
         return sync { works[n]?.over ?? true }
     }
@@ -472,11 +492,11 @@ final class ExternalGloss: @unchecked Sendable {
         return l.count > 1 && l.allSatisfy { ["-", "–", "—"].contains($0.prefix(1)) }
     }
 
-    private static func compose(_ w: Work) -> [RemuxCue] {
+    private static func compose(_ w: Work, heard: Bool) -> [RemuxCue] {
         w.batch.cues.enumerated().compactMap { i, c in
             guard !w.said[i].isEmpty else { return nil }
-            // 没译成的放原文
-            guard let z = (w.final.flatMap { $0[i] }) ?? (w.draft.flatMap { $0[i] }) else { return c }
+            // 没译成的放原文；手机听写出来的原文没有人要看，空着
+            guard let z = (w.final.flatMap { $0[i] }) ?? (w.draft.flatMap { $0[i] }) else { return heard ? nil : c }
             guard !z.isEmpty else { return nil }
             var c = c
             c.text = shown(z, two: isTwo(c.text))
@@ -516,6 +536,8 @@ protocol GlossText: AnyObject, Sendable {
     /// 接在后面、前面的那一批
     func next(_ n: Int) -> Int?
     func previous(_ n: Int) -> Int?
+    /// 这一批管到第几秒。下次还照样这么分的（现成的整份字幕）是 nil
+    func end(_ n: Int) -> Double?
     /// 没有这一批、没读到的是 nil
     func batch(_ n: Int) async -> GlossBatch?
     /// 只要从 from 到 to 的几句。读不到的抛出去
@@ -523,6 +545,10 @@ protocol GlossText: AnyObject, Sendable {
     /// 这一批手上就有，不用为它去用户的服务器
     func isNear(_ n: Int) -> Bool
     func close()
+}
+
+extension GlossText {
+    func end(_ n: Int) -> Double? { nil }
 }
 
 /// 现成的字幕：照开始的时间排好，32 句一批。同一份文件谁来分都一样，服务那边只翻一次
@@ -618,8 +644,9 @@ final class GlossWritten: GlossText, @unchecked Sendable {
 
 /// 翻好的存在本机：一部一份。再看一遍、没有网时用得上。只留最近的几十部
 final class GlossKeep: @unchecked Sendable {
-    /// mark：原文是哪几句。换了一份字幕的，时间、句数一样也对不上
-    private struct Span: Codable { var from: Double, lines: [String?], mark: String? }
+    /// mark：原文是哪几句。换了一份字幕的，时间、句数一样也对不上。
+    /// 手机听出来的、一截一截拆出来的（GlossLive）连原文和管到第几秒一起存：下次不用再听，也还照这么分
+    private struct Span: Codable { var from: Double, lines: [String?], mark: String?, cues: [RemuxCue]?, to: Double? }
     private static let most = 80
 
     private let file: URL
@@ -651,6 +678,11 @@ final class GlossKeep: @unchecked Sendable {
 
     var isEmpty: Bool { lock.withLock { load().isEmpty } }
 
+    /// 一截一截来的那种，上次翻好的几批
+    var pieces: [(batch: GlossBatch, to: Double)] {
+        lock.withLock { load().compactMap { s in s.cues.flatMap { c in s.to.map { (GlossBatch(from: s.from, cues: c), $0) } } } }
+    }
+
     private static func mark(_ said: [String]) -> String { ExternalPath.hash(said.joined(separator: "\n")) }
 
     func find(_ b: GlossBatch, _ said: [String]) -> [String?]? {
@@ -658,11 +690,11 @@ final class GlossKeep: @unchecked Sendable {
         return lock.withLock { load().first { abs($0.from - b.from) < 0.01 && $0.mark == m && $0.lines.count == b.cues.count }?.lines }
     }
 
-    func add(_ b: GlossBatch, _ said: [String], _ lines: [String?]) {
+    func add(_ b: GlossBatch, _ said: [String], _ lines: [String?], to: Double? = nil) {
         let m = Self.mark(said), first = lock.withLock { () -> Bool in
             var s = load()
             s.removeAll { abs($0.from - b.from) < 0.01 }
-            s.append(Span(from: b.from, lines: lines, mark: m))
+            s.append(Span(from: b.from, lines: lines, mark: m, cues: to == nil ? nil : b.cues, to: to))
             spans = s
             defer { saving = true }
             return !saving

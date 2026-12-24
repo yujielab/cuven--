@@ -40,8 +40,13 @@ final class EngineFilm: ReelEngine, @unchecked Sendable {
     private let pictures: EnginePictures
     private let sounds: EngineSounds
     private let pictureLane: EngineLane, soundLane: EngineLane
+    private let plan: EnginePlan, name: String, file: ExternalFileReader
+    private let lock = NSLock()
+    private var spare: EngineSpare?
+    private var closed = false
 
-    private init(_ plan: EnginePlan, _ media: EngineMedia, _ source: EngineSource, _ lane: EngineLane, name: String) {
+    private init(_ plan: EnginePlan, _ media: EngineMedia, _ source: EngineSource, _ lane: EngineLane, name: String, file: ExternalFileReader) {
+        (self.plan, self.name, self.file) = (plan, name, file)
         index = plan.index
         speed = plan.speed
         self.source = source
@@ -64,7 +69,7 @@ final class EngineFilm: ReelEngine, @unchecked Sendable {
                     try media.seek(byte: 0)
                     plan = try EnginePlan(media, source: source, disc: plain, encoder: encoder)
                 }
-                return EngineFilm(plan, media, source, lane, name: name)
+                return EngineFilm(plan, media, source, lane, name: name, file: file)
             }
         } catch {
             source.close()
@@ -94,9 +99,61 @@ final class EngineFilm: ReelEngine, @unchecked Sendable {
         return try await sound
     }
 
+    func take(_ k: Int, _ wants: RemuxSegment.Wants) async -> (output: SegmentPass.Output, video: Data)? {
+        let s = lock.withLock { () -> EngineSpare? in
+            if closed { return nil }
+            if spare == nil { spare = EngineSpare(plan, file, name: name) }
+            return spare
+        }
+        return await s?.take(k, wants)
+    }
+
     func close() {
+        let s = lock.withLock { () -> EngineSpare? in closed = true; defer { spare = nil }; return spare }
+        s?.close()
         pictureLane.close()
         soundLane.close()
+        source.close()
+    }
+}
+
+/// 另一条线：自己读、自己拆，只用手上已经有的数据
+private final class EngineSpare: @unchecked Sendable {
+    private let plan: EnginePlan, name: String
+    private let source: EngineSource, lane: EngineLane, sounds: EngineSounds
+    private var pictures: EnginePictures?
+
+    init(_ plan: EnginePlan, _ file: ExternalFileReader, name: String) {
+        (self.plan, self.name) = (plan, name)
+        source = EngineSource(file, local: true)
+        lane = EngineLane("cuven.engine.spare", source)
+        sounds = EngineSounds(plan, source, name: name)
+    }
+
+    func take(_ k: Int, _ wants: RemuxSegment.Wants) async -> (output: SegmentPass.Output, video: Data)? {
+        let job = Task { () -> (output: SegmentPass.Output, video: Data)? in
+            try? await self.lane.run { stop in
+                var video = Data()
+                // 要重新编码的画面不为看一眼去编
+                if wants.video, self.plan.encoder == nil {
+                    let p = try self.pictures ?? EnginePictures(self.plan, EngineMedia(self.source, name: self.name, stop))
+                    self.pictures = p
+                    try p.segment(k, stop) { video.append($0) }
+                }
+                let out = try self.sounds.segment(k, wants, stop)
+                self.source.settle()
+                return (out, video)
+            }
+        }
+        // 那儿的数据还没收到：不一直堵着，过会儿再来
+        if let r = await ExternalOnline.value(of: job, within: 4) { return r }
+        job.cancel()
+        _ = await job.value
+        return nil
+    }
+
+    func close() {
+        lane.close()
         source.close()
     }
 }
@@ -518,7 +575,10 @@ private final class EngineSounds {
         guard var t = p.t ?? p.d ?? following[stream].map({ Int64($0) }) else { return }
         if plan.texts.contains(stream) {
             let length = p.raw.duration > 0 ? reader?.media.streams[stream].us(p.raw.duration) ?? 0 : 0
-            if t >= 0, !p.bytes.isEmpty { tails[stream, default: []].append(Sample(t: t, key: true, data: Data(p.bytes), length: length)) }
+            var data = Data(p.bytes)
+            // MP4 的文字：前两个字节说有多长，后面是样式；空的是「这一刻起没有字」
+            if reader?.media.streams[stream].codec == "mov_text" { data = data.count > 2 ? Data(data.dropFirst(2).prefix(Int(data[data.startIndex]) << 8 | Int(data[data.startIndex + 1]))) : Data() }
+            if t >= 0, !data.isEmpty { tails[stream, default: []].append(Sample(t: t, key: true, data: data, length: length)) }
             return
         }
         guard let i = plan.sounds.firstIndex(where: { $0.stream == stream }), t >= -10_000 else { return }
