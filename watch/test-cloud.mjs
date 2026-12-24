@@ -132,9 +132,9 @@ const client = mf => ({
     };
     return hello ? await c.hello() : c;
   },
-  /** 收件箱。dev 是空的：老版本的 App，不认得别的设备 */
-  async box(who, dev) {
-    const r = await mf.dispatchFetch('https://watch.cuven.us/v1/inbox/ws?x=2' + (dev ? '&n=1&d=' + dev : ''), { headers: { Upgrade: 'websocket', Authorization: 'Bearer u-' + who } }), ws = r.webSocket, all = [];
+  /** 收件箱。dev 是空的：老版本的 App，不认得别的设备。name：能被别的设备叫去放片；e：它在 Emby 那里的设备编号 */
+  async box(who, dev, name, e) {
+    const r = await mf.dispatchFetch('https://watch.cuven.us/v1/inbox/ws?x=2' + (dev ? '&n=1&d=' + dev : '') + (name ? '&m=' + encodeURIComponent(name) : '') + (e ? '&e=' + e : ''), { headers: { Upgrade: 'websocket', Authorization: 'Bearer u-' + who } }), ws = r.webSocket, all = [];
     ws.addEventListener('message', e => all.push(JSON.parse(e.data)));
     ws.accept();
     return { ws, all, send: o => ws.send(typeof o === 'string' ? o : JSON.stringify(o)), of: t => all.filter(m => m.t === t), peers: n => until(() => all.filter(m => m.t === 'peers').at(-1)?.n === n, 2000),
@@ -259,6 +259,44 @@ const parts = {
     ok((await c.call('DELETE', '/v1/servers', 'eve')).data.ok && (await c.dump('VAULT', 'vault:acc_eve')).map(x => x[0]).join() === 'quota,withdrawn', '机密不见了：照样关得掉，删光');
     await c.mf.dispose();
     fs.rmSync(dir, { recursive: true });
+  },
+
+  async '一台叫另一台放片、当它的遥控器'() {
+    const who = 'rita', A = 'phone-aaaa-0001', B = 'tablet-bbbb-0002', C = 'other-cccc-0003', film = '/ram/沙丘：第二部 (2024)/Dune.Part.Two.mkv';
+    const a = await M.box(who, A, 'iPhone Duo', 'ab12cd34ab12cd34'), last = c => c.of('peers').at(-1), casts = c => c.of('cast');
+    ok(await a.peers(0) && last(a).list.length === 0, '只有一台：没有叫得到的');
+    const old = await M.box(who, C), b = await M.box(who, B, ' iPad\u202e Pro\n13 英寸' + '长'.repeat(60), 'https://nas');
+    ok(await a.peers(2) && last(a).list.length === 1 && last(a).list[0].id === B && last(a).list[0].name.startsWith('iPad Pro 13 英寸') && last(a).list[0].name.length === 40 && !('e' in last(a).list[0]), '来了一台：说得出名字；写得不对的编号不要；没报名字的（老版本）不列 ' + JSON.stringify(last(a)));
+    ok(await b.peers(2) && last(b).list[0].e === 'ab12cd34ab12cd34' && await old.peers(2) && !('list' in last(old)), '那一台也看得见这一台；老版本照旧只有几台');
+    a.send({ t: 'cast', to: B, do: 'play', k: 7, path: film, series: '', at: 1830.5, len: 9960, ep: 2.5, title: '沙丘', url: 'https://nas.example.com', on: 'https://x' });
+    ok(await until(() => casts(b).length === 1) && JSON.stringify(casts(b)[0]) === JSON.stringify({ t: 'cast', from: A, do: 'play', k: 7, path: film, at: 1830.5, len: 9960 }), '放哪一部、从第几秒：转过去，认不得的几样不带 ' + JSON.stringify(casts(b)[0]));
+    b.send({ t: 'cast', to: A, do: 'state', k: 7, on: 'playing', path: film, at: 1831, len: 9960 });
+    ok(await until(() => casts(a).length === 1) && casts(a)[0].from === B && casts(a)[0].on === 'playing' && casts(a)[0].at === 1831, '回话也转得回来');
+    await sleep(80);
+    ok(!casts(old).length && casts(b).length === 1, '只给那一台，别的听不到');
+    for (const x of [{ do: 'format' }, { do: 'play' }, { do: 'play', path: 'a\nb' }, { do: 'play', path: 'x'.repeat(1001) }, { do: 'play', path: ['/ram/a'] }]) a.send({ t: 'cast', to: B, ...x });
+    a.send({ t: 'cast', to: A, do: 'ask' }); a.send({ t: 'cast', to: ['x'], do: 'ask' }); a.send({ t: 'cast', do: 'ask' }); old.send({ t: 'cast', to: B, do: 'stop' });
+    a.send(JSON.stringify({ t: 'cast', to: B, do: 'ask', pad: 'x'.repeat(3000) }));
+    a.send({ t: 'cast', to: B, do: 'seek', at: -1, k: 8 }); a.send({ t: 'cast', to: B, do: 'seek', at: 'NaN', k: 9 }); a.send({ t: 'cast', to: B, do: 'seek', at: 60, k: 10 });
+    ok(await until(() => casts(b).some(m => m.k === 10)) && casts(b).slice(1).map(m => m.k + ':' + m.at).join() === '8:undefined,9:undefined,10:60', '写错的、对自己说的、没报名字的说的：不转 ' + JSON.stringify(casts(b).slice(1)));
+    a.send({ t: 'cast', to: C, do: 'play', path: film, k: 11 }); a.send({ t: 'cast', to: 'nobody-0009', do: 'ask', k: 12 }); a.send({ t: 'cast', to: 'nobody-0009', do: 'state', k: 13, on: 'idle' });
+    ok(await until(() => casts(a).filter(m => m.do === 'gone').length === 2) && casts(a).filter(m => m.do === 'gone').map(m => m.k).join() === '11,12', '叫不到的马上说（老版本的也叫不到）；回话的不用');
+    const stranger = await M.box('mallory', 'evil-dddd-0004', 'iPhone');
+    ok(await stranger.peers(0) && last(stranger).list.length === 0, '别的账户看不见');
+    stranger.send({ t: 'cast', to: B, do: 'stop' });
+    ok(await until(() => casts(stranger).some(m => m.do === 'gone')) && !casts(b).some(m => m.do === 'stop'), '也叫不动');
+    const b2 = await M.box(who, B, 'iPad');
+    ok(await until(() => last(a).list.length === 1 && last(a).list[0].name === 'iPad'), '同一台重连：只列一次，用新的 ' + JSON.stringify(last(a)));
+    const had = casts(b2).length;
+    for (let i = 0; i < 120; i++) a.send({ t: 'cast', to: B, do: 'ask', k: 100 + i });
+    await until(() => casts(b2).length >= 60); await sleep(250);
+    ok(casts(b2).length - had > 50 && casts(b2).length - had < 90, '一分钟最多转这么多句 ' + casts(b2).length);
+    a.send({ t: 'changed', what: ['progress'] });
+    ok(await until(() => b2.said() === 'progress'), '说多了一种，别的照说');
+    b2.ws.close(1000); b.ws.close(1000);
+    ok(await a.peers(1) && last(a).list.length === 0, '那台走了：叫不到了');
+    ok((await M.dump('INBOX', 'inbox:acc_' + who)).length === 0, '一个字都没存');
+    ok(!/沙丘|Dune/.test(logs.join('')), '日志里也没有');
   },
 
   async '几台设备互相叫一声'() {

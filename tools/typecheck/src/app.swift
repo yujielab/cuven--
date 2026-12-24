@@ -194,7 +194,10 @@ struct MediaSpec {
     /// 被点名放的、听到的吩咐
     var summons: [WatchEntry] = [], orders: [String] = [], isSummonable = true
     func summoned(_ e: WatchEntry, model: AppModel) { summons.append(e) }
-    func obey(_ o: EmbyClient.RemoteOrder, from server: String) { orders.append("\(o)") } }
+    func obey(_ o: EmbyClient.RemoteOrder, from server: String) { orders.append("\(o)") }
+    struct Showing: Equatable { var path: String, series: String?, episode: Int?, at = 0.0, length: Double?, isPaused = false, isStarting = false, isFailed = false, isPart = false, turn = 0 }
+    var showing: Showing?
+    func obey(_ o: EmbyClient.RemoteOrder, turn: Int) { orders.append("\(o) \(turn)") } }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); var paths: [String] { [] }; func schedule() {} }
 @MainActor final class TrailerCache { static let shared = TrailerCache(); func wantHeroes(_ l: [(key: String, hls: String)]) {} }
 final class ImagePipeline: @unchecked Sendable { static let shared = ImagePipeline(); func clearDisk() {}; var diskUsage: Int64 { 0 }; func saved(_ u: URL) -> Data? { nil }; var fetch: (@Sendable (URL) async -> Data?)?; func data(_ u: URL) async -> Data? { await fetch?(u) } }

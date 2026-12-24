@@ -107,8 +107,23 @@ ${cut(code('Cuven/External/ExternalText.swift'), 'static func isDual(')}
     now("ext:a/1"); c.player!.timeControlStatus = .playing
     c.obey(.pause, from: "a"); same(c.player!.timeControlStatus, .playing, "整屏锁着：遥控不听")
     MaintenanceLock.shared.isUp = false
+
+    // 自己的另一台 Cuven Max 遥控：说的是第几次播放；问它放到哪儿了
+    now("/ram/一.mkv"); c.player!.timeControlStatus = .playing; c.remoteSeek = nil
+    c.obey(.pause, turn: 4); same(c.player!.timeControlStatus, .playing, "说的是上一次的：不听"); c.obey(.pause, turn: 5); same(c.player!.timeControlStatus, .paused, "这一次的：停")
+    c.current!.seriesPath = "/tv/剧"; c.current!.episode = 3
+    same(c.showing, Remote.Showing(path: "/ram/一.mkv", series: "/tv/剧", episode: 3, at: 40, length: 7200, isPaused: true, turn: 5), "放着什么、到哪儿、停没停")
+    c.kept = 41; c.obey(.seek(900), turn: 5); same(c.showing?.at, 900, "刚跳：还没落到也说要去的那一处")
+    c.player!.land?(true); try? await Task.sleep(nanoseconds: 30_000_000); same(c.showing?.at, 41, "落到了：播放器说在哪儿就是哪儿")
+    (c.recovering, c.recoverWantsPlay) = (true, true); same(c.showing?.isPaused, false, "正在重新接、接上会接着放的不算停着"); (c.recovering, c.gaveUp) = (false, true)
+    same([c.showing?.isFailed, c.showing?.isStarting], [true, false], "打不开、正问着人"); c.gaveUp = false
+    // 自己接了下一集：片源还没挂上，手上的还是上一集
+    (c.beganPath, c.beganAs, c.startedPlaying, c.observedItem) = ("/ram/2", ("/tv/剧", 4), false, nil)
+    same(c.showing, Remote.Showing(path: "/ram/2", series: "/tv/剧", episode: 4, at: 77, isStarting: true, turn: 5), "正在打开下一集：是哪一集、会从哪儿起；还是这一次播放")
+    c.resumeOverride = 12; same(c.showing?.at, 12, "叫它从哪儿起就说哪儿"); c.partStart = ("/ram/2", 0); same(c.showing?.isPart, true, "分成几段的")
+    c.beganPath = nil; same(c.showing, nil, "什么都没开着")
   `, `struct FilmPart { var before: Double }
-struct PlayRequest { var path: String, part: FilmPart? = nil }
+struct PlayRequest { var path: String, part: FilmPart? = nil, seriesPath: String? = nil, episode: Int? = nil }
 enum EmbyClient { enum RemoteOrder { case pause, resume, toggle, stop, seek(Double) } }
 enum ExternalPath { static func server(of p: String) -> String? { p.hasPrefix("ext:") ? String(p.dropFirst(4).prefix { $0 != "/" }) : nil } }
 @MainActor final class ExternalStore { static let shared = ExternalStore(); func isSplit(_ p: String) -> Bool { p.hasSuffix("split") } }
@@ -116,14 +131,14 @@ enum ExternalPath { static func server(of p: String) -> String? { p.hasPrefix("e
 @MainActor final class MaintenanceLock { static let shared = MaintenanceLock(); var isUp = false }
 struct CMTime { static let zero = CMTime(seconds: 0, preferredTimescale: 1); var seconds: Double; init(seconds: Double, preferredTimescale: Int32) { self.seconds = seconds } }
 @MainActor final class Remote {
-    final class Item { enum S { case unknown, readyToPlay, failed }; var status: S; init(_ s: S) { status = s } }
+    final class Item { enum S { case unknown, readyToPlay, failed }; var status: S, duration = CMTime(seconds: 7200, preferredTimescale: 1); init(_ s: S) { status = s } }
     @MainActor final class Player {
         enum S { case paused, playing }
-        var currentItem: Item?, timeControlStatus = S.paused, at = 0.0
+        var currentItem: Item?, timeControlStatus = S.paused, at = 0.0, land: (@Sendable (Bool) -> Void)?
         init(_ i: Item) { currentItem = i }
         func play() { timeControlStatus = .playing }
         func pause() { timeControlStatus = .paused }
-        func seek(to t: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime, completionHandler: @escaping @Sendable (Bool) -> Void) { at = t.seconds }
+        func seek(to t: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime, completionHandler: @escaping @Sendable (Bool) -> Void) { at = t.seconds; land = completionHandler }
     }
     final class Screen { var presentingViewController: Int?; func dismiss(animated: Bool) {} }
     var player: Player?, controller: Screen?, current: PlayRequest?, beganPath: String?, observedItem: Item?, reloadTask: Task<Void, Never>?
@@ -131,7 +146,14 @@ struct CMTime { static let zero = CMTime(seconds: 0, preferredTimescale: 1); var
     func reset() { (reloadTask, recovering, recoverWantsPlay, holdPaused, pendingSeek, resumeOverride) = (nil, false, true, false, nil, nil) }
     func saveProgress() {}
     func plog(_ s: String) {}
-${cut(player, 'func obey(')}
+    var closeGen = 5, remoteSeek: Double?, partStart: (path: String, at: Double)?, beganAs: (series: String?, episode: Int?) = (nil, nil), kept: Double? = 40, model: Model? = Model()
+    @MainActor final class Model { @MainActor final class P { func resumePosition(_ p: String) -> Double? { p.hasSuffix("2") ? 77 : nil } }; let playback = P() }
+    func capturePosition() -> Double? { kept }
+${cut(player, 'struct Showing')}
+${cut(player, 'var showing: Showing?')}
+${cut(player, 'func obey(_ o: EmbyClient.RemoteOrder, from')}
+${cut(player, 'func obey(_ o: EmbyClient.RemoteOrder, turn')}
+${cut(player, 'private func carry(').replace('private func', 'func')}
 }`]);
   const summon = cut(player, 'func summoned(');
   ok(summon.indexOf('resumeOverride = e.position') > summon.indexOf('resume(e, model: model)'), '叫它放的就是手上这一部：从说的那一处放，不被现在的位置盖掉');

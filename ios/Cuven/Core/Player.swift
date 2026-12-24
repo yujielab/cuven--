@@ -325,6 +325,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var resumeOverride: Double?
     /// 正在开（或开着）的是哪一个（换上片源之前 current 还是上一个）：一起看跟着换集时不重复开
     private var beganPath: String?
+    /// 它是哪一季的第几集；别的设备叫这台跳到的那一处，还没跳到（都是说给遥控的那台听的，见 showing）
+    private var beganAs: (series: String?, episode: Int?) = (nil, nil)
+    private var remoteSeek: Double?
     /// 已经处理过出错的那个 item（同一个 item 又报 failed 又报播不到头时，不处理两遍）
     private weak var fallbackItem: AVPlayerItem?
     /// 现在这个 item 的片源（show() 时才换上）
@@ -525,6 +528,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             aside = nil
         }
         beganPath = req.path
+        beganAs = (req.seriesPath, req.episode)
+        remoteSeek = nil
         endedPath = nil
         startedPlaying = false
         lastWaitReason = nil
@@ -690,10 +695,51 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         if beganPath == e.path, !ExternalStore.shared.isSplit(e.path) { resumeOverride = e.position }
     }
 
-    /// 自己的另一台设备当遥控器：只认那台服务器上的、正在放（正要放）的这一部。
-    /// 片源还没挂上时手上的是上一部，正在重新接时手上的那个马上要换掉：都不去动它，记下来等接上了照办
+    /// 正放着（正要放）的是什么、到哪儿了：自己的另一台设备当遥控器时问的（DeviceLink）
+    struct Showing: Equatable {
+        var path: String
+        var series: String?
+        var episode: Int?
+        var at = 0.0
+        var length: Double?
+        var isPaused = false, isStarting = false, isFailed = false
+        /// 分成几段的其中一段
+        var isPart = false
+        /// 第几次点的播放：自己接下一集、换一份片源，都还是这一次
+        var turn = 0
+    }
+
+    var showing: Showing? {
+        guard let path = beganPath else { return nil }
+        // 片源还没挂上时，手上的还是上一部
+        let r = current?.path == path ? current : nil
+        var s = Showing(path: path, series: r?.seriesPath ?? beganAs.series, episode: r?.episode ?? beganAs.episode, turn: closeGen)
+        s.isPart = r?.part != nil || partStart?.path == path
+        s.isFailed = gaveUp
+        s.isStarting = !startedPlaying && !gaveUp
+        s.at = max(0, remoteSeek ?? (r == nil ? resumeOverride ?? model?.playback.resumePosition(path) : capturePosition()) ?? 0)
+        guard r != nil, let p = player, let item = p.currentItem else { return s }
+        s.isPaused = startedPlaying && (recovering ? !recoverWantsPlay : p.timeControlStatus == .paused)
+        let length = item.duration.seconds
+        s.length = length.isFinite && length > 0 ? length : nil
+        return s
+    }
+
+    /// 自己的另一台设备当遥控器：只认那台服务器上的、正在放（正要放）的这一部
     func obey(_ o: EmbyClient.RemoteOrder, from server: String) {
-        guard let path = beganPath, ExternalPath.server(of: path) == server, !MaintenanceLock.shared.isUp, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
+        guard let path = beganPath, ExternalPath.server(of: path) == server else { return }
+        carry(o, path)
+    }
+
+    /// 同一个账户的另一台 Cuven Max（DeviceLink）。turn：说的是哪一次播放，这台已经换了别的看就不听
+    func obey(_ o: EmbyClient.RemoteOrder, turn: Int) {
+        guard let path = beganPath, turn == closeGen else { return }
+        carry(o, path)
+    }
+
+    /// 片源还没挂上时手上的是上一部，正在重新接时手上的那个马上要换掉：都不去动它，记下来等接上了照办
+    private func carry(_ o: EmbyClient.RemoteOrder, _ path: String) {
+        guard !MaintenanceLock.shared.isUp, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
         plog("remote: \(o)")
         let attached = observedItem != nil && current?.path == path, fresh = attached && p.currentItem?.status == .unknown
         func go(_ on: Bool) {
@@ -715,9 +761,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             if !attached || recovering && reloadTask != nil { resumeOverride = t }
             guard attached else { return }
             if fresh { pendingSeek = t; return }
+            remoteSeek = t
             p.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] done in
-                guard done else { return }
-                Task { @MainActor [weak self] in self?.saveProgress() }
+                Task { @MainActor [weak self] in
+                    if self?.remoteSeek == t { self?.remoteSeek = nil }
+                    if done { self?.saveProgress() }
+                }
             }
         case .stop:
             if let vc = controller, vc.presentingViewController != nil { vc.dismiss(animated: true) } else { p.pause() }

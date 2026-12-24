@@ -506,7 +506,7 @@ private struct HomeContinueMenu: ViewModifier {
         if let sp = entry.seriesPath, let s = model.season(path: sp) {
             content.contextMenu {
                 // 正看着的这一集，能叫电视、iPad 接着放
-                RemoteMenuItem(path: entry.path, title: episode) { PlayerCoordinator.shared.resume(entry, model: model) }
+                RemoteMenuItem(path: entry.path, title: episode, series: sp, episode: entry.episode) { PlayerCoordinator.shared.resume(entry, model: model) }
                 SeriesMenuItems(series: s, detail: opens ? .series(s) : nil)
             }
         } else if entry.seriesPath == nil, let v = model.video(path: entry.path) {

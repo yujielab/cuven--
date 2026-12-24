@@ -51,6 +51,8 @@ struct DetailArcMenuLayer: View {
     var onRestart: (() -> Void)? = nil
     /// 「分享」（自己服务器上的才有）；正在向云端要链接时「+」转圈
     var onShare: (() -> Void)? = nil
+    /// 「在其他设备上播放」（有别的设备能放才有）。弧上只写得下两个字
+    var onRemote: (() -> Void)? = nil
     var sharing = false
     /// 设置里的预览（SmartAddPreview）：选了「返回」「下载」不真的做，交给它说一声（给的是那一档的 id）；详情页里是 nil
     var demo: ((String) -> Void)? = nil
@@ -88,6 +90,7 @@ struct DetailArcMenuLayer: View {
         var s = [Stop(id: "back", title: L("返回"), symbol: "chevron.backward")]
         if hasDownload { s.append(downloadStop) }
         if onShare != nil { s.append(Stop(id: "share", title: L("分享"), symbol: "square.and.arrow.up")) }
+        if onRemote != nil { s.append(Stop(id: "remote", title: L("遥控", "stop"), symbol: "ipad.and.iphone")) }
         if onRestart != nil { s.append(Stop(id: "restart", title: L("从头播放", "stop"), symbol: "arrow.counterclockwise")) }
         s.append(Stop(id: "close", title: L("收起", "stop"), symbol: "xmark"))
         return s
@@ -230,6 +233,9 @@ struct DetailArcMenuLayer: View {
             if let onShare {
                 Button(L("分享")) { close(); onShare() }
             }
+            if let onRemote {
+                Button(L("在其他设备上播放")) { close(); onRemote() }
+            }
             if let onRestart {
                 Button(L("从头播放")) { close(); onRestart() }
             }
@@ -335,6 +341,10 @@ struct DetailArcMenuLayer: View {
             Haptics.light()
             close()
             onShare?()
+        case "remote":
+            Haptics.light()
+            close()
+            onRemote?()
         case "restart":
             Haptics.light()
             close()

@@ -1,33 +1,40 @@
 import SwiftUI
 import UIKit
 
-// 「在其他设备上播放」（长按菜单里的一项）：挑一台开着 Emby / Jellyfin 的设备，放起来以后这一页就是遥控器。
-// 有哪些设备、怎么跟它说话在 External/ExternalStore+Remote.swift，这里只有样子。收起这一页，那边照放
+// 「在其他设备上播放」（长按菜单、详情页「…」里的一项）：挑自己的另一台 iPhone、iPad，或者开着 Emby / Jellyfin 的电视，
+// 放起来以后这一页就是遥控器。有哪些设备、怎么跟它说话在 Core/DeviceLink.swift 和 External/ExternalStore+Remote.swift，
+// 这里只有样子。收起这一页，那边照放；再点开，它还放着这一部的话直接是遥控器
 
-/// 菜单里的那一项：在那台服务器上见过能遥控的设备才有
+/// 菜单里的那一项：自己有别的设备开着（最近一起开着过也算）、在那台服务器上见过能遥控的电视，才有
 struct RemoteMenuItem: View {
     @Environment(AppModel.self) private var model
     let path: String
     let title: String
+    /// 哪一季的第几集
+    var series: String? = nil
+    var episode: Int? = nil
     /// 在这台设备上放（「在此设备上继续」用）
     let play: () -> Void
 
     var body: some View {
-        if ExternalScreens.shared.offers(path) {
-            Button(L("在其他设备上播放"), systemImage: "tv") {
-                ExternalRemoteHost.show(path, title: title, from: model.playback.resumePosition(path) ?? 0, here: play)
+        if ExternalRemote.offers(path) {
+            Button(L("在其他设备上播放"), systemImage: Self.symbol(path)) {
+                ExternalRemoteHost.show(path, title: title, series: series, episode: episode, from: model.playback.resumePosition(path), here: play)
             }
         }
     }
+
+    /// 送得到自己别的设备上的画 iPhone 和 iPad，只有电视能放的画电视
+    static func symbol(_ path: String) -> String { DeviceLink.shared.offers(path) ? "ipad.and.iphone" : "tv" }
 }
 
 struct ExternalRemoteSheet: View {
     let remote: ExternalRemote
-    /// 从第几秒起
-    let from: Double
+    /// 从第几秒起；nil：这台没看过，从那台自己记着的那儿起
+    let from: Double?
     let close: () -> Void
-    /// 收起来，在这台设备上接着放
-    let take: () -> Void
+    /// 收起来，在这台设备上接着放；给了哪一条就放那一条
+    let take: (WatchEntry?) -> Void
 
     /// 正拖着进度
     @State private var drag: Double?
@@ -48,6 +55,8 @@ struct ExternalRemoteSheet: View {
                 .padding(.bottom, 28)
                 .frame(maxWidth: 460, alignment: .leading)
                 .frame(maxWidth: .infinity)
+                .animation(DSMotion.adapted(.smooth(duration: 0.3)), value: remote.current?.id)
+                .animation(DSMotion.adapted(.smooth(duration: 0.3)), value: remote.screens?.map(\.id))
             }
             .scrollBounceBehavior(.basedOnSize)
             .navigationTitle(L("在其他设备上播放"))
@@ -65,7 +74,14 @@ struct ExternalRemoteSheet: View {
 
     private var status: ProfileStatus {
         if let p = remote.problem { return .error(p.message) }
-        return remote.isSilent ? .error(L("这台设备没有开始播放。请确认它已打开，然后重试。")) : .empty
+        guard let t = remote.trouble else { return .empty }
+        switch t.kind {
+        case .silent: return .error(L("这台设备没有开始播放。请确认它已打开，然后重试。"))
+        case .busy: return .error(L("「\(t.name)」正在使用中，现在无法播放。"))
+        case .missing: return .error(L("无法在「\(t.name)」上播放。请在那台设备上添加此影片所在的服务器，然后重试。"))
+        case .failed: return .error(L("「\(t.name)」无法播放这部影片。"))
+        case .lost: return .error(L("与「\(t.name)」的连接已断开。"))
+        }
     }
 
     // MARK: 挑一台
@@ -73,7 +89,7 @@ struct ExternalRemoteSheet: View {
     @ViewBuilder private var picker: some View {
         if let l = remote.screens {
             if l.isEmpty {
-                Text(L("在电视或其他设备上打开 Cuven Max、Emby 或 Jellyfin，并登录同一个账户。"))
+                Text(remote.findsTV ? L("在电视或其他设备上打开 Cuven Max、Emby 或 Jellyfin，并登录同一个账户。") : L("在另一台设备上打开 Cuven Max，并登录同一个账户。"))
                     .font(.subheadline)
                     .foregroundStyle(DSInk.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -83,7 +99,7 @@ struct ExternalRemoteSheet: View {
                     ForEach(l) { s in
                         if s.id != l.first?.id { AccountDivider() }
                         Button { start(s) } label: {
-                            AccountRow(icon: Self.symbol(s), title: s.name, subtitle: s.app == s.name ? nil : s.app, subtitleLines: 1) { AccountChevron() }
+                            AccountRow(icon: Self.symbol(s), title: s.name, subtitle: s.isOwn || s.app == s.name ? nil : s.app, subtitleLines: 1) { AccountChevron() }
                         }
                         .buttonStyle(AccountRowPress())
                     }
@@ -116,7 +132,7 @@ struct ExternalRemoteSheet: View {
         let length = s.playing?.length ?? 0, paused = s.playing?.isPaused == true
         return VStack(spacing: 24) {
             VStack(spacing: 6) {
-                Text(remote.title)
+                Text(s.isOwn ? s.playing?.title ?? remote.title : remote.title)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.white)
                 Text(remote.isStarting ? L("正在「\(s.name)」上打开…") : L("正在「\(s.name)」上播放"))
@@ -194,24 +210,28 @@ struct ExternalRemoteSheet: View {
     private func handOver() {
         busy = true
         Task {
-            await remote.handOver()
+            let next = await remote.handOver()
             busy = false
-            take()
+            take(next)
         }
     }
 }
 
 /// 从最上面那一层升起来：长按菜单哪一页都有
 final class ExternalRemoteHost: UIHostingController<ExternalRemoteSheet> {
-    static func show(_ path: String, title: String, from: Double, here: @escaping () -> Void) {
-        guard let remote = ExternalRemote(path, title: title), let top = UIApplication.topViewController(), !(top is UIAlertController), !(top is ExternalRemoteHost), !top.isBeingDismissed else { return }
+    static func show(_ path: String, title: String, series: String? = nil, episode: Int? = nil, from: Double?, here: @escaping () -> Void) {
+        guard let remote = ExternalRemote(path, title: title, series: series, episode: episode), let top = UIApplication.topViewController(), !(top is UIAlertController), !(top is ExternalRemoteHost), !top.isBeingDismissed else { return }
         top.present(ExternalRemoteHost(remote, from, here), animated: true)
     }
 
-    private init(_ remote: ExternalRemote, _ from: Double, _ here: @escaping () -> Void) {
-        super.init(rootView: ExternalRemoteSheet(remote: remote, from: from, close: {}, take: {}))
+    private init(_ remote: ExternalRemote, _ from: Double?, _ here: @escaping () -> Void) {
+        super.init(rootView: ExternalRemoteSheet(remote: remote, from: from, close: {}, take: { _ in }))
         rootView = ExternalRemoteSheet(remote: remote, from: from, close: { [weak self] in self?.dismiss(animated: true) },
-                                       take: { [weak self] in self?.dismiss(animated: true) { here() } })
+                                       take: { [weak self] next in
+                                           self?.dismiss(animated: true) {
+                                               if let next, let model = DeviceLink.shared.model { PlayerCoordinator.shared.summoned(next, model: model) } else { here() }
+                                           }
+                                       })
         modalPresentationStyle = .formSheet
         overrideUserInterfaceStyle = .dark
         if let sheet = sheetPresentationController {

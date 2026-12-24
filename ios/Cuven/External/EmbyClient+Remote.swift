@@ -18,6 +18,10 @@ struct ExternalScreen: Equatable, Sendable, Identifiable {
     var name: String
     var app: String?
     var playing: Playing?
+    /// 它报给服务器的设备编号
+    var device: String?
+    /// 自己的另一台 iPhone、iPad：不经那台服务器（DeviceLink），id 是它在 Cuven 的编号
+    var isOwn = false
 }
 
 private struct EmbySession: Decodable {
@@ -41,7 +45,7 @@ private struct EmbySession: Decodable {
         let f = try EmbyFields(d), item: Item? = f.one("NowPlayingItem"), state: State? = f.one("PlayState"), kinds: [String] = f.list("PlayableMediaTypes")
         (user, device) = (f.text("UserId"), f.text("DeviceId"))
         guard let id = f.text("Id"), f.flag("SupportsRemoteControl"), kinds.isEmpty || kinds.contains("Video") else { return }
-        var one = ExternalScreen(id: id, name: f.text("DeviceName") ?? f.text("Client") ?? "", app: f.text("Client"))
+        var one = ExternalScreen(id: id, name: f.text("DeviceName") ?? f.text("Client") ?? "", app: f.text("Client"), device: device)
         if let i = item?.id {
             one.playing = .init(item: i, title: item?.name ?? "", show: item?.show, position: Double(state?.ticks ?? 0) / 10_000_000,
                                 length: item?.ticks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil }, isPaused: state?.paused == true)

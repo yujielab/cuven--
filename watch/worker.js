@@ -552,7 +552,7 @@ export default {
       if (url.pathname === '/v1/inbox/ws') {
         if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required', '需要 WebSocket');
         const user = await whoami(env, request);
-        const q = new URLSearchParams(['x', 'n', 'd'].filter(k => url.searchParams.has(k)).map(k => [k, url.searchParams.get(k).slice(0, 64)]));
+        const q = new URLSearchParams(['x', 'n', 'd', 'm', 'e'].filter(k => url.searchParams.has(k)).map(k => [k, url.searchParams.get(k).slice(0, 64)]));
         return await inbox(env, user.id).fetch(new Request('https://inbox/ws?' + q, { headers: request.headers }));
       }
       return json({ error: 'not_found', message: '没有这个接口' }, 404);
@@ -1495,6 +1495,10 @@ function cleanID(v) {
 // · peers{n}：还有几台别的设备连着，有人来、有人走时说；是 0 的不用发 changed；
 // · changed{what}：刚写过哪几份（进度、想看、服务器……），转给别的设备，它们马上去拉。只有这几个固定的词和服务器的 8 位编号，
 //   没有片名、路径、地址，也不存。服务器、分享变了的由保管那边来说（/nudge）。
+// 一台叫另一台放片、当它的遥控器（再带上 m=名字：这台能被叫到）：
+// · peers 里多一份 list：现在叫得到的是哪几台（编号、名字；e 是它在 Emby、Jellyfin 那里的设备编号，App 用来不把同一台列两遍）；
+// · cast{to, do, …}：转给那一台，to 换成 from。do 是 play（放哪一部、从第几秒）、pause、resume、seek、stop、ask（放到哪儿了）、state（回话）。
+//   只在这个账户自己的几台之间转，不存、不写日志；那台不在了回 do: gone。
 // 心跳 {"t":"ping"} 由运行时直接回 {"t":"pong"}，不叫醒这个对象：一直连着也几乎不花钱。
 
 const INBOX_KEEP = 20;
@@ -1503,6 +1507,17 @@ const INBOX_ALIVE = 90_000;             // App 15 秒一次心跳：这么久没
 const NUDGES_MIN = 30;                  // 一条连接一分钟最多叫几次
 /** 说得出口的只有这几样；state：这台媒体服务器上看到哪儿变了 */
 const NUDGE_RE = /^(?:watchlist|progress|playback|preferences|external|servers|shares|gifts|state:[0-9a-f]{8})$/;
+const CASTS_MIN = 90;                   // 一条连接一分钟最多转几句：遥控着的隔 3 秒问一次，拖进度、连着按也够
+const CASTS = new Set(['play', 'pause', 'resume', 'seek', 'stop', 'ask', 'state']);
+
+/** 一台对另一台说的那一句，只留认得的几样。写得不对的回 null */
+function castOf(m) {
+  const path = v => (typeof v === 'string' && v && v.length <= 1000 && !/\p{Cc}/u.test(v) ? v : undefined);
+  const time = v => (Number.isFinite(v) && v >= 0 && v < 1e6 ? v : undefined);
+  if (!CASTS.has(m.do) || (m.do === 'play' && !path(m.path))) return null;
+  return { do: m.do, k: whole(m.k, 1e9) ?? undefined, s: whole(m.s, 1e9) ?? undefined, path: path(m.path), series: path(m.series), ep: whole(m.ep, 1e6) ?? undefined,
+    at: time(m.at), len: time(m.len), on: is(/^[a-z]{2,12}$/, m.on) ? m.on : undefined };
+}
 
 export class WatchInbox {
   constructor(ctx, env) {
@@ -1510,7 +1525,7 @@ export class WatchInbox {
     this.env = env;
     this.invites = [];
     this.gifts = [];
-    this.said = new WeakMap();   // 连接 → 这一分钟叫过几次。睡着了就忘掉也不要紧：睡得着说明没在一直叫
+    this.said = new WeakMap();   // 连接 → 这一分钟说过几次（一种话一格）。睡着了就忘掉也不要紧：睡得着说明没在一直说
     try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}')); } catch {}
     ctx.blockConcurrencyWhile(async () => {
       const v = await ctx.storage.get(['invites', 'gifts']);
@@ -1582,8 +1597,8 @@ export class WatchInbox {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
-      const dev = searchParams.get('n') === '1' ? deviceID(searchParams.get('d')) : '';
-      server.serializeAttachment({ full: searchParams.get('x') === '2', ...(dev ? { dev, at: Date.now() } : {}) });
+      const dev = searchParams.get('n') === '1' ? deviceID(searchParams.get('d')) : '', name = dev && word(searchParams.get('m'), 40), e = searchParams.get('e');
+      server.serializeAttachment({ full: searchParams.get('x') === '2', ...(dev ? { dev, at: Date.now() } : {}), ...(name ? { name, ...(is(/^[0-9a-f]{16}$/, e) ? { e } : {}) } : {}) });
       server.send(JSON.stringify({ t: 'invites', list: this.live().map(i => this.shown(server, i)).filter(Boolean) }));
       if (dev) this.peers();
       return new Response(null, { status: 101, webSocket: client });
@@ -1593,9 +1608,12 @@ export class WatchInbox {
 
   async webSocketMessage(ws, raw) {
     let msg;
-    if ((raw.byteLength ?? raw.length) > 1000) return;
+    const size = raw.byteLength ?? raw.length;
+    if (size > 3000) return;
     try { msg = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch { return; }
     if (!msg || typeof msg !== 'object') return;
+    if (msg.t === 'cast') return this.cast(ws, msg);
+    if (size > 1000) return;
     if (msg.t === 'changed') return this.changed(ws, msg.what);
     if (msg.t === 'dismiss' && typeof msg.code === 'string') {
       const card = this.invites.find(i => i.code === msg.code);
@@ -1620,22 +1638,44 @@ export class WatchInbox {
     if ((ws.deserializeAttachment() || {}).dev) this.peers(ws);
   }
 
-  /** 认得 changed 的那几条连接，各是哪台设备。早断了、只是还没关的不算 */
+  /** 认得 changed 的那几条连接，各是哪台设备，后连上的在后。早断了、只是还没关的不算 */
   near(gone) {
     const now = Date.now(), out = [];
     for (const ws of this.ctx.getWebSockets()) {
-      const { dev, at } = ws.deserializeAttachment() || {};
+      const { dev, at, name, e } = ws.deserializeAttachment() || {};
       if (!dev || ws === gone || ws.readyState > 1) continue;
       const heard = this.ctx.getWebSocketAutoResponseTimestamp(ws);
-      if (now - Math.max(at, heard ? heard.getTime() : 0) < INBOX_ALIVE) out.push({ ws, dev });
+      if (now - Math.max(at, heard ? heard.getTime() : 0) < INBOX_ALIVE) out.push({ ws, dev, at, name, e });
     }
-    return out;
+    return out.sort((a, b) => a.at - b.at);
   }
 
-  /** 告诉每台设备还有几台别的连着 */
+  /** 告诉每台设备还有几台别的连着；叫得动的（带了名字的）再说是哪几台 */
   peers(gone) {
     const all = this.near(gone);
-    for (const { ws, dev } of all) try { ws.send(JSON.stringify({ t: 'peers', n: new Set(all.map(x => x.dev).filter(d => d !== dev)).size })); } catch {}
+    for (const { ws, dev, name } of all) {
+      const rest = all.filter(x => x.dev !== dev), n = new Set(rest.map(x => x.dev)).size;
+      // 同一台重连、断的那条还没关：只列一次，用后来的那条
+      const list = name && [...new Map(rest.filter(x => x.name).map(x => [x.dev, { id: x.dev, name: x.name, e: x.e }])).values()].slice(0, 20);
+      try { ws.send(JSON.stringify({ t: 'peers', n, ...(list ? { list } : {}) })); } catch {}
+    }
+  }
+
+  /** 这条连接这一分钟里，这种话说得太多了没有 */
+  much(ws, kind, max) {
+    const now = Date.now(), all = this.said.get(ws) || {}, one = all[kind] && now - all[kind].at < 60_000 ? all[kind] : { at: now, times: 0 };
+    this.said.set(ws, { ...all, [kind]: one });
+    return ++one.times > max;
+  }
+
+  /** 一台叫另一台放片、当它的遥控器：转一句，不存、不写日志 */
+  cast(ws, msg) {
+    const me = ws.deserializeAttachment() || {}, to = deviceID(msg.to), say = castOf(msg);
+    if (!me.name || !to || to === me.dev || !say || this.much(ws, 'cast', CASTS_MIN)) return;
+    const there = this.near().filter(x => x.dev === to && x.name), line = JSON.stringify({ t: 'cast', from: me.dev, ...say });
+    for (const x of there) try { x.ws.send(line); } catch {}
+    // 那台不在了（关了 App、断了网）：马上说，不让人干等
+    if (!there.length && say.do !== 'state') try { ws.send(JSON.stringify({ t: 'cast', from: to, do: 'gone', k: say.k })); } catch {}
   }
 
   /** 叫一声别的设备。dev：是哪台改的，不叫它自己 */
@@ -1646,13 +1686,10 @@ export class WatchInbox {
   }
 
   changed(ws, what) {
-    const { dev } = ws.deserializeAttachment() || {}, now = Date.now();
+    const { dev } = ws.deserializeAttachment() || {};
     if (!dev || !Array.isArray(what) || what.length > 20) return;
-    const list = [...new Set(what.filter(x => is(NUDGE_RE, x)))].slice(0, 12), n = this.said.get(ws);
-    if (!list.length) return;
-    const said = n && now - n.at < 60_000 ? n : { at: now, times: 0 };
-    this.said.set(ws, said);
-    if (++said.times > NUDGES_MIN) return;
+    const list = [...new Set(what.filter(x => is(NUDGE_RE, x)))].slice(0, 12);
+    if (!list.length || this.much(ws, 'changed', NUDGES_MIN)) return;
     // 别的都走了：告诉它，别再发了
     if (!this.relay(list, dev)) try { ws.send('{"t":"peers","n":0}'); } catch {}
   }

@@ -30,6 +30,8 @@ private struct MovieDetailChrome: ViewModifier {
     let onRestart: (() -> Void)?
     /// 「分享」（自己服务器上的才有）
     let onShare: (() -> Void)?
+    /// 「在其他设备上播放」（有别的设备能放才有）
+    let onRemote: (() -> Void)?
     let sharing: ExternalSharing
     /// 弧形菜单开着：后面的页面轻微模糊、往后退一点（用户要求「展开时轻微模糊和景深下方背景和元素，类似 Vision Pro」）
     @State private var arcOpen = false
@@ -53,7 +55,7 @@ private struct MovieDetailChrome: ViewModifier {
             .overlay {
                 if arc {
                     DetailArcMenuLayer(video: video, title: title, runtime: runtime, tmdbID: tmdbID, alert: $alert,
-                                       open: $arcOpen, anchor: anchor, onRestart: onRestart, onShare: onShare, sharing: sharing.busy)
+                                       open: $arcOpen, anchor: anchor, onRestart: onRestart, onShare: onShare, onRemote: onRemote, sharing: sharing.busy)
                 }
             }
             // 菜单开着时把 Duo 转成、展开成不用「+」的形态：菜单那一层没了，以前没人把它收起来，整页一直是糊的
@@ -145,6 +147,7 @@ struct MovieDetailView: View {
             onPlay: { play(meta) },
             onRestart: restartAction(meta, resume: resume),
             onShare: shareAction(meta),
+            onRemote: remoteAction(meta),
             sharing: sharing.busy,
             watchInvite: inviteAction(meta),
             watchKey: given.path,
@@ -172,7 +175,7 @@ struct MovieDetailView: View {
         // 下载 / 分享那一组压到了底下的导航胶囊上（用户截图）：这时导航栏整个收起，换成一颗展开成弧形菜单的「+」（DetailArcMenuLayer）
         .modifier(MovieDetailChrome(video: video, title: model.title(given), runtime: meta?.runtime, tmdbID: meta?.id, arc: arc,
                                     alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta, resume: resume),
-                                    onShare: shareAction(meta), sharing: sharing))
+                                    onShare: shareAction(meta), onRemote: remoteAction(meta), sharing: sharing))
         .environment(\.detailMakers, ExternalStore.shared.makers(of: video.path))
         .background { DetailResumeWatch(path: video.path, hasResume: $hasResume) }
         .background { DownloadRefusal(path: video.path, alert: $precacheAlert) }
@@ -430,6 +433,12 @@ struct MovieDetailView: View {
         return { sharing.begin(request(meta), model) }
     }
 
+    /// 在其他设备上播放：自己的 iPad、那台服务器上的电视
+    private func remoteAction(_ meta: Meta?) -> (() -> Void)? {
+        guard ExternalRemote.offers(video.path) else { return nil }
+        return { ExternalRemoteHost.show(video.path, title: model.title(given), from: model.playback.resumePosition(video.path)) { play(meta) } }
+    }
+
     /// 一起看：自己服务器上的，要是 Emby / Jellyfin 上的（或者片库里也有）才出这一项
     private func inviteAction(_ meta: Meta?) -> ((String) async -> String?)? {
         guard ExternalShare.shared.invites(video, model) else { return nil }
@@ -553,6 +562,7 @@ struct SeriesDetailView: View {
             },
             onRestart: restartAction(next),
             onShare: shareAction(next),
+            onRemote: remoteAction(next),
             sharing: sharing.busy,
             watchInvite: next == nil || !ExternalShare.shared.invites(current, model) ? nil : { (to: String) async -> String? in
                 guard let next, let i = files.firstIndex(of: next.file) else { return L("无法播放这一集。") }
@@ -840,6 +850,17 @@ struct SeriesDetailView: View {
     private func shareAction(_ next: (file: EpisodeFile, label: String, resumable: Bool)?) -> (() -> Void)? {
         guard let f = next?.file, ExternalShare.shared.shares(f.path, series: current.path) else { return nil }
         return { sharing.begin(request(f), model) }
+    }
+
+    /// 在其他设备上播放：按钮上写的那一集
+    private func remoteAction(_ next: (file: EpisodeFile, label: String, resumable: Bool)?) -> (() -> Void)? {
+        guard let f = next?.file, ExternalRemote.offers(f.path) else { return nil }
+        let title = current.displayTitle(model.seriesMetas[current.path]) + " · " + Self.badge(f)
+        return {
+            ExternalRemoteHost.show(f.path, title: title, series: current.path, episode: f.ep, from: model.playback.resumePosition(f.path)) {
+                if let i = files.firstIndex(of: f) { play(index: i) }
+            }
+        }
     }
 
     /// 「影片详细信息」那几块（用户要求只留四样）：首播时间（和这一季）、每集时长、流量能效（按这一季的分集平均）、推荐等级；
@@ -1175,7 +1196,7 @@ private struct SeriesEpisodeCard: View {
         if partial {
             Button(L("从头播放"), systemImage: "arrow.counterclockwise", action: restart)
         }
-        RemoteMenuItem(path: file.path, title: series.displayTitle(model.seriesMetas[series.path]) + " · " + SeriesDetailView.badge(file), play: play)
+        RemoteMenuItem(path: file.path, title: series.displayTitle(model.seriesMetas[series.path]) + " · " + SeriesDetailView.badge(file), series: series.path, episode: file.ep, play: play)
         if ExternalStore.shared.canMark(file.path) {
             if !done { Button(L("标为已看"), systemImage: "checkmark.circle") { mark(true) } }
             if done || partial { Button(L("标为未看"), systemImage: "circle") { mark(false) } }
@@ -1230,6 +1251,8 @@ struct DetailScaffold<Episodes: View>: View {
     var onRestart: (() -> Void)? = nil
     /// 「分享」：自己服务器上的才有。云端要先连一次那台服务器，得等几秒：这时「…」转圈
     var onShare: (() -> Void)? = nil
+    /// 「在其他设备上播放」：有别的设备能放才有
+    var onRemote: (() -> Void)? = nil
     var sharing = false
     /// 长按「播放」：这颗胶囊原地变成「@」输入框，输对方的用户名或电子邮件邀请一起看（WatchInvite.swift）。
     /// 发出去：成了返回 nil，不成返回原因。能直接播的电影、剧集才有；「可请求」的那种没有
@@ -1663,7 +1686,7 @@ struct DetailScaffold<Episodes: View>: View {
                         .frame(width: 48, height: 48)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { r in arcAnchor.place(r) }
                         .accessibilityHidden(true)
-                } else if onRestart != nil || onShare != nil {
+                } else if onRestart != nil || onShare != nil || onRemote != nil {
                     moreMenu
                 }
             }
@@ -1771,6 +1794,10 @@ struct DetailScaffold<Episodes: View>: View {
             if let onRestart {
                 Button(L("从头播放"), systemImage: "arrow.counterclockwise", action: onRestart)
                     .accessibilityIdentifier("detail-restart")
+            }
+            if let onRemote {
+                Button(L("在其他设备上播放"), systemImage: "ipad.and.iphone", action: onRemote)
+                    .accessibilityIdentifier("detail-remote")
             }
             if let onShare {
                 Button(L("分享"), systemImage: "square.and.arrow.up", action: onShare)
