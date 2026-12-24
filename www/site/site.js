@@ -199,6 +199,97 @@
   for (const v of clips.keys()) { near.observe(v); watch.observe(v); far.observe(v); }
   document.addEventListener('visibilitychange', () => { for (const c of clips.values()) if (document.hidden) { if (!c.v.paused) { c.v.pause(); c.back = true; } } else if (c.back && !theater.open) { c.back = false; c.go(); } });
 
+  // ── 画质增强的前后对比：一条片子里上半幅是原片、下半幅是增强后，画到一块画布上，线两边永远是同一帧。
+  //    鼠标移过去就跟着走，手指横着拖；头一次看到时自己划一遍
+  for (const el of $$('[data-ba]')) {
+    const cv = $('canvas', el), pen = cv.getContext('2d', { alpha: false }), slide = $('input', el), tags = $$('.ba-tag', el), picks = $$('.ba-pick button', el.parentElement);
+    const v = Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, disablePictureInPicture: true, preload: 'auto', className: 'ba-src', tabIndex: -1 });
+    v.setAttribute('playsinline', ''); v.setAttribute('aria-hidden', 'true');
+    el.prepend(v);
+    let still = new Image(), name = '', at = .5, to = .5, raf = 0, tour = 0, wide = 0, last = 0, close = false, here = false, fresh = false, plain = false, down = null, grip = false;
+    const go = () => { raf ||= requestAnimationFrame(frame); };
+    /** 画一遍：左边取上半幅，右边取下半幅，边上各让一个像素，两幅的接缝不会渗进来。片子还没来就用叠着的那张静帧 */
+    function paint() {
+      const live = v.readyState > 1, src = live ? v : still, w = live ? v.videoWidth : still.naturalWidth, h = (live ? v.videoHeight : still.naturalHeight) / 2, W = cv.width, H = cv.height;
+      if (!w || !W) return;
+      const s = Math.max(W / w, H / h), sw = W / s, sh = H / s - 2, sx = (w - sw) / 2, sy = (h - sh) / 2, x = Math.round(W * at), cut = sw * x / W;
+      if (x > 0) pen.drawImage(src, sx, sy, cut, sh, 0, 0, x, H);
+      if (x < W) pen.drawImage(src, sx + cut, h + sy, sw - cut, sh, x, 0, W - x, H);
+      el.classList.add('on'); el.classList.remove('turn');
+    }
+    /** 线走到哪儿；碰到角上那两个字时，让它淡掉 */
+    function place() {
+      el.style.setProperty('--x', (at * 100).toFixed(2)); slide.value = Math.round(at * 100);
+      for (const [i, t] of tags.entries()) t.style.opacity = clamp(((i ? t.offsetLeft - at * wide : at * wide - t.offsetLeft - t.offsetWidth) - 4) / 26);
+    }
+    function frame(t) {
+      raf = 0;
+      const was = at;
+      // 自己划一遍：从中间出发，往右、往左，再回到中间
+      if (tour) { const p = clamp((t - tour) / 3600), e = p * p * (3 - 2 * p); at = to = .5 + .38 * Math.sin(e * Math.PI * 2); if (p === 1) tour = 0; }
+      else at += (to - at) * (grip ? .5 : .22);
+      if (Math.abs(to - at) < .0006) at = to;
+      if (at !== was) place();
+      // 有新的一帧才重画；浏览器不报新帧的话，每次都画
+      if (at !== was || fresh || !v.paused && t - last > 200) { fresh = false; paint(); }
+      if (here && (tour || at !== to || !v.paused)) go();
+    }
+    /** 换一段：先把那张静帧取来，片子快滚到了再取 */
+    const turn = n => {
+      name = n; plain = false;
+      for (const b of picks) b.setAttribute('aria-pressed', b.dataset.pair === n);
+      el.classList.add('turn');
+      v.removeAttribute('src'); v.load();
+      still = new Image();
+      const mine = still;
+      mine.onload = () => { if (mine === still && v.readyState < 2) { fresh = true; go(); } };
+      if (close) fetch_();
+    };
+    const fetch_ = () => {
+      if (!still.src) still.src = `/clip/${name}.webp`;
+      if (!auto()) return;
+      const f = `/clip/${name}${FINE && !plain ? '-h' : ''}.mp4`;
+      if (v.getAttribute('src') !== f) { v.src = f; v.load(); }
+      if (here && v.paused && !document.hidden) v.play().catch(() => {});
+    };
+    const aim = e => { const r = el.getBoundingClientRect(); tour = 0; to = clamp((e.clientX - r.left) / r.width); go(); };
+    const seen = t => { last = t; fresh = true; go(); v.requestVideoFrameCallback(seen); };
+    v.requestVideoFrameCallback?.(seen);
+    v.addEventListener('playing', go);
+    v.addEventListener('loadeddata', () => { fresh = true; go(); });
+    v.addEventListener('error', () => { if (v.getAttribute('src') && FINE && !plain) { plain = true; fetch_(); } });
+    el.addEventListener('pointerdown', e => {
+      if (e.button) return;
+      down = { x: e.clientX, y: e.clientY };
+      if (e.pointerType === 'mouse') { grip = true; el.classList.add('held'); el.setPointerCapture(e.pointerId); aim(e); }
+    });
+    el.addEventListener('pointermove', e => {
+      if (e.pointerType !== 'mouse') {
+        // 手指：先看清是横着拖还是在翻页，横着才跟
+        if (!down) return;
+        if (!grip) { const x = Math.abs(e.clientX - down.x), y = Math.abs(e.clientY - down.y); if (x < 4 || x < y) return; grip = true; el.classList.add('held'); }
+      }
+      aim(e);
+    }, { passive: true });
+    for (const k of ['pointerup', 'pointercancel']) el.addEventListener(k, e => { if (down && k === 'pointerup') { aim(e); fetch_(); } down = null; grip = false; el.classList.remove('held'); });
+    slide.addEventListener('input', () => { tour = 0; to = slide.value / 100; go(); });
+    for (const b of picks) b.addEventListener('click', () => { if (b.dataset.pair !== name) { tour = 0; turn(b.dataset.pair); } });
+    // 画布不比片子更细，再大也是白费
+    new ResizeObserver(() => { const r = el.getBoundingClientRect(), k = Math.min(devicePixelRatio || 1, 2, Math.max(1, 1920 / r.width)); wide = r.width; cv.width = Math.round(wide * k); cv.height = Math.round(r.height * k); place(); if (el.classList.contains('on')) paint(); }).observe(el);
+    turn(picks[0].dataset.pair);
+    // 快到了才取，走远了就放掉（手机内存撑不住一直留着）
+    new IntersectionObserver(l => { close = l.at(-1).isIntersecting; if (close) return fetch_(); if (v.getAttribute('src')) { v.pause(); v.removeAttribute('src'); v.load(); fresh = true; go(); } }, { rootMargin: '150% 0px' }).observe(el);
+    new IntersectionObserver(l => {
+      const e = l.at(-1);
+      here = e.isIntersecting;
+      if (!here) return v.pause();
+      if (e.intersectionRatio < .45) return;
+      if (!el.dataset.seen && auto()) { el.dataset.seen = 1; tour = performance.now() + 400; }
+      fetch_(); go();
+    }, { threshold: [0, .45] }).observe(el);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) v.pause(); else if (here) fetch_(); });
+  }
+
   // ── 自己画的卡片：看得见才动
   const arts = new IntersectionObserver(l => { for (const e of l) e.target.classList.toggle('on', e.isIntersecting && !calm.matches); }, { threshold: .35 });
   for (const e of $$('.art')) arts.observe(e);

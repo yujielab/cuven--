@@ -185,6 +185,17 @@
   <div class="tech-mid rise"><h3>夜戏看得清，<br>烈日也晃眼。</h3><p>普通视频的亮度，是按 100 尼特来做的。<b>杜比视界</b>和 <b>HDR10+</b> 的标准，能一直写到 10,000 尼特。片子里写了多亮，我们就照着交给你的屏幕。夜里那场戏，你能看清是谁站在门口。<!--n:nits--></p>
     <p class="glow-say" hidden>你的屏幕正好支持 HDR，所以上面这段是真的：<b>最右边那几根，这会儿比这一页的白还要亮。</b></p></div>
 
+  <!-- 画质增强：一条片子里上面是原片、下面是增强后（tools/pair.py 叠的），画到同一块画布上，怎么拖都是同一帧 -->
+  <div class="tech-wide ba" data-ba>
+    <img class="cover" src="/img/topaz-air-1.webp" width="1920" height="1080" alt="同一段老胶片：左边是原来的样子，发糊，满是划痕和灰；右边增强以后，机身上的字、舷窗都清楚了。" loading="lazy" decoding="async">
+    <canvas aria-hidden="true"></canvas>
+    <span class="ba-tag" aria-hidden="true">原片</span><span class="ba-tag after" aria-hidden="true">增强后</span>
+    <i class="ba-line" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.500 7l-5 5 5 5M14.500 7l5 5-5 5"/></svg></i>
+    <input type="range" min="0" max="100" value="50" aria-label="左右拖动，对比原片和增强以后">
+  </div>
+  <div class="ba-pick" role="group" aria-label="换一段看"><button type="button" data-pair="topaz-air-1" aria-pressed="true">飞机</button><button type="button" data-pair="topaz-car-1" aria-pressed="false">汽车</button><button type="button" data-pair="topaz-moon-1" aria-pressed="false">火箭</button></div>
+  <div class="tech-mid near rise"><p class="soon">即将推出</p><h3>老片子，<br>掸掸灰再看。</h3><p>划痕、噪点，还有当年就没拍清楚的地方，到时候都交给 <b>Topaz Labs</b> 的画质增强，一帧一帧补回来。这笔账不便宜，<b>由我们来付，不另外收你的钱。</b><!--n:topaz--></p></div>
+
   <div class="tech-side">
     <div class="tech-art"><video class="clip" data-clip="sound" data-loop muted playsinline preload="none"></video></div>
     <div class="tech-say rise"><h3>闭着眼，<br>也知道他站哪儿。</h3><p>流媒体版的<b>杜比全景声</b>，我们原样直通，不压成两个声道，也不重新编码。直升机从头顶过去的时候，你会忍不住抬头。<!--n:atmos--></p></div>
@@ -314,6 +325,7 @@
       <li data-n="friends">一起看和分享，对方也需要有 Cuven 账户，并装好 Cuven Max。分享自己服务器上的影片，需要是从外网能连上的 Emby 或 Jellyfin，并先开启 Cuven Max Cloud。</li>
       <li data-n="cloud">适用于 Emby、Jellyfin 和 WebDAV；Plex 和“文件”里的文件夹需要重新连接，用代码登录的服务器需要重新登录。只检查从外网能连上的服务器，通知在 App 运行或由系统唤醒时送达。</li>
       <li data-n="remote">两台设备都需要打开 Cuven Max，并登录同一个账户。</li>
+      <li data-n="topaz">即将推出，支持哪些影片、怎么用，以推出时为准。画质增强由 Topaz Labs 的模型完成，使用费用由 Cuven 承担。画面是 Topaz Labs 官网上的示例影片，用来说明效果，不是 Cuven Max 处理的结果；实际效果取决于影片本身。</li>
       <li data-n="api">面向付费用户的承诺。外部 API 的用量费用由 Cuven 承担，包括 Claude Opus 5.6、DeepL 和以后接入的服务。智能翻译即将推出，用在没有中文字幕的外语综艺上，上线以后会在 App 里开启。</li>
       <li data-n="promise">面向付费用户的承诺：自付款之日起十年内的技术更新，其中的新功能和新模型不另外收费；新款 iPhone 和 iPad 发布后 72 小时内，提供兼容它的版本，以及专属的界面设计与动效。</li>
       <li data-n="window">播放电影和剧集时可用，需要使用前置摄像头；眼神追踪要先校准一次，约 15 秒。画面作为一个整体，随你的视角移动。跟着视线对焦，用于普通动态范围、画面里有人物的影片；杜比视界和 HDR 影片只有窗户效果。演示画面为示意，实际效果因设备和光线而异。</li>
@@ -321,7 +333,7 @@
       <li data-n="region">在中国大陆无法申请 Cuven 账户，所以也请不要在中国大陆付款。</li>
     </ol>
     <p>Cuven Max 需要 iOS 26 或 iPadOS 26 以上，支持 iPhone、iPhone Duo 和 iPad；iPhone Duo 的专属界面需要 iOS 27.1 以上。画面为演示效果。屏幕上出现的影片名称、海报和剧照归各自的权利人所有，只用来展示界面。</p>
-    <p>iPhone、iPad、Touch Bar 是 Apple Inc. 的商标。IMAX 是 IMAX Corporation 的商标。杜比、杜比视界、杜比全景声是杜比实验室的商标。Emby、Jellyfin、Plex 是各自所有者的商标。Claude 是 Anthropic 的商标，DeepL 是 DeepL SE 的商标，H100 是 NVIDIA 的产品。Cuven 与上述公司没有从属或合作关系。</p>
+    <p>iPhone、iPad、Touch Bar 是 Apple Inc. 的商标。IMAX 是 IMAX Corporation 的商标。杜比、杜比视界、杜比全景声是杜比实验室的商标。Emby、Jellyfin、Plex、Topaz Labs 是各自所有者的商标。Claude 是 Anthropic 的商标，DeepL 是 DeepL SE 的商标，H100 是 NVIDIA 的产品。Cuven 与上述公司没有从属或合作关系。</p>
     <nav class="foot-links" aria-label="更多"><a href="https://share.cuven.us/">下载</a><a href="/films/max">影片</a><a href="#privacy">隐私</a></nav>
     <p class="copyright">© 2026 Cuven. 保留一切权利。</p>
   </div>
