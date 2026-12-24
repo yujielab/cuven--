@@ -236,12 +236,37 @@ import FoundationNetworking
         play.finished(path, position: 20)
         try? await Task.sleep(nanoseconds: 500_000_000)
         T.ok(await set("").last { $0.contains("timeline") }?.contains("state=stopped&time=20000") == true, "停了")
+        if let again = play.opened(path) { same(await read(again), "-", "说了停又拖回去看的，还是这一份：再问一次就给") } else { T.ok(false, "放完了那一份还在") }
         await set("ended=%E4%BB%8A%E6%99%9A%E5%88%B0%E8%BF%99%E5%84%BF")
         play.progress(path, position: 5, paused: false, length: 60)
         try? await Task.sleep(nanoseconds: 700_000_000)
         same([ended?.0, ended?.1.playbackMessage], [path, "今晚到这儿"], "主人停掉了：停下来，说他写的那句话")
         await set("ended=")
         play.closed()
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        T.ok(play.opened(path) == nil, "主人停掉的那一份不留着")
+        // 关了两分钟内再点开，接着用刚才那一份；这会儿里换了网络的重开
+        func turn(_ k: NetworkPath.Kind) { store.networkChanged(NetworkPath(online: true, kind: k, expensive: false, constrained: false)) }
+        turn(.wifi)
+        _ = try? await play.open(path, name: "x.mkv")
+        play.progress(path, position: 5, paused: false, length: 60)
+        play.closed()
+        let once = play.opened(path)?.stream.playSession
+        _ = try? await play.open(path, name: "x.mkv")
+        T.ok(once != nil && play.opened(path)?.stream.playSession == once, "关了马上又点开：不从头打开", once as Any)
+        if let o = play.opened(path) { same(await read(o), "-", "也读得到") }
+        turn(.cellular)
+        _ = try? await play.open(path, name: "x.mkv")
+        T.ok(play.opened(path) != nil && play.opened(path)?.stream.playSession != once, "换了网络：不用原来那条线路上的")
+        play.progress(path, position: 5, paused: false, length: 60)
+        let held = play.opened(path)?.stream.playSession
+        turn(.wifi)
+        _ = try? await play.open(path, name: "x.mkv")
+        same(play.opened(path)?.stream.playSession, held, "正在放的不为这个重开")
+        T.ok(play.hasMoved(path), "断了重新接的时候知道换过网络")
+        play.closed()
+        play.forget()
+        store.trips.reset()
         try? await Task.sleep(nanoseconds: 400_000_000)
 
         // ── 看过的，和 Plex 互通 ──

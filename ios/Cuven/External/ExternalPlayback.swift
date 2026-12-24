@@ -50,6 +50,10 @@ final class ExternalPlayback {
         var over: Double?
         /// 停了已经告诉过服务器
         var told = false
+        /// 服务器的主人把它停掉了
+        var ended = false
+        /// 在哪个网络上打开的（ExternalNet.mark）
+        let net = ExternalStore.shared.trips.net
         /// 刚停下来、报上去以后叫一声别的设备（CloudNudge）：它们去这台服务器上重看一眼
         var calls = false
         var paused = false
@@ -136,7 +140,7 @@ final class ExternalPlayback {
     /// convert：请那台服务器转码；fresh：从头重开（连接坏了、地址过期了）；local：有下载好的就放它（放不了时换成 false 再来）
     func open(_ path: String, name: String, convert: Bool = false, fresh: Bool = false, local: Bool = true) async throws -> Ready {
         let key = convert ? path + "#convert" : local ? path : path + "#remote"
-        if fresh, let old = sessions.first(where: { $0.key == key }) { end(old) }
+        if let old = sessions.first(where: { $0.key == key }), fresh || isStray(old) { end(old) }
         let s: Session
         if let have = sessions.first(where: { $0.key == key }) {
             s = have
@@ -155,6 +159,21 @@ final class ExternalPlayback {
             throw URLError(.cannotLoadFromNetwork)
         }
         return Ready(url: url, isHLS: s.isHLS, video: s.video, converted: s.converted, local: s.opened.stream.url?.isFileURL == true)
+    }
+
+    /// 先打开着的、关了还留着的，这会儿里出了门、换了线路：手上还是原来那条，多半不通了，等它一次次超时要好久。
+    /// 正在放的不为这个重开：还读得到的接着读
+    private func isStray(_ s: Session) -> Bool { s !== reporting && s !== followed && hasMoved(s) }
+
+    /// 正在放的断了要重新接：打开以后换过网络、换过线路的，原来那条不用再试
+    func hasMoved(_ path: String) -> Bool { sessions.filter { $0.path == path }.max { $0.used < $1.used }.map { hasMoved($0) } ?? false }
+
+    /// 下载好的、「文件」里的、朋友分享来的和线路没有关系
+    private func hasMoved(_ s: Session) -> Bool {
+        let o = s.opened
+        guard o.http.disk == nil, o.http.loan == nil, o.stream.url?.isFileURL != true else { return false }
+        if let then = s.net, let now = ExternalStore.shared.trips.net, then != now { return true }
+        return ExternalStore.shared.server(ExternalPath.server(of: s.path)).map { ExternalBusy.origin($0.base) != o.http.origin } ?? false
     }
 
     /// 下一集先打开好：自动接下一集时不用再等
@@ -423,7 +442,7 @@ final class ExternalPlayback {
         let last = reporting ?? sessions.filter { $0.unseen == nil }.max { $0.used < $1.used }
         for s in sessions where s !== last { end(s) }
         guard let s = last else { return }
-        guard !s.converted, s.opened.stream.url?.isFileURL == false, let reel = s.reel as? ExternalReel, reel.keeps else { return end(s) }
+        guard !s.converted, !s.ended, s.opened.stream.url?.isFileURL == false, let reel = s.reel as? ExternalReel, reel.keeps else { return end(s) }
         if reporting === s { stop(s) }
         s.used = Date()
         let stamp = s.used
@@ -522,7 +541,7 @@ final class ExternalPlayback {
                     wrong = nil
                 } catch { wrong = error as? ExternalError ?? .unreachable }
             }
-            if case .ended? = wrong, let why = wrong { onEnded?(path, why); return }
+            if case .ended? = wrong, let why = wrong { s.ended = true; onEnded?(path, why); return }
             if wrong == nil, s.calls, let id = ExternalPath.server(of: path) {
                 s.calls = false
                 CloudNudge.shared.tell(state: id)

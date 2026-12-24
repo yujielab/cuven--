@@ -68,4 +68,59 @@ ${cut(code('Cuven/External/ExternalText.swift'), 'static func isDual(')}
   ok(/AppStorage\(PlayerSkip\.autoKey\) private var autoSkipIntro = false/.test(code('Cuven/UI/AccountView.swift')), '默认关着');
   const check = cut(skip, 'func check(');
   ok(/bool\(forKey: Self\.autoKey\), !WatchParty\.shared\.inRoom/.test(check) && check.indexOf('isInPictureInPicture') < check.indexOf('auto.skip'), '一起看里不自己跳；看不见「返回片头」的地方也不跳');
+
+  // 被别的设备遥控着：正在换片、重新接的那一会儿里说的也算数，不动手上马上要换掉的那一部
+  swift.push([null, `
+    let c = Remote()
+    func now(_ path: String, _ s: Remote.Item.S = .readyToPlay) { c.reset(); c.current = PlayRequest(path: path); c.beganPath = path; c.player = Remote.Player(.init(s)); c.observedItem = c.player!.currentItem; c.startedPlaying = true }
+    now("ext:a/1"); c.player!.timeControlStatus = .playing
+    c.obey(.seek(300), from: "a"); c.obey(.pause, from: "a"); c.obey(.seek(9), from: "b")
+    same([c.player!.at, c.resumeOverride], [300, nil], "放着时：跳就是跳，别的服务器说的不听"); same(c.player!.timeControlStatus, .paused, "停")
+    c.obey(.toggle, from: "a"); same(c.player!.timeControlStatus, .playing, "接着放")
+    // 点名了下一部，片源还没挂上
+    now("ext:a/1"); (c.beganPath, c.observedItem, c.startedPlaying) = ("ext:a/2", nil, false)
+    c.obey(.seek(700), from: "a"); c.obey(.resume, from: "a"); c.obey(.toggle, from: "a")
+    same([c.player!.at, c.resumeOverride], [0, 700], "正在换片：上一部不动，新的从那儿放起"); same(c.player!.timeControlStatus, .paused, "上一部不出声")
+    // 挂上了，还没准备好
+    now("ext:a/2", .unknown); (c.startedPlaying, c.pendingSeek) = (false, 100)
+    c.obey(.seek(700), from: "a"); c.obey(.pause, from: "a")
+    same([c.player!.at, c.pendingSeek], [0, 700], "准备好了跳到新说的那一处"); same(c.holdPaused, false, "还没开播的不停：加载画面收不起来")
+    // 正在重新接
+    now("ext:a/1", .failed); (c.recovering, c.reloadTask, c.resumeOverride) = (true, Task {}, 50)
+    c.obey(.seek(700), from: "a"); c.obey(.pause, from: "a")
+    same([c.resumeOverride], [700], "正在重新接：接上以后从新说的那一处放"); same(c.recoverWantsPlay, false, "接上以后停着")
+    c.obey(.toggle, from: "a"); same(c.recoverWantsPlay, true, "又说接着放")
+    // 分成两段的，放着第二段
+    now("ext:a/1p2"); c.current!.part = FilmPart(before: 3600)
+    c.obey(.seek(600), from: "a"); same(c.player!.at, 600, "第二段在服务器上是另一个条目：说的就是这一段里的")
+    now("ext:a/9"); (c.beganPath, c.observedItem) = ("ext:a/split", nil)
+    c.obey(.seek(4000), from: "a"); same(c.resumeOverride, nil, "还不知道从哪一段放起的不管")
+  `, `struct FilmPart { var before: Double }
+struct PlayRequest { var path: String, part: FilmPart? = nil }
+enum EmbyClient { enum RemoteOrder { case pause, resume, toggle, stop, seek(Double) } }
+enum ExternalPath { static func server(of p: String) -> String? { p.hasPrefix("ext:") ? String(p.dropFirst(4).prefix { $0 != "/" }) : nil } }
+@MainActor final class ExternalStore { static let shared = ExternalStore(); func isSplit(_ p: String) -> Bool { p.hasSuffix("split") } }
+@MainActor final class WatchParty { static let shared = WatchParty(); var inRoom = false }
+struct CMTime { static let zero = CMTime(seconds: 0, preferredTimescale: 1); var seconds: Double; init(seconds: Double, preferredTimescale: Int32) { self.seconds = seconds } }
+@MainActor final class Remote {
+    final class Item { enum S { case unknown, readyToPlay, failed }; var status: S; init(_ s: S) { status = s } }
+    @MainActor final class Player {
+        enum S { case paused, playing }
+        var currentItem: Item?, timeControlStatus = S.paused, at = 0.0
+        init(_ i: Item) { currentItem = i }
+        func play() { timeControlStatus = .playing }
+        func pause() { timeControlStatus = .paused }
+        func seek(to t: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime, completionHandler: @escaping @Sendable (Bool) -> Void) { at = t.seconds }
+    }
+    final class Screen { var presentingViewController: Int?; func dismiss(animated: Bool) {} }
+    var player: Player?, controller: Screen?, current: PlayRequest?, beganPath: String?, observedItem: Item?, reloadTask: Task<Void, Never>?
+    var gaveUp = false, startedPlaying = false, recovering = false, recoverWantsPlay = true, holdPaused = false, pendingSeek: Double?, resumeOverride: Double?
+    func reset() { (reloadTask, recovering, recoverWantsPlay, holdPaused, pendingSeek, resumeOverride) = (nil, false, true, false, nil, nil) }
+    func saveProgress() {}
+    func plog(_ s: String) {}
+${cut(player, 'func obey(')}
+}`]);
+  const summon = cut(player, 'func summoned(');
+  ok(summon.indexOf('resumeOverride = e.position') > summon.indexOf('resume(e, model: model)'), '叫它放的就是手上这一部：从说的那一处放，不被现在的位置盖掉');
+  ok(/onFetching = \{ \[weak self\] path, on in\s*guard let self, self\.beganPath == path/.test(player), '头一次打开、片源还没挂上时，也说正在下载到此设备');
 };

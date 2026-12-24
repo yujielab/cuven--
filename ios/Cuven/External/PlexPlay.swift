@@ -130,7 +130,7 @@ extension PlexBridge {
         if let length { q.append(("duration", String(length))) }
         if let sid { q.append(("X-Plex-Session-Identifier", sid)) }
         let d = try await say("POST", "/:/timeline", q, a)
-        if event == "Stopped", let sid { sync { plays[sid] = nil } }
+        // 说了停，问过的那一句也留着：关了马上又点开、放完了拖回去重看的，还是这一份，要照着再问一次（open 里的 503）
         if event != "Stopped", let b: PlexBox = try? EmbyClient.decode(d), b.isEnded { throw ExternalError.ended(b.ended ?? "") }
     }
 

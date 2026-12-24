@@ -661,19 +661,36 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         guard !WatchParty.shared.inRoom, !gaveUp, whenActive == nil, !(UIApplication.topViewController() is UIAlertController) else { return }
         plog("asked to play by another device")
         resume(e, model: model)
+        // 手上放着的就是这一部：换上之前会把现在的位置再记一遍，盖掉叫它去的那一处。分成几段的由 spread 定
+        if beganPath == e.path, !ExternalStore.shared.isSplit(e.path) { resumeOverride = e.position }
     }
 
-    /// 自己的另一台设备当遥控器：只认那台服务器上的、正在放的这一部
+    /// 自己的另一台设备当遥控器：只认那台服务器上的、正在放（正要放）的这一部。
+    /// 片源还没挂上时手上的是上一部，正在重新接时手上的那个马上要换掉：都不去动它，记下来等接上了照办
     func obey(_ o: EmbyClient.RemoteOrder, from server: String) {
-        guard let req = current, ExternalPath.server(of: req.path) == server, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
+        guard let path = beganPath, ExternalPath.server(of: path) == server, !WatchParty.shared.inRoom, let p = player, !gaveUp else { return }
         plog("remote: \(o)")
+        let attached = observedItem != nil && current?.path == path, fresh = attached && p.currentItem?.status == .unknown
+        func go(_ on: Bool) {
+            // 还没开播的不停：加载画面要等真的放起来才收
+            guard startedPlaying else { return }
+            if recovering { recoverWantsPlay = on }
+            if fresh { holdPaused = !on }
+            guard attached else { return }
+            // 有要跳到的位置的，好了自己会跳过去再放
+            if !on { p.pause() } else if pendingSeek == nil { p.play() }
+        }
         switch o {
-        case .pause: p.pause()
-        case .resume: p.play()
-        case .toggle: if p.timeControlStatus == .paused { p.play() } else { p.pause() }
+        case .pause: go(false)
+        case .resume: go(true)
+        case .toggle: go(recovering ? !recoverWantsPlay : p.timeControlStatus == .paused)
         case .seek(let t):
-            let at = max(0, t - (req.part?.before ?? 0))
-            p.seek(to: CMTime(seconds: at, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] done in
+            // 分成几段的，服务器上一段是一个条目：说的就是这一段里的第几秒。还没定下从哪一段放起的不管
+            if !attached, current?.path != path, ExternalStore.shared.isSplit(path) { return }
+            if !attached || recovering && reloadTask != nil { resumeOverride = t }
+            guard attached else { return }
+            if fresh { pendingSeek = t; return }
+            p.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] done in
                 guard done else { return }
                 Task { @MainActor [weak self] in self?.saveProgress() }
             }
@@ -922,18 +939,22 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private func externalSource(_ req: PlayRequest) async throws -> Source {
         ExternalPlayback.shared.onSound = { [weak self] in self?.chooseSound($0, $1) }
         ExternalPlayback.shared.onEnded = { [weak self] path, why in
-            guard let self, self.current?.path == path else { return }
+            // 已经换到下一部了的，不为上一部关掉
+            guard let self, self.current?.path == path, self.beganPath == path else { return }
             plog("ended by the server's owner")
             self.closeThenAlert(L("无法继续播放"), why.playbackMessage)
         }
         // 「文件」里的影片还在 iCloud 上：加载画面上说一声，下完了自己放
         ExternalPlayback.shared.onFetching = { [weak self] path, on in
-            guard let self, self.current?.path == path, PlayerLoadingOverlay.shared.isShowing else { return }
+            // 头一次打开时片源还没挂上，current 还是上一部（或者没有）
+            guard let self, self.beganPath == path, PlayerLoadingOverlay.shared.isShowing else { return }
             PlayerLoadingOverlay.shared.setNotice(on ? L("正在下载到此设备…") : nil)
         }
         // 第二次恢复起从头重开：连接坏了、地址过期了都在这里换掉。没有网、手上还有往前多读着的：重开就全没了，用原来的
-        let kept = NetworkAuto.shared.currentPath?.online == false && ExternalPlayback.shared.hasReserve(req.path)
-        let r = try await ExternalPlayback.shared.open(req.path, name: req.name, convert: serverConvert, fresh: recoverAttempts > 1 && !kept || lineMoved, local: !bypassPrecache)
+        // 放着放着出了门、换了网络的，原来那条线路多半不通了：头一次就重开
+        let reserved = ExternalPlayback.shared.hasReserve(req.path), kept = NetworkAuto.shared.currentPath?.online == false && reserved
+        let moved = recoverAttempts > 0 && !reserved && ExternalPlayback.shared.hasMoved(req.path)
+        let r = try await ExternalPlayback.shared.open(req.path, name: req.name, convert: serverConvert, fresh: recoverAttempts > 1 && !kept || moved || lineMoved, local: !bypassPrecache)
         PlayerLoadingOverlay.shared.stage(.source)
         plog("source external\(r.local ? ", downloaded" : "")\(r.converted ? ", converted by the server" : r.isHLS ? ", repackaged" : "")")
         var s = Source(url: r.url, base: APIClient.base, viaPass: false, isHLS: r.isHLS, video: r.video)
