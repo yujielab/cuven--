@@ -62,12 +62,17 @@ export function build() {
 ${Object.entries(FILMS).map(([k, f]) => `<url><loc>${SITE}/films/${k}</loc><video:video><video:thumbnail_loc>${SITE}/film/${f.at}/poster.webp</video:thumbnail_loc><video:title>${esc(f.name)}</video:title><video:description>${esc(f.text)}</video:description><video:content_loc>${SITE}/film/${f.at}/film.mp4</video:content_loc><video:duration>${f.secs}</video:duration></video:video></url>`).join('\n')}
 </urlset>
 `;
-  const js = rd('site.js');
+  // 脚本的地址带着内容的指纹：一改就是新地址，页面和脚本不会一新一旧
+  const print = s => crypto.createHash('sha256').update(s).digest('hex').slice(0, 12);
+  let js = rd('site.js');
   // 实时 3D：着色器塞进脚本里。GLSL 那份是从 WGSL 翻的，两边不是同一版就不让传
   const wgsl = rd('reel.wgsl'), { of, ...gl } = JSON.parse(rd('reel.gl.json'));
   if (of !== crypto.createHash('sha256').update(wgsl).digest('hex').slice(0, 16)) throw new Error('reel.wgsl 改过了，先跑 node www/tools/glsl.mjs');
   const slim = wgsl.replace(/\/\/.*$/gm, '').replace(/\s*\n\s*/g, '\n').replace(/ ?([=+*\/<>?:,;(){}]) ?/g, '$1').replace(/\n+/g, '\n').trim();
   const reel = rd('reel.js').replace('/*SHADERS*/null', () => JSON.stringify({ wgsl: slim, gl }));
+  const swap = (s, a, b) => { if (s.split(a).length !== 2) throw new Error('没有、或者不止一处：' + a); return s.replace(a, () => b); };
+  js = swap(js, "import('/reel.js')", `import('/reel.js?h=${print(reel)}')`);
+  page = swap(page, 'src="/site.js"', `src="/site.js?h=${print(js)}"`);
   for (const f of Object.values(FILMS)) if (!js.includes(`'${f.at}'`) || !page.includes(`/film/${f.at}/poster.webp" width`)) throw new Error('site.js、index.html 里的影片名字没跟着换：' + f.at);
   return { 'worker.js': fs.readFileSync(path.join(here, 'worker.js'), 'utf8'), 'index.html': page, 'site.txt': js, 'reel.txt': reel, 'film-max.html': watch('max'), 'film-cloud.html': watch('cloud'), 'sitemap.xml': map };
 }

@@ -25,6 +25,9 @@ const SAFE = {
 const KEEP = 16e6;
 
 const text = (body, type, age, status = 200) => new Response(body, { status, headers: { 'content-type': type + '; charset=utf-8', 'cache-control': `public, max-age=${age}` } });
+/** 脚本：地址里的指纹对得上这一版的存一年；对不上（刚换版，这个机房还是另一版）的不让存 */
+const mark = (from, name) => new RegExp(`/${name}\\.js\\?h=(\\w+)`).exec(from)?.[1];
+const script = (body, url, want) => { const h = url.searchParams.get('h'), r = text(body, 'text/javascript', h ? 31536000 : 600); if (h) r.headers.set('cache-control', h === want ? 'public, max-age=31536000, immutable' : 'no-store'); return r; };
 const page = (body, status = 200) => { const r = text(body, 'text/html', 0, status); r.headers.set('cache-control', status === 200 ? 'public, max-age=0, must-revalidate' : 'no-store'); return r; };
 
 async function media(req, env, ctx, path) {
@@ -60,8 +63,8 @@ async function route(req, env, ctx) {
   switch (path) {
     case '/': return page(PAGE);
     case '/index.html': return Response.redirect(SITE + '/', 301);
-    case '/site.js': return text(JS, 'text/javascript', 600);
-    case '/reel.js': return text(REEL, 'text/javascript', 600);
+    case '/site.js': return script(JS, url, mark(PAGE, 'site'));
+    case '/reel.js': return script(REEL, url, mark(JS, 'reel'));
     case '/films/max': return page(FILM_MAX);
     case '/films/cloud': return page(FILM_CLOUD);
     case '/robots.txt': return text(`User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`, 'text/plain', 3600);
