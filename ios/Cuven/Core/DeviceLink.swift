@@ -68,10 +68,9 @@ final class DeviceLink {
     @ObservationIgnored var pause = 0.35
     @ObservationIgnored var doze = 5.0
     @ObservationIgnored private var count = 0
-    /// 最近吩咐的那一句（停着、接着放、停下来）；owed：没送到（这台刚解锁还没连上、那台刚断了一下），那台又在名单里了就补说，
-    /// 半分钟以内的才算。跳到哪儿不补：那边可能已经是下一集了
+    /// 最近吩咐的那一句（停着、接着放、停下来），还没听到它回话的：可能没送到（这台刚解锁还没连上；那台刚断了，还没人发现），
+    /// 名单再来时补说，半分钟以内的才算。跳到哪儿不补：那边可能已经是下一集了
     @ObservationIgnored private var order: (words: [String: Any], at: Date)?
-    @ObservationIgnored private var owed = false
     @ObservationIgnored var keeps = 30.0
     /// 别的设备叫这台放的，正在找；放起来的是第几次播放
     @ObservationIgnored private var opening: Word?
@@ -99,9 +98,8 @@ final class DeviceLink {
         let old = now.isEmpty && others > 0
         if old != isOutdated { isOutdated = old }
         // 没送到的补说，再问它现在怎么样
-        if owed, let o = order, now.contains(where: { $0.id == o.words["to"] as? String }) {
-            owed = false
-            if Date().timeIntervalSince(o.at) < keeps { _ = send(o.words) }
+        if let o = order, now.contains(where: { $0.id == o.words["to"] as? String }) {
+            if Date().timeIntervalSince(o.at) < keeps { _ = send(o.words) } else { order = nil }
         }
         remote?.ask(again: true)
         let t = Date().timeIntervalSince1970
@@ -123,7 +121,7 @@ final class DeviceLink {
     func clear() {
         lost()
         job?.cancel()
-        (job, opening, sent, met, order, owed) = (nil, nil, nil, 0, nil, false)
+        (job, opening, sent, met, order) = (nil, nil, nil, 0, nil)
         UserDefaults.standard.removeObject(forKey: Self.metKey)
     }
 
@@ -175,11 +173,10 @@ final class DeviceLink {
         o["at"] = at.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         o["len"] = length.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         switch what {
-        case "play": (order, owed) = (nil, false)            // 重新叫它放：前面没送到的「停」不算了
+        case "play": order = nil            // 重新叫它放：前面没送到的「停」不算了
         case "pause", "resume", "stop":
             order = (o, Date())
-            owed = !send(o)
-            if owed { reconnect() }
+            if !send(o) { reconnect() }
             return count
         default: break
         }
@@ -196,10 +193,10 @@ final class DeviceLink {
         switch what {
         case "state":
             (w.on, w.at) = ((o["on"] as? String).flatMap(Word.On.init) ?? .idle, at ?? 0)
+            // 回的是那一句（或更后面的）：送到了
+            if let x = order?.words, x["to"] as? String == from, k >= x["k"] as? Int ?? 0 { order = nil }
             remote?.heard(from, w)
         case "gone":
-            // 说的是刚才那句吩咐的：等它回到名单里补说
-            if order?.words["k"] as? Int == k { owed = true }
             remote?.missed(from, k)
         case "ask":
             answer(from, k)
