@@ -91,14 +91,16 @@ fn farAt(v: vec2f, b: f32, lod: f32, j: f32) -> vec3f {
     let r2 = n1(vec2f(v.x * 85. + T * .5, dy * 800. / (1. + k * 4.) + T * 2.1)) - .5;
     let m = vec2f(v.x + (r1 * .010 + r2 * .004) * (.25 + k * 2.2), WL - dy * 1.35 + r1 * .016 * (.2 + k));
     var c = tapF(m, b, lod, j) * (.64 - .30 * k) + vec3f(.004, .012, .024);
-    let g = exp(-pow((v.x - MOON.x) / (.013 + .05 * k), 2.));
+    let gx = (v.x - MOON.x) / (.013 + .05 * k);
+    let g = exp(-gx * gx);
     let s = smoothstep(.55, .80, n1(vec2f(v.x * 95., dy * 1150. / (1. + k * 4.2) - T * 3.))) + .5 * smoothstep(.60, .85, n1(vec2f(v.x * 210. + T, dy * 2300. / (1. + k * 4.) + T * 2.)));
     c += g * s * (1.10 - .5 * k) * vec3f(1., .95, .82) * mix(1. + hot * .8, .35, b);
     return c;
   }
   var c = tapF(v, b, lod, j);
   let md = length((v - MOON) * vec2f(PA, 1.));
-  c *= 1. + hot * .75 * smoothstep(.134, .126, md);
+  // 比白还亮的只给月亮里亮的地方：暗斑留在白以下，屏幕没有余量的时候（亮度拉满、太阳底下）也不会糊成一块白饼
+  c *= 1. + hot * .75 * smoothstep(.134, .126, md) * smoothstep(.82, .96, dot(c, vec3f(.33)));
   // 星星一闪一闪
   let dot0 = max(dot(c - textureSampleLevel(tf, sc, v, 4.).rgb, vec3f(.33)) - .06, 0.) * smoothstep(.16, .20, md) * smoothstep(.45, .38, v.y);
   c += dot0 * (n1(v * vec2f(700., 400.) + T * 1.4) - .3) * 3.;
@@ -140,7 +142,8 @@ fn flies(v: vec2f, b: f32) -> vec3f {
     let h = h4(i + 71u);
     let p = vec2f(.17 + .36 * h.x + .02 * sin(T * (.3 + h.z) + h.w * 6.), .60 + .19 * h.y - .03 * sin(T * (.22 + h.w * .4) + h.x * 9.));
     let d = length((v - p) * vec2f(PA, 1.));
-    let on = pow(.5 + .5 * sin(T * (.9 + h.y) + h.x * 20.), 3.);
+    let up = .5 + .5 * sin(T * (.9 + h.y) + h.x * 20.);
+    let on = up * up * up;
     let r = .0022 + b * .014 * (.6 + h.z);
     c += vec3f(1., .72, .30) * on * (smoothstep(r, r * .7, d) * mix(1.5 + u.a.w * .5, .26, b) + exp(-d * 90.) * .22 * (1. - b));
   }
@@ -210,7 +213,8 @@ fn iris(a: f32, k: f32) -> vec3f {
   c = mix(c, vec3f(.50, .84, 1.), pow(st, 4.) * .80);
   c = mix(c, vec3f(1., .60, .22) * (.25 + st), exp(-kk * 6.5) * .60);
   let co = .25 + .10 * (textureSampleLevel(tn, sr, vec2f(a, .72), 0.).b - .5);
-  c += exp(-pow((kk - co) / .055, 2.)) * vec3f(.50, .82, 1.) * (.15 + .8 * f2 * f2);
+  let kc = (kk - co) / .055;
+  c += exp(-kc * kc) * vec3f(.50, .82, 1.) * (.15 + .8 * f2 * f2);
   c *= 1. - smoothstep(.76, 1., kk) * .93;
   return c * smoothstep(-.02, .07, k);
 }
@@ -237,7 +241,8 @@ fn eye(q: vec2f) -> vec3f {
       c *= smoothstep(1.04, .97, r) * smoothstep(u.f.w - px, u.f.w + px + .015, r) * .85;
     }
     // 眼球的黑亮和边上的蓝光
-    let fr = pow(1. - n.z, 3.);
+    let fz = 1. - n.z;
+    let fr = fz * fz * fz;
     c += vec3f(.0035, .006, .014) * smoothstep(1., 1.1, r) + vec3f(.06, .22, .95) * fr * (.35 + .65 * smoothstep(-.7, .9, n.y - n.x * .5)) * .95;
     // 角膜上映着正在放的片子
     let m = (n.xy - g.xy / ORB * .9 - vec2f(-.075, .085)) * vec2f(1., 1.06);

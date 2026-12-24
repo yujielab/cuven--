@@ -233,7 +233,8 @@ html:not(.gl) .made{display:none}
 .reel{display:none;position:relative;height:560svh;margin-top:var(--g6)}
 .gl .reel{display:block}
 .gl .lens,.gl .tech-mid.last{display:none}
-.reel-stage{position:sticky;top:0;height:100svh;overflow:hidden;background:#000;touch-action:pan-y}
+/* --tail：手机上往下滑，地址栏收起来，底下会多露出一截。台子伸到它后面去，字还照原来的位置摆 */
+.reel-stage{position:sticky;top:0;height:calc(100svh + var(--tail,0px));overflow:hidden;background:#000;touch-action:pan-y}
 .reel canvas{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity 1.2s}
 .reel.ready canvas{opacity:1}
 .reel-say{position:absolute;opacity:var(--o,0);transform:translate3d(0,calc((1 - var(--o,0))*22px),0);pointer-events:none}
@@ -241,9 +242,9 @@ html:not(.gl) .made{display:none}
 .reel-say h3{font-size:46px;line-height:54px}
 .reel-say.side{left:var(--gut);top:50%;width:min(360px,31vw);margin-top:-100px}
 .reel-say.low,.reel-say.base{align-items:center}
-.reel-say.low{inset:auto 24px 7svh;text-align:center}
+.reel-say.low{inset:auto 24px calc(7svh + var(--tail,0px));text-align:center}
 .reel-say.low h3{font-size:36px;line-height:43px}
-.reel-say.base{inset:auto 24px 3.6svh;text-align:center}
+.reel-say.base{inset:auto 24px calc(3.6svh + var(--tail,0px));text-align:center}
 .reel-say.base h3{font-size:26px;line-height:38px}
 .reel-say p{--up:var(--g1)}
 .reel-say.low p,.reel-say.base p{--up:var(--g0)}
@@ -257,9 +258,9 @@ html:not(.gl) .made{display:none}
 /* 折叠屏、手机横着拿：高度很小，字收紧，眼睛在右边、字在左边 */
 @media (max-height:480px){
   .reel-say.base h3,.reel-say.base:has(.reel-lean:not([hidden])) p{display:none}
-  .reel-say.reel-say.base{bottom:10px}
+  .reel-say.reel-say.base{bottom:calc(10px + var(--tail,0px))}
   .reel-say.reel-say.base .reel-lean{margin:0}
-  .reel-say.reel-say.low{bottom:12px}
+  .reel-say.reel-say.low{bottom:calc(12px + var(--tail,0px))}
   .reel-say.reel-say.low h3{font-size:22px;line-height:31px}
   .reel-say.reel-say p{--up:10px}
   .tech .reel-say.reel-say.low p{font-size:12.5px;line-height:20px}
@@ -267,7 +268,7 @@ html:not(.gl) .made{display:none}
   .reel-say.reel-say.side h3{font-size:28px;line-height:40px}
   .tech .reel-say.reel-say.side p{font-size:13px;line-height:22px}
 }
-.tech-two{display:grid;grid-template-columns:1fr 1fr;gap:var(--g4);margin-top:var(--g4);padding:0 var(--gut);text-align:center}
+.tech-two{position:relative;display:grid;grid-template-columns:1fr 1fr;gap:var(--g4);margin-top:var(--g4);padding:0 var(--gut);text-align:center}
 .tech-two>div{align-items:center}
 .tech-two h3{font-size:28px;line-height:35px}
 .tech-two p{--up:var(--g2);max-width:440px;font-size:17px;line-height:25.5px;text-wrap:balance}
@@ -378,10 +379,13 @@ html:not(.gl) .made{display:none}
 
 /* 滚动驱动的动画：浏览器认得就直接写在这里，由合成器跟着滚动跑（Safari 26.4 起单独一条线程，屏幕多少赫兹就多少帧）；不认得的由 site.js 每帧算 */
 @supports (animation-timeline:scroll()){
-  .js .device .sharp{animation:go linear both;animation-timeline:scroll(root);animation-range:0 62.6svh;opacity:1}
-  .js .device .soft{animation:soft linear both;animation-timeline:scroll(root);animation-range:0 72svh}
-  .js .haze::before{animation:haze linear both;animation-timeline:scroll(root);animation-range:0 72svh}
-  .js .intro{animation:go linear both;animation-timeline:scroll(root);animation-range:0 27.7svh}
+  /* 开着「减弱动态效果」的由 site.js 算：动画在那里一律关掉，写在这里就没人淡了 */
+  @media (prefers-reduced-motion:no-preference){
+    .js .device .sharp{animation:go linear both;animation-timeline:scroll(root);animation-range:0 62.6svh;opacity:1}
+    .js .device .soft{animation:soft linear both;animation-timeline:scroll(root);animation-range:0 72svh}
+    .js .haze::before{animation:haze linear both;animation-timeline:scroll(root);animation-range:0 72svh}
+    .js .intro{animation:go linear both;animation-timeline:scroll(root);animation-range:0 27.7svh}
+  }
   @media (min-width:735px) and (prefers-reduced-motion:no-preference){.js .title{animation:rise cubic-bezier(.33,.667,.667,1) both;animation-timeline:--in;animation-range:entry 0% entry 100%}}
   .js .flat .title{animation:none;transform:none}
 }
@@ -501,12 +505,12 @@ html:not(.gl) .made{display:none}
   .tech-art,.flip .tech-art{border-radius:0;aspect-ratio:4/3}
   .tech-say{padding:var(--g4) var(--gut) 0}
   .stats{grid-template-columns:1fr;gap:var(--g2)}
-  .reel{height:470svh}
-  .reel-say.side{inset:auto 24px 9svh;top:auto;align-items:center;width:auto;margin:0;text-align:center}
+  .reel{--tail:calc(100lvh - 100svh + 60px);height:470svh;margin-bottom:calc(var(--tail)*-1)}
+  .reel-say.side{inset:auto 24px calc(9svh + var(--tail));top:auto;align-items:center;width:auto;margin:0;text-align:center}
   .reel-say h3{font-size:34px;line-height:41px}
-  .reel-say.low{bottom:8svh}
+  .reel-say.low{bottom:calc(8svh + var(--tail))}
   .reel-say.low h3{font-size:27px;line-height:33px}
-  .reel-say.base{bottom:9svh}
+  .reel-say.base{bottom:calc(9svh + var(--tail))}
   .reel-say.base h3{font-size:24px;line-height:31px}
   .tech .reel-say p{font-size:15px;line-height:23px}
   .lens{width:min(100% - 2*var(--gut),(100svh - 110px)*1.3333)}

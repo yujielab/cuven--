@@ -57,7 +57,7 @@ async function webgpu(canvas) {
     if (ctx.getConfiguration?.()?.toneMapping?.mode === 'extended') { format = 'rgba16float'; hdr = .9; }
   } catch { /* 不认这几样的按普通屏画 */ }
   if (!hdr) ctx.configure({ device, format, alphaMode: 'opaque' });
-  device.addEventListener('uncapturederror', e => console.warn('reel', e.error.message));
+  const broke = new Promise(r => device.addEventListener('uncapturederror', e => { console.warn('reel', e.error.message); r(e.error); }));
   const module = device.createShaderModule({ code: SRC.wgsl }), see = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, tex = [3, 4, 5, 6, 7], views = {};
   const shape = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: see, buffer: {} }, { binding: 1, visibility: see, sampler: {} }, { binding: 2, visibility: see, sampler: {} }, ...tex.map(binding => ({ binding, visibility: see, texture: {} }))] });
   const layout = device.createPipelineLayout({ bindGroupLayouts: [shape] }), one = { srcFactor: 'one', dstFactor: 'one' };
@@ -65,10 +65,10 @@ async function webgpu(canvas) {
   const [quad, dots] = await Promise.all([make('vq', 'fq', 'triangle-list'), make('vd', 'fd', 'triangle-strip', { color: one, alpha: one })]);
   const ub = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), linear = { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' };
   const edge = device.createSampler(linear), tile = device.createSampler({ ...linear, addressModeU: 'repeat', addressModeV: 'repeat' });
-  let group = null;
+  let group = null, owed = 0;
   const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT;
   return {
-    hdr, name: 'WebGPU', lost: device.lost,
+    hdr, name: 'WebGPU', lost: Promise.race([device.lost, broke]),
     image(slot, list) {
       const t = device.createTexture({ size: [list[0].width, list[0].height], format: 'rgba8unorm', mipLevelCount: list.length, usage });
       list.forEach((source, mipLevel) => device.queue.copyExternalImageToTexture({ source }, { texture: t, mipLevel, premultipliedAlpha: true }, [source.width, source.height]));
@@ -88,7 +88,9 @@ async function webgpu(canvas) {
       if (count) { p.setPipeline(dots); p.draw(4, count); }
       p.end();
       device.queue.submit([e.finish()]);
+      owed++; device.queue.onSubmittedWorkDone().catch(() => {}).then(() => { owed--; });
     },
+    busy: () => owed > 1,
     end() { device.destroy(); },
   };
 }
@@ -132,9 +134,11 @@ function webgl(canvas) {
 
 export default async function reel(root, fail) {
   const $ = s => root.querySelector(s), stage = $('.reel-stage');
-  let canvas = $('canvas');
+  let canvas = $('canvas'), alive = true, raf = 0;
+  const stop = why => { if (!alive) return; alive = false; cancelAnimationFrame(raf); clearTimeout(late); fail(why); }, late = setTimeout(stop, 15000, '等太久了');
   const art = Promise.all(['win-far-2.webp', 'win-who-2.webp', 'win-depth-3.png'].map(n => still('/img/' + n)));
   let gpu = await webgpu(canvas).catch(() => null);
+  if (!alive) return;
   if (!gpu) {
     // 画布一旦给过 WebGPU 就不能再给 WebGL：换一块新的
     const fresh = canvas.cloneNode();
@@ -142,9 +146,9 @@ export default async function reel(root, fail) {
     gpu = webgl(canvas);
   }
   const pics = await art.catch(() => null);
-  if (!gpu || !pics) return fail(gpu ? '图没取到' : '没有能用的显卡接口');
-  let alive = true;
-  gpu.lost.then(e => { if (alive) { alive = false; cancelAnimationFrame(raf); fail(e?.message || '显卡断开了'); } });
+  if (!alive) return;
+  if (!gpu || !pics) return stop(gpu ? '图没取到' : '没有能用的显卡接口');
+  gpu.lost.then(e => stop(e?.message || '显卡断开了'));
   // 一样一样来，中间让一让：这时候人多半正在滚
   const rest = () => new Promise(r => setTimeout(r, 8));
   for (const job of [() => gpu.image(3, levels(pics[0], 2048, 1152)), () => gpu.image(4, levels(pics[1], 2048, 1152)), () => gpu.image(7, [levels(pics[2], 1024, 576)[0]]), () => gpu.bytes(5, noise(), 256)]) { await rest(); if (!alive) return; job(); }
@@ -190,15 +194,18 @@ export default async function reel(root, fail) {
     lean.hidden = false;
     lean.addEventListener('click', async () => {
       // iPhone 要问一次「动作与方向」，只有点了这颗键才问
-      if (O.requestPermission && await O.requestPermission().catch(() => '') !== 'granted') return;
-      let b = null;
+      // 没给的把键收起来：再点也不会再问，留着像坏了
+      if (O.requestPermission && await O.requestPermission().catch(() => '') !== 'granted') { lean.hidden = true; return measure(); }
+      let home = null;
       addEventListener('deviceorientation', e => {
         if (e.gamma == null) return;
-        const q = (screen.orientation?.angle ?? 0) * Math.PI / 180, x = e.gamma * Math.cos(q) + e.beta * Math.sin(q), y = e.beta * Math.cos(q) - e.gamma * Math.sin(q);
-        b ??= [x, y];
-        // 换了姿势，正中慢慢跟过去（App 里也是这样）
-        b[0] += (x - b[0]) * .006; b[1] += (y - b[1]) * .006;
-        tilt = true; to.hx = clamp((b[0] - x) / 15, -1, 1); to.hy = clamp((y - b[1]) / 15, -1, 1);
+        // iPad 的 screen.orientation.angle 是拿横着当 0 度的，和传感器差 90 度；window.orientation 两种都拿竖着当 0 度
+        const { sin: s, cos: c, PI } = Math, [a, b, g, q] = [e.alpha ?? 0, e.beta, e.gamma, window.orientation ?? screen.orientation?.angle ?? 0].map(v => v * PI / 180);
+        const X = [c(a) * c(g) - s(a) * s(b) * s(g), s(a) * c(g) + c(a) * s(b) * s(g), -c(b) * s(g)], Y = [-s(a) * c(b), c(a) * c(b), s(b)], N = [c(a) * s(g) + s(a) * s(b) * c(g), s(a) * s(g) - c(a) * s(b) * c(g), c(b) * c(g)];
+        // home：一开始屏幕正对着的方向，也就是头在哪儿。换了姿势，慢慢跟过去（App 里也是这样）
+        home = home ? home.map((v, i) => v + (N[i] - v) * .006) : N;
+        const at = A => home.reduce((t, v, i) => t + v * A[i], 0) / s(PI / 12), x = at(X), y = at(Y);
+        tilt = true; to.hx = clamp(x * c(q) - y * s(q), -1, 1); to.hy = clamp(x * s(q) + y * c(q), -1, 1);
       });
       lean.hidden = true; measure();
     });
@@ -241,20 +248,25 @@ export default async function reel(root, fail) {
   }
 
   // ── 一帧一帧
-  let raf = 0, t0 = 0, prev = 0, slow = 0, n = 0, was = 0, few = 0, tune = !root.dataset.scale;
+  let t0 = 0, prev = 0, slow = 0, n = 0, tune = !root.dataset.scale;
+  const tried = [];
   const frame = ms => {
     raf = requestAnimationFrame(frame);
+    // 显卡手上还有两帧没画完：这一帧不画。Safari 的 WebGPU 不等显卡画完就要下一帧，一直塞给它，画面只会越来越滞后，也看不出跟不上
+    if (gpu.busy?.()) return;
     t0 ||= ms;
     const dt = ms - prev; prev = ms;
     // 跟不上就降一档画布，再不行降光点。降了也没变快的（低电量模式只给 30 帧）换回来，不再动
     if (tune && dt < 200) {
-      slow = lerp(slow || dt, dt, .05);
-      if (++n > 50 && slow > 23) {
-        const vain = was && slow > was * .93;
-        was = slow;
-        if (!few && (vain || scale < .55)) { few = NX; if (vain) scale = 1; size(); grid(Math.min(NX, 480)); }
-        else if (few) { if (vain) grid(few); tune = false; }
-        else { scale *= .8; size(); }
+      // 刚换档的头十帧常常卡一下，不算
+      if (++n > 10) slow = lerp(slow || dt, dt, .05);
+      if (n > 60 && (slow > 23 || tried.length)) {
+        // 试过的几档都记着：够快了就停在这一档；都试完了留最快的，差不多快就留画质好的（低电量模式怎么降都是 30 帧，会回到原样）
+        tried.push([slow, scale, NX]);
+        if (slow <= 23) tune = false;
+        else if (scale > .55) { scale *= .8; size(); }
+        else if (tried.at(-2)?.[2] === NX && NX > 480) grid(480);
+        else { const [, k, dots] = tried.reduce((a, b) => b[0] < a[0] * .93 ? b : a); scale = k; grid(dots); size(); tune = false; }
         n = 0; slow = 0;
       }
     }
@@ -271,5 +283,6 @@ export default async function reel(root, fail) {
   let again = 0;
   new ResizeObserver(() => { clearTimeout(again); again = setTimeout(() => alive && measure(), 80); }).observe(document.body);
   new IntersectionObserver(l => { cancelAnimationFrame(raf); raf = 0; if (alive && l.at(-1).isIntersecting) { prev = performance.now(); n = 0; raf = requestAnimationFrame(frame); } }).observe(stage);
+  clearTimeout(late);
   root.classList.add('ready');
 }

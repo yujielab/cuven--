@@ -12,7 +12,7 @@
   const bar = $('#bar'), scenes = $$('[data-scene]').map(el => ({ el, kind: el.dataset.scene, last: {} }));
   const darks = $$('[data-dark],.portal').map(el => ({ el, wide: el.classList.contains('portal') })), parts = $$('.bar-links a[href^="#"]').map(a => ({ a, el: $(a.hash) }));
   // 浏览器认得滚动时间线的话，开场的淡出、标题的浮动写在 CSS 里，这里不管
-  const native = CSS.supports('animation-timeline: scroll()');
+  const native = !calm.matches && CSS.supports('animation-timeline: scroll()');
   let vh = innerHeight, nav = 52, tick = 0;
   const top = el => el.getBoundingClientRect().top + scrollY;
   function measure() {
@@ -59,7 +59,15 @@
   const reel = $('[data-reel]'), root = document.documentElement;
   if (reel && !calm.matches && !save && (navigator.gpu || document.createElement('canvas').getContext('webgl2'))) {
     root.classList.add('gl');
-    const back = e => { if (e) console.warn('reel', e); root.classList.remove('gl'); };
+    // 换回那扇窗：页面一下矮了五屏，正看着的把窗挪到眼前，已经滑过去的留在原处
+    const back = e => {
+      if (e) console.warn('reel', e);
+      const box = reel.getBoundingClientRect(), next = $('.stats'), was = next.getBoundingClientRect().top;
+      root.style.overflowAnchor = 'none'; root.classList.remove('gl');
+      const by = box.bottom <= 0 ? next.getBoundingClientRect().top - was : box.top < 0 ? $('.lens').getBoundingClientRect().top - nav - 24 : 0;
+      if (by) scrollBy({ top: by, behavior: 'instant' });
+      requestAnimationFrame(() => requestAnimationFrame(() => { root.style.overflowAnchor = ''; }));
+    };
     const soon = new IntersectionObserver(l => { if (l.some(e => e.isIntersecting)) { soon.disconnect(); import('/reel.js').then(m => m.default(reel, back)).catch(back); } }, { rootMargin: '220% 0px' });
     soon.observe(reel);
   }
