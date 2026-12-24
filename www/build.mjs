@@ -30,6 +30,11 @@ export function build() {
   const put = (a, b) => { if (page.split(a).length !== 2) throw new Error('页面里没有、或者不止一处：' + a); page = page.replace(a, () => b); };
   // 行尾的全角标点占一整格、墨只在左边一点，居中的字看着就往左偏半个字：让它挂到外面，不算进宽度
   page = page.replace(/([，。、；：！？])(?=\s*(?:<br\b|<\/h[123]>|<\/p>))/g, '<span class="hang">$1</span>');
+  // 脚注：正文里写 <!--n:名字-->，按出现的先后编号，下面那一排也照这个次序排
+  const order = [], notes = new Map([...page.matchAll(/<li data-n="(\w+)">([\s\S]*?)<\/li>/g)].map(m => [m[1], m[2]]));
+  page = page.replace(/<!--n:(\w+)-->/g, (_, k) => { if (!notes.has(k)) throw new Error('没有这条脚注：' + k); if (!order.includes(k)) order.push(k); const i = order.indexOf(k) + 1; return `<a class="note" href="#n${i}" aria-label="脚注 ${i}">${i}</a>`; });
+  for (const k of notes.keys()) if (!order.includes(k)) throw new Error('这条脚注没有人用：' + k);
+  page = page.replace(/(<ol class="notes">)[\s\S]*?(<\/ol>)/, (_, a, b) => a + order.map((k, i) => `<li id="n${i + 1}">${notes.get(k)}</li>`).join('') + b);
   put('/*CSS*/', css);
   put('<!--MARK-->', mark);
   put('<!--HERO-->', rd('hero.html').trim());

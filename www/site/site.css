@@ -119,6 +119,7 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
 /* 视频角上的播放钮：外面一圈是进度 */
 .ctl{position:absolute;z-index:3;right:20px;bottom:20px;width:44px;height:44px;border-radius:50%;color:#fff;background:rgba(66,66,69,.62);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);opacity:0;transition:opacity .3s,background-color .2s}
 .ctl.ready{opacity:1}
+.ctl:not(.ready){visibility:hidden}
 .ctl:hover{background:rgba(66,66,69,.86)}
 .stage .ctl{bottom:auto;top:26px;right:max(28px,env(safe-area-inset-right))}
 .ctl svg{width:44px;height:44px}
@@ -209,6 +210,7 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
 .why .gpu{overflow:hidden;background:#000;--mute:#a1a1a6}
 .why .gpu::after{content:"";position:absolute;top:40px;right:36px;width:112px;height:112px;background:linear-gradient(90deg,#000 2.5px,transparent 0) 0 0/11.45px 11.45px,linear-gradient(#000 2.5px,transparent 0) 0 0/11.45px 11.45px,linear-gradient(135deg,#0a2bff,#2f8bff 55%,#9fd4ff)}
 .why .gpu strong,.why .gpu b{color:#f5f5f7}
+@media (min-width:735px) and (max-width:1240px){.why .gpu strong{font-size:64px!important}.why .gpu::after{top:36px!important;right:28px!important;width:88px!important;height:88px!important;background-size:9px 9px,9px 9px,auto!important}}
 .why .opus{background:linear-gradient(120deg,#2a1470,#6a35e8 58%,#a97bff);color:#fff;--mute:rgba(255,255,255,.88)}
 .why .opus b{color:#fff}
 .why .opus strong small:only-child{font-size:104px;line-height:1.1}
@@ -237,12 +239,19 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
 .why .back strong small:only-child{display:block;font-size:64px;line-height:84px;color:#fff}
 .why .back p{max-width:660px;font-size:17px;line-height:31px;text-wrap:balance}
 .why .back b{color:#fff}
+.why .back .dare{margin-top:26px;color:#fff;font-size:21px;line-height:34px;font-weight:600}
+.why .back ul{display:grid;grid-template-columns:repeat(3,1fr);gap:44px 48px;width:100%;margin-top:14px;padding-top:52px;border-top:1px solid rgba(255,255,255,.2);text-align:left}
+.why .back ul li{grid-column:auto;display:block;min-height:0;padding:0;border-radius:0;background:none}
+.why .back ul b,.why .back ul span{display:block}
+.why .back ul b{font-size:19px;line-height:30px;font-weight:600}
+.why .back ul span{margin-top:8px;color:var(--mute);font-size:15.5px;line-height:27px;font-weight:500;text-wrap:pretty}
 .why-end{margin-top:52px;padding:0 24px;color:var(--mute);font-size:17px;line-height:30px;text-align:center;text-wrap:balance}
 .doors{max-width:1240px;margin:0 auto;padding:0 20px 20px;display:grid;gap:20px}
 .door{border-radius:28px;background:var(--mist);overflow:hidden}
 .door h2{font-size:45px;line-height:58px;font-weight:600}
 .door p{margin-top:16px;font-size:17.5px;line-height:30px}
-.door .door-go{display:flex;flex-wrap:wrap;align-items:center;gap:14px 26px;margin-top:28px;font-size:16px}
+.door .door .door-note{margin-top:14px;color:var(--mute);font-size:13.5px;line-height:22px}
+.door-go{display:flex;flex-wrap:wrap;align-items:center;gap:14px 26px;margin-top:28px;font-size:16px}
 .door.get{display:grid;grid-template-columns:1fr auto;align-items:center;gap:40px;padding:96px 110px}
 .door.get>div{max-width:520px}
 .door.get img{width:340px;height:340px;border-radius:76px;box-shadow:0 40px 80px rgba(10,43,255,.28)}
@@ -271,7 +280,7 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
 .theater::backdrop{background:#000}
 .theater[open]{display:grid;place-items:center;animation:in .4s var(--ease)}
 .theater video{width:100%;height:100%;max-height:100dvh;object-fit:contain}
-.shut{position:fixed;z-index:2;top:max(16px,env(safe-area-inset-top));left:max(16px,env(safe-area-inset-left));width:40px;height:40px;border-radius:50%;background:rgba(66,66,69,.72);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.shut{position:fixed;z-index:2;top:max(16px,env(safe-area-inset-top));right:max(16px,env(safe-area-inset-right));width:40px;height:40px;border-radius:50%;background:rgba(66,66,69,.72);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
 .shut svg{width:14px;height:14px;margin:auto;stroke:#fff;stroke-width:2;stroke-linecap:round}
 @keyframes in{from{opacity:0}}
 
@@ -319,6 +328,7 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
   .why>li.back{padding:76px 32px 72px}
   .why .back strong small:only-child{font-size:50px;line-height:68px}
   .why .back p{font-size:16px;line-height:28px}
+  .why .back ul{grid-template-columns:repeat(2,1fr);gap:34px 36px;padding-top:40px}
   .why>li:nth-child(1),.why>li:nth-child(4){min-height:300px}
   .why>.all{gap:22px 36px}
   .why .all ul{grid-template-columns:repeat(2,1fr);gap:26px 36px;margin-top:10px;padding-top:28px}
@@ -397,7 +407,7 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
   .values{padding-top:92px}
   .price{padding-top:0;padding-bottom:84px}
   .tech-mid.last{margin-top:110px}
-  .lens{width:calc(100% - 24px);margin-top:30px}
+  .lens{width:min(100% - 24px,(100svh - 110px)*1.3333);margin-top:30px}
   .lens-view{aspect-ratio:4/3;border-radius:24px}
   .tech .lens .lens-sub{font-size:16px;line-height:24px}
   .lens-eye::after{left:-19px;top:-19px;width:38px;height:38px}
@@ -411,6 +421,10 @@ figcaption{width:80%;margin-top:26px;color:var(--mute);font-size:15px;line-heigh
   .why>li.back{padding:56px 24px 52px;gap:20px}
   .why .back strong small:only-child{font-size:clamp(34px,9.6vw,44px);line-height:1.36}
   .why .back p{font-size:14.5px;line-height:25px}
+  .why .back .dare{margin-top:10px;font-size:17px;line-height:28px}
+  .why .back ul{grid-template-columns:1fr;gap:24px;margin-top:4px;padding-top:32px}
+  .why .back ul b{font-size:16.5px;line-height:26px}
+  .why .back ul span{margin-top:4px;font-size:14px;line-height:24px}
   .why .all ul{grid-template-columns:1fr;gap:20px;margin-top:4px;padding-top:24px}
   .why .all li{position:relative;padding-left:48px}
   .why .all svg{position:absolute;left:0;top:9px;margin:0}
