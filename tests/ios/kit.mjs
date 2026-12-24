@@ -175,17 +175,18 @@ export default ({ read, code, cut, ok, swift }) => {
                SpotlightEntry(id: "cuven://series/0?p=b", isMovie: false, title: "琅琊榜", year: 2015)]
     let sys = FakeSystem(), mark = Counter()
     let i = SpotlightIndex.shared
-    i.door = SpotlightDoor(put: { await sys.put($0) }, drop: { await sys.drop($0) }, wipe: { await sys.wipe() }, picture: { mark.has.contains($0.absoluteString) ? Data([1]) : nil })
+    i.door = SpotlightDoor(put: { await sys.put($0) }, drop: { await sys.drop($0) }, wipe: { await sys.wipe() }, count: { await sys.count() }, hold: { mark.holding += 1; return { mark.holding -= 1 } }, listen: { mark.listens += 1 },
+                           picture: { mark.has.contains($0.absoluteString) ? Data([1]) : nil })
     var version = 0, ready = false
     func done() async { for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }; await i.job?.value }
     typealias Now = (key: String, list: @MainActor () -> [SpotlightEntry])
     i.attach(user: "u1") { () -> Now? in ready ? Now(key: "\\(version)", list: { lib }) : nil }
-    await done()
+    try? await Task.sleep(nanoseconds: 40_000_000)
     same(await sys.log, [], "片库还没读齐：不动")
     ready = true
-    i.changed(after: 1); i.changed(after: 1)
     await done()
-    same(await sys.log, ["wipe", "put 2"], "头一次：清干净，全交上去")
+    same(await sys.log, ["wipe", "put 2"], "不用谁再来叫：片库一到就清干净、全交上去")
+    ok(mark.holding == 0 && mark.listens == 1, "做的时候多要一会儿后台时间，做完就还；听着系统要不要重来")
     i.changed(after: 1)
     await done()
     same(await sys.log.count, 2, "没变：什么都不做")
@@ -210,6 +211,22 @@ export default ({ read, code, cut, ok, swift }) => {
     for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }
     await j.job?.value
     same(await sys.log.last, "put 1", "重开 App：没变的不重交")
+    // 恢复备份、系统重建了索引：记着交过，系统那边却没有了
+    await sys.forget(); SpotlightIndex.shared = SpotlightIndex()
+    let k = SpotlightIndex.shared; k.door = i.door
+    k.attach(user: "u1") { () -> Now? in Now(key: "9", list: { lib }) }
+    for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }; await k.job?.value
+    same([await sys.log.last, "\\(await sys.have.count)"], ["put 2", "2"], "打开时问系统一声还有几部：没有了的从头交")
+    k.forgotten(["cuven://movie/3?p=c"]); for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }; await k.job?.value; same(await sys.log.last, "put 1", "系统说这一部要重来：只交这一部")
+    k.forgotten(nil); for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }; await k.job?.value; same(await sys.log.last, "put 2", "说全部要重来：全部")
+    // 打开几秒就走：排着的马上做
+    let more = lib + [SpotlightEntry(id: "cuven://movie/5?p=e", isMovie: true, title: "Alien", year: 1979)]
+    k.attach(user: "u1") { () -> Now? in Now(key: "10", list: { more }) }; k.changed(after: 1e6); k.leaving(); await k.job?.value; same(await sys.have.count, 3, "退到后台：不等，马上放进去")
+    // 一批里有一部系统不收：别的照样放进去；一部都不收：过一会儿再来，不记成放过了
+    let bad = (0..<30).map { SpotlightEntry(id: "x\\($0)", isMovie: true, title: $0 == 12 ? "坏的" : "好的\\($0)") }
+    k.attach(user: "u1") { () -> Now? in Now(key: "11", list: { bad }) }; k.leaving(); await k.job?.value; same(await sys.have.keys.filter { $0.hasPrefix("x") }.count, 20, "三十部里一部不收：那一小份以外的都放进去了")
+    await sys.shut(true); let good = bad.filter { $0.title != "坏的" } + lib; k.attach(user: "u1") { () -> Now? in Now(key: "12", list: { good }) }; k.leaving(); await k.job?.value; ok(k.done.isEmpty, "一部都不收：没算做完")
+    await sys.shut(false); for _ in 0..<90 { try? await Task.sleep(nanoseconds: 2_000_000) }; await k.job?.value; same([k.done, "\\(await sys.have.count)"], ["12", "31"], "过一会儿自己再来，这回全了")
     // 换了人
     j.attach(user: "u2") { () -> Now? in Now(key: "1", list: { [SpotlightEntry(id: "z", isMovie: true, title: "别人的")] }) }
     await j.job?.value
@@ -254,14 +271,18 @@ enum Box {
         OfflineArt.move(to: art)
     }
 }
-final class Counter: @unchecked Sendable { var has = Set<String>() }
+final class Counter: @unchecked Sendable { var has = Set<String>(), holding = 0, listens = 0 }
 actor FakeSystem {
-    var log: [String] = [], have: [String: Bool] = [:], pause: UInt64 = 0
+    var log: [String] = [], have: [String: Bool] = [:], pause: UInt64 = 0, isShut = false
     func slow() { pause = 5_000_000 }
-    func put(_ l: [(entry: SpotlightEntry, poster: Data?)]) async -> Bool {
+    func shut(_ on: Bool) { isShut = on }
+    func forget() { have = [:] }
+    func count() -> Int? { have.count }
+    func put(_ l: [(entry: SpotlightEntry, poster: Data?)]) async -> String? {
         if pause > 0 { try? await Task.sleep(nanoseconds: pause) }
+        if isShut || l.contains(where: { $0.entry.title == "坏的" }) { return "CSIndexErrorDomain -1" }
         for x in l { have[x.entry.id] = x.poster != nil }
-        log.append("put \\(l.count)"); return true
+        log.append("put \\(l.count)"); return nil
     }
     func drop(_ l: [String]) -> Bool { for i in l { have[i] = nil }; log.append("drop \\(l.count)"); return true }
     func wipe() -> Bool { have = [:]; log.append("wipe"); return true }

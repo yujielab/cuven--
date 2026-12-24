@@ -484,6 +484,8 @@ struct RootView: View {
                 PGSText.appBackground()
                 // 小组件接着显示刚才看到哪
                 WidgetExport.shared.flush()
+                // 还没放进系统搜索的，趁这会儿放
+                SpotlightIndex.shared.leaving()
             }
         }
     }
