@@ -53,6 +53,15 @@
   addEventListener('resize', () => { clearTimeout(again); again = setTimeout(measure, 60); });
   measure();
 
+  // ── 技术那章的实时 3D：显卡接口开得起来才换上（reel.js 快滚到时才取），出了岔子换回下面那扇窗
+  const reel = $('[data-reel]'), root = document.documentElement;
+  if (reel && !calm.matches && !save && (navigator.gpu || document.createElement('canvas').getContext('webgl2'))) {
+    root.classList.add('gl');
+    const back = e => { if (e) console.warn('reel', e); root.classList.remove('gl'); };
+    const soon = new IntersectionObserver(l => { if (l.some(e => e.isIntersecting)) { soon.disconnect(); import('/reel.js').then(m => m.default(reel, back)).catch(back); } }, { rootMargin: '220% 0px' });
+    soon.observe(reel);
+  }
+
   // ── 技术那章的窗：鼠标（手指）当作头和眼睛。画面在玻璃后面跟着走，字幕浮在前面反着走；盯着人，景就虚，盯着景，人就虚
   for (const el of calm.matches ? [] : $$('[data-lens]')) {
     const view = $('.lens-view', el), WHO = [.29, .57], MOON = [.665, .345];
@@ -122,7 +131,7 @@
     if (calm.matches || save) c.ctl.classList.add('ready');
   }
   // 认得 HEVC 十比特的给那一份：一半大小，暗处的过渡也更匀；放不出来的换回 H.264
-  const FINE = false && !!document.createElement('video').canPlayType('video/mp4; codecs="hvc1.2.4.L123.B0"');
+  const FINE = !!document.createElement('video').canPlayType('video/mp4; codecs="hvc1.2.4.L123.B0"');
   function load(c) { if (!c.v.src || c.v.error) { c.v.src = `/clip/${c.name}${FINE && !c.plain ? '-h' : ''}.mp4`; c.v.load(); } }
   function ring(c) { cancelAnimationFrame(c.tick); if (c.v.paused) return; c.ctl.style.setProperty('--t', clamp(c.v.currentTime / (c.v.duration || 1))); c.tick = requestAnimationFrame(() => ring(c)); }
   const auto = () => !calm.matches && !save;

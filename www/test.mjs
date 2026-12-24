@@ -33,6 +33,8 @@ const get = (p, headers = {}, init = {}) => mf.dispatchFetch((p.startsWith('http
   t('允许收录', [/name="robots" content="index,follow/.test(s), /rel="canonical" href="https:\/\/www\.cuven\.us\/"/.test(s)], [true, true]);
   t('安全的几条', ['strict-transport-security', 'x-content-type-options', 'content-security-policy'].map(h => !!r.headers.get(h)), [true, true, true]);
   t('脚本', (await get('/site.js')).headers.get('content-type'), 'text/javascript; charset=utf-8');
+  { const x = await get('/reel.js'), js = await x.text(); t('实时 3D 的脚本：两种着色器都在', [x.headers.get('content-type'), js.includes('fn window('), js.includes('#version 300 es'), js.includes('/*SHADERS*/')], ['text/javascript; charset=utf-8', true, true, false]); }
+  { const n = [...s.matchAll(/href="#n(\d+)"/g)].map(m => +m[1]), first = [...new Set(n)], ids = [...s.matchAll(/<li id="n(\d+)"/g)].map(m => +m[1]); t('脚注按出现的先后编号，一条不多一条不少', [first, ids, s.includes('<!--n:'), s.includes('data-n=')], [first.map((_, i) => i + 1), first, false, false]); }
   for (const k of Object.keys(FILMS)) { const f = await get('/films/' + k), x = await f.text(); t('影片页 ' + k, [f.status, x.includes(`/film/${FILMS[k].at}/master.m3u8`), JSON.parse(/ld\+json">([\s\S]*?)<\/script>/.exec(x)[1])['@graph'][1]['@type']], [200, true, 'VideoObject']); }
   const lost = await get('/nope'); t('没有的地址', [lost.status, (await lost.text()).includes('noindex')], [404, true]);
   t('只读', (await get('/', {}, { method: 'POST' })).status, 405);

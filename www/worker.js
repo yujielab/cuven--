@@ -6,6 +6,7 @@
 // 说明见 www/README.md；文件由 www/build.mjs 拼好再传。
 import PAGE from './index.html';
 import JS from './site.txt';
+import REEL from './reel.txt';
 import FILM_MAX from './film-max.html';
 import FILM_CLOUD from './film-cloud.html';
 import SITEMAP from './sitemap.xml';
@@ -60,6 +61,7 @@ async function route(req, env, ctx) {
     case '/': return page(PAGE);
     case '/index.html': return Response.redirect(SITE + '/', 301);
     case '/site.js': return text(JS, 'text/javascript', 600);
+    case '/reel.js': return text(REEL, 'text/javascript', 600);
     case '/films/max': return page(FILM_MAX);
     case '/films/cloud': return page(FILM_CLOUD);
     case '/robots.txt': return text(`User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`, 'text/plain', 3600);

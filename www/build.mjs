@@ -1,5 +1,6 @@
 // 拼好要传上去的几个文件：node www/build.mjs <输出文件夹>
 // 页面里的样式、结构化信息（给搜索引擎）、字标、开场大图在这里填进去；影片页和站点地图也从这里出。
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,14 +63,19 @@ ${Object.entries(FILMS).map(([k, f]) => `<url><loc>${SITE}/films/${k}</loc><vide
 </urlset>
 `;
   const js = rd('site.js');
+  // 实时 3D：着色器塞进脚本里。GLSL 那份是从 WGSL 翻的，两边不是同一版就不让传
+  const wgsl = rd('reel.wgsl'), { of, ...gl } = JSON.parse(rd('reel.gl.json'));
+  if (of !== crypto.createHash('sha256').update(wgsl).digest('hex').slice(0, 16)) throw new Error('reel.wgsl 改过了，先跑 node www/tools/glsl.mjs');
+  const slim = wgsl.replace(/\/\/.*$/gm, '').replace(/\s*\n\s*/g, '\n').replace(/ ?([=+*\/<>?:,;(){}]) ?/g, '$1').replace(/\n+/g, '\n').trim();
+  const reel = rd('reel.js').replace('/*SHADERS*/null', () => JSON.stringify({ wgsl: slim, gl }));
   for (const f of Object.values(FILMS)) if (!js.includes(`'${f.at}'`) || !page.includes(`/film/${f.at}/poster.webp" width`)) throw new Error('site.js、index.html 里的影片名字没跟着换：' + f.at);
-  return { 'worker.js': fs.readFileSync(path.join(here, 'worker.js'), 'utf8'), 'index.html': page, 'site.txt': js, 'film-max.html': watch('max'), 'film-cloud.html': watch('cloud'), 'sitemap.xml': map };
+  return { 'worker.js': fs.readFileSync(path.join(here, 'worker.js'), 'utf8'), 'index.html': page, 'site.txt': js, 'reel.txt': reel, 'film-max.html': watch('max'), 'film-cloud.html': watch('cloud'), 'sitemap.xml': map };
 }
 
 /** 页面里用到的每一个桶里的文件（上线前核对桶里有没有） */
 export function wants() {
   const page = rd('index.html') + rd('hero.html'), names = new Set([...page.matchAll(/data-clip="(\w+)"/g)].map(m => m[1]));
-  return [...[...names].flatMap(n => [`clip/${n}.mp4`, `clip/${n}.webp`]), ...[...page.matchAll(/\/(img\/[\w.-]+)/g)].map(m => m[1]), 'img/og-1.jpg',
+  return [...[...names].flatMap(n => [`clip/${n}.mp4`, `clip/${n}-h.mp4`, `clip/${n}.webp`]), ...[...rd('reel.js').matchAll(/'(win-[\w.-]+)'/g)].map(m => 'img/' + m[1]), ...[...page.matchAll(/\/(img\/[\w.-]+)/g)].map(m => m[1]), 'img/og-1.jpg',
     ...Object.values(FILMS).flatMap(f => ['master.m3u8', 'film.mp4', 'poster.webp'].map(x => `film/${f.at}/${x}`))].filter((x, i, l) => l.indexOf(x) === i);
 }
 
