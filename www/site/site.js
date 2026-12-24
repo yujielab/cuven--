@@ -10,7 +10,7 @@
 
   // ── 随滚动走的几处：位置只在版面变了的时候量一次，滚动时只算数
   const bar = $('#bar'), scenes = $$('[data-scene]').map(el => ({ el, kind: el.dataset.scene, last: {} }));
-  const darks = $$('[data-dark],.portal').map(el => ({ el, wide: el.classList.contains('portal') })), parts = $$('.bar-links a[href^="#"]').map(a => ({ a, el: $(a.hash) }));
+  const darks = $$('[data-dark],.portal:not(.light)').map(el => ({ el, wide: el.classList.contains('portal') })), parts = $$('.bar-links a[href^="#"]').map(a => ({ a, el: $(a.hash) }));
   // 浏览器认得滚动时间线的话，开场的淡出、标题的浮动写在 CSS 里，这里不管
   const native = !calm.matches && CSS.supports('animation-timeline: scroll()');
   let vh = innerHeight, nav = 52, tick = 0;
@@ -131,7 +131,7 @@
   const clips = new Map();
   /** 有的片子横着、竖着各拍了一版（data-tall）：放它的那一格是竖的，就放竖的那一版。文件名后面多一个 -t */
   for (const v of $$('video.clip')) {
-    const box = v.parentElement, c = { v, box, seen: 0, by: false, get name() { return v.dataset.clip + ('tall' in v.dataset && box.clientHeight > box.clientWidth ? '-t' : ''); } };
+    const box = v.parentElement, c = { v, box, seen: 0, by: false, get name() { return v.dataset.clip + ('tall' in v.dataset && box.clientHeight > box.clientWidth * .95 ? '-t' : ''); } };
     if (v.dataset.at) box.style.setProperty('--at', v.dataset.at);
     c.cover = Object.assign(new Image(), { className: 'cover', alt: '', decoding: 'async', loading: 'lazy' });
     c.cover.src = `/clip/${c.was = c.name}.webp`;

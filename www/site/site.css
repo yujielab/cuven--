@@ -102,6 +102,12 @@ br.s{display:none}
 .portal{view-timeline:--in block;view-timeline-inset:var(--nav) 0}
 .title{position:relative;z-index:2;margin-top:calc((100svh - var(--nav))*-.42);padding:0 var(--gut) 92svh;align-items:center;color:#fff;text-align:center;pointer-events:none;transform:translate3d(0,calc(var(--rise,0)*30svh),0)}
 .title a{pointer-events:auto}
+/* 白底的一章：不把字压在画面上。大标题先说完，下面白页上只有那台机器（类名写两遍：手机那一档里的也要盖过去） */
+.portal.light{display:flex;flex-direction:column;background:#fff}
+.light.light .title{order:1;margin:0;padding:var(--g6) var(--gut) var(--g3);color:var(--ink);animation:none;transform:none}
+.light.light .stage{order:2;position:relative;top:0;height:auto;min-height:0;aspect-ratio:16/9;max-height:calc(100svh - var(--nav));background:#fff}
+.light .shade{display:none}
+.light .stage video,.light .stage .cover{object-fit:contain}
 .eyebrow{font-size:20px;line-height:27px;font-weight:600}
 .title h2,.head h2,.tech-head h2{font-size:var(--big);line-height:var(--big-lh);font-weight:600;text-wrap:balance}
 .eyebrow+h2{--up:var(--g1)}
@@ -500,6 +506,8 @@ html:not(.gl) .made{display:none}
   .shade{display:none}
   .title{order:1;margin:0;padding:var(--g6) var(--gut) var(--g4);color:var(--ink);transform:none}
   .title .pill.glass{background:var(--ink)}
+  .light.light .stage{aspect-ratio:1}
+  .light .stage video,.light .stage .cover{object-fit:cover}
   .copy p,.lead{font-size:16px;line-height:24px}
   .head h2.mid{font-size:clamp(25px,7vw,34px);line-height:1.2}
   .ctl{right:14px;bottom:14px}
