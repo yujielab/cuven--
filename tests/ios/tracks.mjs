@@ -69,6 +69,14 @@ ${cut(code('Cuven/External/ExternalText.swift'), 'static func isDual(')}
   const check = cut(skip, 'func check(');
   ok(/bool\(forKey: Self\.autoKey\), !WatchParty\.shared\.inRoom/.test(check) && check.indexOf('isInPictureInPicture') < check.indexOf('auto.skip'), '一起看里不自己跳；看不见「返回片头」的地方也不跳');
 
+  // 小窗里放着、点了别的又不要了：小窗里那一部是哪种、从哪儿来的都换回来
+  const begin = cut(player, 'private func begin('), drop = cut(player, 'private func cancelLoading(');
+  ok(begin.indexOf('aside = (cur.path, external, source') > 0 && begin.indexOf('aside = (cur.path') < begin.indexOf('external = ExternalPath.isExternal(req.path)'), '点了别的：清掉以前先留着');
+  ok(drop.indexOf('(external, source, serverConvert, bypassPrecache) = ') > 0 && drop.indexOf('trackWatch.follow(') < drop.indexOf('observe(item)') && drop.indexOf('PlayerSkip.shared.follow(') < drop.indexOf('observe(item)'), '不要了：换回来再接着看它');
+  ok(/aside = nil/.test(cut(player, 'private func show(')), '换上了就不留');
+  // 靠手上存着的放到片尾、那会儿没有网：下一集、下一季等网回来再问
+  ok(/prefetchTask == nil, asks\(next\.path\)/.test(player) && /seasonAsked != cur\.path, asks\(cur\.path\)/.test(player), '没有网时不问，不然网回来也不再问');
+
   // 被别的设备遥控着：正在换片、重新接的那一会儿里说的也算数，不动手上马上要换掉的那一部
   swift.push([null, `
     let c = Remote()
@@ -95,12 +103,17 @@ ${cut(code('Cuven/External/ExternalText.swift'), 'static func isDual(')}
     c.obey(.seek(600), from: "a"); same(c.player!.at, 600, "第二段在服务器上是另一个条目：说的就是这一段里的")
     now("ext:a/9"); (c.beganPath, c.observedItem) = ("ext:a/split", nil)
     c.obey(.seek(4000), from: "a"); same(c.resumeOverride, nil, "还不知道从哪一段放起的不管")
+    MaintenanceLock.shared.isUp = true
+    now("ext:a/1"); c.player!.timeControlStatus = .playing
+    c.obey(.pause, from: "a"); same(c.player!.timeControlStatus, .playing, "整屏锁着：遥控不听")
+    MaintenanceLock.shared.isUp = false
   `, `struct FilmPart { var before: Double }
 struct PlayRequest { var path: String, part: FilmPart? = nil }
 enum EmbyClient { enum RemoteOrder { case pause, resume, toggle, stop, seek(Double) } }
 enum ExternalPath { static func server(of p: String) -> String? { p.hasPrefix("ext:") ? String(p.dropFirst(4).prefix { $0 != "/" }) : nil } }
 @MainActor final class ExternalStore { static let shared = ExternalStore(); func isSplit(_ p: String) -> Bool { p.hasSuffix("split") } }
 @MainActor final class WatchParty { static let shared = WatchParty(); var inRoom = false }
+@MainActor final class MaintenanceLock { static let shared = MaintenanceLock(); var isUp = false }
 struct CMTime { static let zero = CMTime(seconds: 0, preferredTimescale: 1); var seconds: Double; init(seconds: Double, preferredTimescale: Int32) { self.seconds = seconds } }
 @MainActor final class Remote {
     final class Item { enum S { case unknown, readyToPlay, failed }; var status: S; init(_ s: S) { status = s } }

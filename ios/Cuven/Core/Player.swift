@@ -325,6 +325,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private weak var fallbackItem: AVPlayerItem?
     /// 现在这个 item 的片源（show() 时才换上）
     private var source: Source?
+    /// 小窗里放着一部、又点了别的：小窗里那一部是哪种、从哪儿来的先留着，点的那部不要了，照旧接着它（cancelLoading）
+    private var aside: (path: String, external: Bool, source: Source?, convert: Bool, bypass: Bool, picks: TrackPrefs.Picks?)?
 
     // MARK: 自动恢复的状态（每一集从头算：begin()）
 
@@ -495,6 +497,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 startedPlaying = true
                 trackPicks = nil                     // 音轨、字幕照人选的，不再对一遍
                 TrackMemory.shared.begin(trackKeys(cur))
+                // 点的那一部开头时都清掉了：断线怎么接、换的音轨字幕记不记、「跳过片头」，照小窗里这一部的来
+                if let k = aside, k.path == cur.path {
+                    (external, source, serverConvert, bypassPrecache) = (k.external, k.source, k.convert, k.bypass)
+                    if let p = k.picks { trackWatch.follow(item, p) }
+                }
+                if let p = player { PlayerSkip.shared.follow(p, item: item, path: cur.path) }
                 observe(item)
             }
         } else {
@@ -505,6 +513,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 开始准备一集（新点的，或者播完接着的下一集）
     private func begin(_ req: PlayRequest, tapped: Bool = false) {
         tapAt = Date()
+        if inPiP, let cur = current, player?.currentItem != nil {
+            // 连着点了几部：留着的还是小窗里那一部的
+            if aside?.path != cur.path { aside = (cur.path, external, source, serverConvert, bypassPrecache, trackPicks) }
+        } else {
+            aside = nil
+        }
         beganPath = req.path
         endedPath = nil
         startedPlaying = false
@@ -1124,6 +1138,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         if req.queue.isEmpty, let lq = lateQueue, lq.path == req.path { req.queue = lq.queue }
         lateQueue = nil
         pendingReroute = nil
+        aside = nil
         saveProgress()
         detachItem()
         videoWatch?.cancel()
@@ -1268,13 +1283,13 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         Telemetry.shared.count(.playSeconds, by: 5)
         // 连续剧放到最后一分钟：下一集的签名、入口、资料先问好（自动接下一集时少等几个来回；本来接下一集时也要问这几次）
         let dur = item.duration.seconds
-        if let next = current?.queue.first, autoplayNext || next.part != nil, prefetchTried != next.path, prefetchTask == nil,
+        if let next = current?.queue.first, autoplayNext || next.part != nil, prefetchTried != next.path, prefetchTask == nil, asks(next.path),
            // 片尾常常有一两分钟：人在片尾开头就点「下一集」时，也已经备好了
            dur.isFinite, dur > 0, t.isFinite, dur - t < min(150, dur / 4) {
             prefetchNext(next)
         }
         // 外接的剧放到这一季最后几分钟：看看后面还有没有一季
-        if autoplayNext, external, let cur = current, let sp = cur.seriesPath, cur.queue.isEmpty, seasonAsked != cur.path,
+        if autoplayNext, external, let cur = current, let sp = cur.seriesPath, cur.queue.isEmpty, seasonAsked != cur.path, asks(cur.path),
            dur.isFinite, dur > 0, t.isFinite, dur - t < 240, WatchParty.shared.phase != .watching {
             seasonAsked = cur.path
             queueNextSeason(after: sp, cur)
@@ -1285,6 +1300,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             plog("playing fine for a minute, recovery budget reset")
         }
         if dropped >= 12 { noteDrops(dropped, player: p) }
+    }
+
+    /// 这会儿问得到吗：没有网、靠手上存着的在放时先不问（问过一回就不再问了），网回来再说。「文件」里的文件夹不用网
+    private func asks(_ path: String) -> Bool {
+        NetworkAuto.shared.currentPath?.online != false || ExternalStore.shared.isInFolder(path)
     }
 
     /// 这一季放完了，服务器上还有下一季的：把它排在后面（从第一集起）
