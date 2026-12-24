@@ -1,0 +1,32 @@
+name: Spot
+options:
+  deploymentTarget:
+    iOS: "26.0"
+targets:
+  Spot:
+    type: application
+    platform: iOS
+    sources: [App.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: us.cuven.spot
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        SWIFT_VERSION: "5.0"
+  SpotTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [SpotTests.swift]
+    dependencies: [{ target: Spot }]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: us.cuven.spot.uitests
+        TEST_TARGET_NAME: Spot
+        SWIFT_VERSION: "5.0"
+schemes:
+  Spot:
+    build:
+      targets: { Spot: all, SpotTests: [test] }
+    test:
+      targets: [{ name: SpotTests }]
