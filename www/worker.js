@@ -17,7 +17,8 @@ const SAFE = {
   'strict-transport-security': 'max-age=31536000; includeSubDomains',
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'strict-origin-when-cross-origin',
-  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  // cloudflareinsights：Cloudflare 自带的访问统计（域名设置里开着，自己插进页面的）
+  'content-security-policy': "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 /** 小的整个存进边缘缓存；影片几十 MB，一次只要几秒的一段，直接从桶里取那一段 */
 const KEEP = 16e6;

@@ -6,7 +6,7 @@
   python3 -I www/deploy.py put                  拼好页面、传 Worker；还没接上域名时开着 workers.dev 的试看地址
   python3 -I www/deploy.py live                 www.cuven.us 和 cuven.us 换成它（cuven.us 只管跳到 www），关掉试看地址
   python3 -I www/deploy.py back                 www.cuven.us 换回以前的网页播放器（Worker steam，一直留着没动）
-  python3 -I www/deploy.py search               防火墙给搜索引擎放行（只放 www.cuven.us），再告诉 IndexNow 这一路的搜索引擎有新页面
+  python3 -I www/deploy.py search [文件夹]        防火墙给搜索引擎放行（只放 www.cuven.us；原来的规则存进文件夹），再告诉 IndexNow 这一路的搜索引擎有新页面
 
 令牌读环境变量 CLOUDFLARE_API_TOKEN（云端会话里由代理加上，不用设）。"""
 import concurrent.futures, hashlib, json, os, re, secrets, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid
@@ -17,9 +17,8 @@ HERE = os.path.dirname(os.path.abspath(__file__)); API = 'https://api.cloudflare
 CA = os.environ.get('SSL_CERT_FILE') or next((p for p in ('/root/.ccr/ca-bundle.crt',) if os.path.exists(p)), None); CTX = ssl.create_default_context(cafile=CA)
 UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15'
 KIND = {'mp4': 'video/mp4', 'm4s': 'video/mp4', 'm3u8': 'application/vnd.apple.mpegurl', 'webp': 'image/webp', 'jpg': 'image/jpeg', 'png': 'image/png', 'svg': 'image/svg+xml'}
-# 只放搜索引擎，不放 AI 爬虫（那一条照旧挡着）
-SEEKERS = ('Googlebot', 'bingbot', 'Baiduspider', 'Applebot', 'DuckDuckBot', 'YandexBot', 'Sogou', '360Spider')
-NOTE = 'www.cuven.us：让搜索引擎收录'
+# 防火墙那条规则里挡着的几家搜索引擎：只在 www.cuven.us 上放行，AI 爬虫照旧挡着
+SEEKERS = ('Googlebot', 'bingbot', 'Baiduspider', 'Applebot')
 
 
 class Stay(urllib.request.HTTPRedirectHandler):
@@ -128,10 +127,14 @@ def live():
 
 
 def search():
-    r = next(x for x in api('GET', Z + '/rulesets') if x['phase'] == 'http_request_firewall_custom' and x['kind'] == 'zone'); rules = api('GET', f"{Z}/rulesets/{r['id']}").get('rules', [])
-    if not any(x.get('description') == NOTE for x in rules):
-        rule = {'action': 'skip', 'action_parameters': {'ruleset': 'current'}, 'logging': {'enabled': True}, 'description': NOTE, 'enabled': True, 'expression': f'(http.host eq "{WWW}" and (' + ' or '.join(f'http.user_agent contains "{b}"' for b in SEEKERS) + '))'}
-        api('POST', f"{Z}/rulesets/{r['id']}/rules", {**rule, 'position': {'before': rules[0]['id']}} if rules else rule); time.sleep(12)
+    """整个域名有一条后台「AI Crawl Control」建的规则按名字挡爬虫。旁边不能再加规则（它带的自定义回应不在这档套餐里，一动整组就不给存），
+    所以就在它自己的条件后面写上例外。挡的范围不变，只是被挡的看到的是 Cloudflare 默认的 403 页"""
+    r = next(x for x in api('GET', Z + '/rulesets') if x['phase'] == 'http_request_firewall_custom' and x['kind'] == 'zone')
+    for x in api('GET', f"{Z}/rulesets/{r['id']}").get('rules', []):
+        if x['action'] != 'block' or 'Googlebot' not in x['expression'] or WWW in x['expression']: continue
+        old = os.path.join(tempfile.gettempdir() if len(sys.argv) < 3 else sys.argv[2], 'cuven-www-rule.json'); open(old, 'w', encoding='utf-8').write(json.dumps(x, ensure_ascii=False, indent=1)); print('原来那条存在', old)
+        api('PATCH', f"{Z}/rulesets/{r['id']}/rules/{x['id']}", {'action': 'block', 'description': x['description'], 'enabled': x['enabled'], 'ref': x['ref'],
+            'expression': f'({x["expression"]}) and not (http.host eq "{WWW}" and (' + ' or '.join(f'http.user_agent contains "{b}"' for b in SEEKERS) + '))'}); time.sleep(12)
     print('搜索引擎看到的', seen(), '\n别的子域名照旧', seen('share.cuven.us'))
     key = next(b['text'] for b in api('GET', W + '/settings')['bindings'] if b['name'] == 'INDEXNOW'); st, _, b = http('GET', f'https://{WWW}/{key}.txt', headers={'User-Agent': UA})
     if st != 200 or b.decode() != key: sys.exit('钥匙文件不对')

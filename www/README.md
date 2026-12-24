@@ -44,4 +44,5 @@ python3 -I www/deploy.py search               # 防火墙给搜索引擎放行�
 python3 -I www/deploy.py check
 ```
 
-整个 cuven.us 有一条防火墙规则（AI Crawl Control）挡着爬虫，里面也有 Googlebot、bingbot、百度、Applebot。`search` 在它前面加一条只管 `www.cuven.us` 的放行，别的子域名照旧挡着，AI 爬虫照旧挡着。
+整个 cuven.us 有一条防火墙规则（后台「AI Crawl Control」建的）按名字挡爬虫，里面也有 Googlebot、bingbot、百度、Applebot。`search` 在它的条件里写上例外：这四家在 `www.cuven.us` 上放行；别的子域名照旧挡着，AI 爬虫在哪儿都照旧挡着。
+以后在后台的 AI Crawl Control 里改设置，可能会把这条例外冲掉，再跑一次 `search` 就好。
