@@ -6,7 +6,7 @@ extension EmbyClient {
     func converted(_ stream: ExternalStream, sound: Int, at seconds: Double) async throws -> URL {
         guard let item = stream.item, let source = stream.source else { throw ExternalError.notFound }
         let from = seconds.isFinite ? min(max(seconds, 0), 10_000_000) : 0
-        guard let u = try await conversion(item, source, ["AudioStreamIndex": sound, "StartTimeTicks": Int64(from * 10_000_000)]) else {
+        guard let u = try await conversion(item, source, ["AudioStreamIndex": sound, "StartTimeTicks": Int64(from * 10_000_000)].merging(Self.limit(stream.cap)) { $1 }) else {
             throw ExternalError.unsupported(stream.container)
         }
         return Self.with(sound, u)

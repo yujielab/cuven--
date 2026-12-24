@@ -105,6 +105,11 @@ final class ExternalPlayback {
     /// 影片的内容还在网上，正请系统下到这台设备（true）；下完了、不等了（false）
     var onFetching: ((String, Bool) -> Void)?
 
+    /// 哪台服务器、哪条线路，在哪个网络上一秒只来得了几个字节（ease）。两小时里再放那上面的大片子，一打开就请它压小，不用又卡三回
+    private var slow: (server: String, base: String, net: String?, pace: Double, at: Date)?
+    /// 那台服务器答应压的一份，等播放器重新打开时来拿
+    private var granted: (path: String, cap: Int, master: URL, at: Date)?
+
     private init() { Task.detached(priority: .utility) { ExternalAhead.sweep() } }
 
     // MARK: 往前多读
@@ -265,7 +270,15 @@ final class ExternalPlayback {
             opened = try await ExternalShare.shared.open(path, name: name)
             if let warm { _ = await ExternalOnline.value(of: warm, within: 3) }
         }
-        if ahead, opened.stream.isList || opened.stream.url == nil || !["mkv", "webm", "mp4", "m4v", "mov"].contains(opened.stream.container.lowercased()) { throw ExternalError.cancelled }
+        if ahead, opened.stream.isList || opened.stream.url == nil || !["mkv", "webm", "mp4", "m4v", "mov"].contains(opened.stream.container.lowercased())
+            || cap(path, opened.stream) != nil { throw ExternalError.cancelled }
+        // 网速撑不住原画的：服务器刚答应压的那一份，或者这条线路刚才就撑不住这么大的
+        var eased: URL?
+        if kept == nil, !opened.stream.isList {
+            if let g = granted, g.path == path, Date().timeIntervalSince(g.at) < 30 { (eased, opened.stream.cap) = (g.master, g.cap) }
+            else if let c = cap(path, opened.stream), let u = (try? await opened.stream.convert?.eased(c)) ?? nil { (eased, opened.stream.cap) = (u, c) }
+            granted = nil
+        }
         let token = PrecacheServer.newToken()
         let s: Session
         var film: ExternalFilm?
@@ -273,7 +286,9 @@ final class ExternalPlayback {
         let online = opened.stream.subtitles.contains { $0.isOnline } || ExternalMore.shared.isExtra(path) || NetworkAuto.shared.currentPath?.online == false ? nil : ExternalStore.shared.online(path, opened)
         if kept != nil { online?.patience = 1.5 }
         if let online { ExternalNotes.recall(path, opened, online) }
-        if !convert, opened.stream.isList, let list = opened.stream.url {
+        if eased != nil {
+            Perf.log("external: asking the server for \(opened.stream.cap ?? 0) bps")
+        } else if !convert, opened.stream.isList, let list = opened.stream.url {
             if await Self.isPlaylist(list, opened) {
                 async let beside = ExternalSubtitles.prepare(opened.stream, files: opened.client == nil, inside: false, http: opened.http)
                 async let found = online?.lines(nil) ?? []
@@ -299,7 +314,8 @@ final class ExternalPlayback {
                         video: HLSVideoInfo(codecs: v.codecs, range: v.range, width: v.width, height: v.height, dvProfile: v.dvProfile),
                         converted: false, opened: opened)
         } else {
-            guard var master = try await opened.stream.master() else { throw ExternalError.unsupported(opened.stream.container) }
+            if eased == nil { eased = try await opened.stream.master() }
+            guard var master = eased else { throw ExternalError.unsupported(opened.stream.container) }
             // 首选的语言不是服务器挑的那条：直接要那一条，免得开了又换
             if let want = Self.preferred(opened.stream.sounds, now: EmbyClient.sound(in: master)), let c = opened.client,
                let other = try? await c.converted(opened.stream, sound: want, at: 0) { master = other }
@@ -334,6 +350,42 @@ final class ExternalPlayback {
 
     /// 正在放的这一份是怎么打开的（补问片头、章节时要；ExternalParts）
     func opened(_ path: String) -> ExternalStore.Opened? { sessions.filter { $0.path == path }.max { $0.used < $1.used }?.opened }
+
+    // MARK: 网速撑不住原画（ExternalEase）
+
+    /// 现在放的这一份，平均一秒要几个字节；从它那台服务器一共收了多少
+    func need(_ path: String) -> Double? { opened(path)?.stream.need }
+    func received(_ path: String) -> Int64? { opened(path)?.http.received }
+    /// 是不是请服务器压小了的
+    func isEased(_ path: String) -> Bool { opened(path)?.stream.cap != nil }
+
+    /// 压小了的那一份放不了：收掉它，往后也不压了，重新打开的是原来的
+    func uneased(_ path: String) {
+        slow = nil
+        granted = nil
+        for s in sessions where s.path == path { end(s) }
+    }
+
+    /// 正在放的这一部，一秒只来得了 pace 个字节：请那台服务器压小一点。答应了是 true，播放器从头重开，拿到的就是那一份；
+    /// 不让压、压了也没用、压完颜色不对的是 false，接着放原来的
+    func ease(_ path: String, pace: Double) async -> Bool {
+        guard let id = ExternalPath.server(of: path), let server = ExternalStore.shared.server(id), let s = sessions.filter({ $0.path == path }).max(by: { $0.used < $1.used }) else { return false }
+        slow = (id, server.base, ExternalStore.shared.trips.net, pace, Date())
+        guard let cap = cap(path, s.opened.stream) else { return false }
+        // 早早备好的下一集是照原画开的：到时候重新开
+        for o in sessions where o !== s && o !== reporting && ExternalPath.server(of: o.path) == id { end(o) }
+        guard let master = (try? await s.opened.stream.convert?.eased(cap)) ?? nil, sessions.contains(where: { $0 === s }) else { return false }
+        granted = (path, cap, master, Date())
+        return true
+    }
+
+    /// 这一份要请服务器压到多少；放得动的、压不了的是 nil。朋友分享来的走的是云端，不在这儿管
+    private func cap(_ path: String, _ f: ExternalStream) -> Int? {
+        guard ExternalEase.isOn, f.convert != nil, let slow, ExternalPath.server(of: path) == slow.server, let server = ExternalStore.shared.server(slow.server), server.kind.isMediaServer,
+              server.base == slow.base, ExternalStore.shared.trips.net == slow.net, Date().timeIntervalSince(slow.at) < 7200, !ExternalShare.shared.isBorrowed(path),
+              ExternalEase.keepsColor(server.kind, hdr: f.hdr), let need = f.need else { return nil }
+        return ExternalEase.cap(need: need, pace: slow.pace)
+    }
 
     // MARK: 换音轨（服务器转码的）
 

@@ -11,7 +11,9 @@ final class PrecacheServer: NSObject, @unchecked Sendable {
     func setUpstream(id: String, base: URL) {}
     func setOffline(id: String, _ on: Bool) {}
     static func newToken() -> String { "" }
-    func mount(_ reel: ReelService, token: String) {}
+    /// 刚挂上的那一份（tests/live.mjs 照播放器的样子来取）
+    nonisolated(unsafe) private(set) var reel: ReelService?
+    func mount(_ r: ReelService, token: String) { reel = r }
     func unmount(token: String) {}
     func start() async -> UInt16? { nil }
     func revalidate() async -> UInt16? { nil }

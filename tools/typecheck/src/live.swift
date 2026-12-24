@@ -40,6 +40,39 @@ import Observation
     }
 }
 
+/// 播放器那头：收下本机代理给的
+final class Sink: ReelReply, @unchecked Sendable {
+    var headOnly: Bool { false }
+    var range: String? { nil }
+    private(set) var code = 0, data = Data()
+    func begin(_ c: Int, type: String, length: Int64?, extra: String) async throws { code = c }
+    func write(_ d: Data) async throws { data += d }
+    func finish() async {}
+    func abort() { code = -1 }
+
+    static func get(_ rel: String) async -> Data {
+        // 列表里写的是「/e/<令牌>/…」，这里的令牌是空的
+        let s = Sink(), q = (rel.hasPrefix("/e//") ? String(rel.dropFirst(4)) : rel).split(separator: "?", maxSplits: 1).map(String.init)
+        await PrecacheServer.shared.reel?.respond(q[0], query: q.count > 1 ? q[1] : nil, s)
+        return s.code == 200 ? s.data : Data()
+    }
+    static func text(_ rel: String) async -> String { String(data: await get(rel), encoding: .utf8) ?? "" }
+
+    /// 照主列表放头几秒：写的码率，真的一秒多少 bit
+    static func play() async -> (said: Int, real: Double) {
+        let m = await text("master.m3u8"), said = m.components(separatedBy: "BANDWIDTH=").dropFirst().compactMap { Int($0.prefix { $0.isNumber }) }.max() ?? 0
+        guard let v = m.split(separator: "\n").last(where: { !$0.hasPrefix("#") }).map(String.init) else { return (said, 0) }
+        let l = await text(v).split(separator: "\n").map(String.init), dir = "/e//" + v.dropFirst(4).prefix { $0 != "?" }.split(separator: "/").dropLast().joined(separator: "/")
+        var bits = 0.0, sec = 0.0
+        for (i, x) in l.enumerated() where x.hasPrefix("#EXTINF:") && sec < 6 {
+            guard let u = l[(i + 1)...].first(where: { !$0.hasPrefix("#") }) else { break }
+            bits += Double(await get(u.hasPrefix("/") ? u : dir + "/" + u).count) * 8
+            sec += Double(x.dropFirst(8).prefix { $0 != "," }) ?? 0
+        }
+        return (said, sec > 0 ? bits / sec : 0)
+    }
+}
+
 @main struct Main {
     @MainActor static func main() async {
         setvbuf(stdout, nil, _IOLBF, 0)
@@ -75,6 +108,15 @@ import Observation
         T.ok(ExternalTwin.ranked(all, like: me).map(\.name) == ["A.1080p.WEB.mkv", "A.720p.mkv", "A.2160p.HDR10.mkv"], "画质一样的、低的在前，再到高的；另一个剪辑、连不上的不要", ExternalTwin.ranked(all, like: me).map(\.name))
         T.ok(ExternalTwin.ranked([t("B.1080p.mkv", 1260)], like: ExternalTwin(path: "me", name: "B.mkv", seconds: 1300)).count == 1, "分钟取整差出来的不算")
         T.ok(([.unreachable, .notFound, .noStream, .server(503)] as [ExternalError]).allSatisfy(ExternalTwin.helps), "这几样换一处放")
+        // 网速撑不住：一份 60 Mbps 的，一秒只来 4 MB
+        func s(_ p: String, _ n: String, _ mbps: Double?, _ sec: Double? = 7200, on: Bool = true) -> ExternalTwin { ExternalTwin(path: p, name: n, seconds: sec, reachable: on, size: mbps.map { Int64($0 * 125_000 * 7200) }) }
+        let heavy = s("ext:a/f/1", "A.2160p.REMUX.mkv", 60), light = [s("ext:a/f/2", "A.1080p.mkv", 20), s("ext:b/f/3", "A.720p.mkv", 5), s("ext:b/f/4", "A.2160p.WEB.mkv", 25), s("ext:b/f/5", "A.2160p.a.mkv", nil), s("ext:b/f/6", "A.480p.mkv", 1, 7900), s("ext:c/f/7", "A.1080p.BluRay.mkv", 10, on: false)]
+        T.ok(ExternalTwin.lighter(light, than: heavy, pace: 4e6).map(\.path) == ["ext:a/f/2", "ext:b/f/3"], "放得动的里规格高的在前；太大的、不知道多大的、另一个剪辑、连不上的不要", ExternalTwin.lighter(light, than: heavy, pace: 4e6).map(\.path))
+        T.ok(ExternalTwin.lighter(light + [s("/片库/A.2160p.mkv", "A.2160p.mkv", 40), s("/片库/B.2160p.mkv", "A.2160p.HDR.mkv", 80)], than: heavy, pace: 1e6).map(\.path) == ["ext:b/f/3", "/片库/A.2160p.mkv"], "片库里的不比现在大就算，排在一定放得动的后面")
+        T.ok(ExternalEase.cap(need: 7.5e6, pace: 4e6) == 20_000_000 && ExternalEase.cap(need: 7.5e6, pace: 1e6) == 6_000_000 && ExternalEase.cap(need: 7.5e6, pace: 1e4) == 1_000_000, "压到这个网速的七成半以内；再慢也有一档")
+        T.ok(ExternalEase.cap(need: 1e6, pace: 2e6) == nil && ExternalEase.cap(need: 1e6, pace: 1.1e6) == 5_000_000 && ExternalEase.cap(need: 1.5e5, pace: 1e5) == nil, "放得动的不压；少不了三成的不压")
+        T.ok(ExternalEase.pace(need: 100, played: 60, took: 80) == 75 && ExternalEase.pace(need: 100, played: 90, took: 80) == 95 && ExternalEase.pace(need: 100, played: -20, took: 80) == 50 && ExternalEase.pace(need: 100, played: 60, took: 80, jumped: true) == 50, "一秒来了多少")
+        T.ok(!ExternalEase.keepsColor(.emby, hdr: true) && !ExternalEase.keepsColor(.emby, hdr: nil) && ExternalEase.keepsColor(.emby, hdr: false) && ExternalEase.keepsColor(.jellyfin, hdr: true) && ExternalEase.keepsColor(.plex, hdr: true), "Emby 上的 HDR 不压")
         T.ok(([.server(429), .refused, .limited, .forbidden, .signIn, .denied, .blocked, .challenged, .unsupported("av1"), .cancelled, .untrusted("x"), .localNetworkDenied] as [ExternalError]).allSatisfy { !ExternalTwin.helps($0) } && !ExternalTwin.helps(nil), "服务器不让的不换")
     }
 
@@ -213,6 +255,44 @@ import Observation
         store.status[b.id] = .failed(.unreachable)
         ok(!store.hasTwin(path(film), series: nil, ExternalError.unreachable) && !store.hasTwin(path(e1), series: sp, ExternalError.unreachable), "那一处也连不上：没有")
         store.status[b.id] = .idle
+
+        // ── 网速撑不住原画：请服务器压小一点 ──
+        let still = ExternalPlayback.shared, kb8 = 1000 / 8.0
+        func item(_ n: String) async throws -> String { path(try await ta.items([("SearchTerm", n), ("IncludeItemTypes", "Movie")]).first?["Id"] as? String ?? "?") }
+        let big = try await item("Blade"), next = try await item("Remote"), hdr = try await item("流浪地球")
+        /// 开一遍（这里没有本机代理：到拼地址那一步才停，那一份已经开好了），回来的是压到多少
+        func open(_ p: String, fresh: Bool = true) async -> Int? { _ = try? await still.open(p, name: "x.mkv", fresh: fresh); return still.opened(p)?.stream.cap }
+        ok(await open(big) == nil && Int((still.need(big) ?? 0) / kb8 / 100) == 45, "原画：平均一秒 4.5 Mbps", still.need(big) as Any)
+        let need = still.need(big) ?? 1
+        ok(await !still.ease(big, pace: need * 1.5), "放得动的不压")
+        ok(await open(big) == nil, "照旧是原画")
+        ok(await still.ease(big, pace: need * 0.6), "一秒只来得了六成：服务器答应压小")
+        ok(await open(big) == 2_000_000, "重新打开就是压过的那一份", still.opened(big)?.stream.cap as Any)
+        let small = await Sink.play()
+        ok(small.said > 0 && small.said <= 2_600_000 && small.real > 100_000 && small.real < 3_000_000, "写着的、真给的都在两兆上下", small)
+        let from = await Sink.text("master.m3u8?t=8.000"), plain = await Sink.text("master.m3u8")
+        ok(from.contains("\n#EXT-X-START:TIME-OFFSET=8.000\n") && !plain.contains("EXT-X-START"), "接着放的：主列表叫播放器从那儿起，服务器不用先转一遍开头", from.prefix(300))
+        if let n = still.opened(big)?.stream.sounds.first?.index {
+            ok(await still.choose(big, sound: n, at: 4) && still.opened(big)?.stream.cap == 2_000_000, "换音轨")
+            let again = await Sink.play()
+            ok(again.said > 0 && again.said <= 2_600_000 && again.real < 3_000_000, "换了音轨还是压过的", again)
+        }
+        ok(await still.ease(big, pace: 2_000_000 / 8 * 0.6), "还是卡：再压一档")
+        ok(await open(big) == 1_000_000, "一兆", still.opened(big)?.stream.cap as Any)
+        // 这条线路上的下一部，一打开就是压过的；Emby 上的 HDR 不压
+        ok(await open(next) != nil, "下一部不用再卡一遍")
+        ok(await open(hdr) == nil || ka != .emby, "Emby 上的 HDR 照原画放：压出来的颜色不对")
+        ok(still.opened(hdr)?.stream.hdr == true && still.opened(big)?.stream.hdr != true, "服务器说的 HDR 认得")
+        UserDefaults.standard.set(false, forKey: ExternalEase.key)
+        ok(await open(next) == nil, "设置里关了：原画")
+        UserDefaults.standard.removeObject(forKey: ExternalEase.key)
+        store.networkChanged(NetworkPath(online: true, kind: .cellular, expensive: false, constrained: false))
+        ok(await open(next) == nil, "换了网络：先照原画放")
+        _ = await set("")
+        still.closed()
+        await T.rest(1)
+        ok(await !set("").filter { $0.contains("ActiveEncodings") || $0.contains("Playing/Stopped") }.isEmpty || still.opened(big) == nil, "关了就叫服务器停下")
+        ok(await store.lighter(than: path(film), name: "Heat.mp4", series: nil, episode: nil, pace: 1e4, tried: []) == nil, "别处那一份一样大：不换")
 
         // ── 叫电视放，手机当遥控器 ──
         struct Told: Decodable { var orders: [String]?, item: String?, pos: Double?, paused: Bool?, found: Bool? }

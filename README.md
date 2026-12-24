@@ -186,6 +186,13 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **开得快**（`ExternalPlayback.ready`、`ExternalReel.url(_:from:)`、`ExternalNotes`）：在详情页上停一秒，「播放」要放的那一份就先打开好（问地址、读文件头、建索引、找字幕），点下去直接开播；停在主页上时先备好「继续观看」的头一部。
   一次只留一份，换一部、离开就停。按流量计费、低数据模式、正在放着、服务器还没探过的（没放过的 `.strm`：一问播放信息它就要去探整个文件）、刚说过太忙的都不做，也不算进运行情况的统计。
   接着看的，本机的主列表写上起点（`EXT-X-START`），直接从断点那一段读起。放过的 MKV、MP4 大小没变就不再重读文件头（MP4 的长片文件头有好几 MB：看过一遍就留着，播放器自己来要时从手上给，`Remux/RemuxHead.swift`）；关了播放器两分钟内再点开，接着用刚才那一份（这会儿里换过网络、换过线路的重开）。片库自己的影片也一样：详情页上先问好签名、入口、资料，断点由 Stream v25.50 写进主列表。
+- **网速撑不住原画**（`ExternalEase.swift`）：两分钟里卡了三回，或者一直等着、量到的网速不够它放的，按这个次序来，都从这一秒接着放：
+  - **换线路**：有明显更快的地址就换（见上面「线路」）。
+  - **换一份**：别处有同一部、放得动的（`ExternalStore+Twin.lighter`）。知道多大、平均下来在这个网速七成半以内的才算，规格高的在前；片库里的不走那台服务器的上行，只要不比现在这一份大也算。一起看着的、分成几段的不换。
+  - **请服务器压小**：Emby、Jellyfin、Plex 允许转码的，请它压到这个网速七成半以内最高的一档（1–20 Mbps）。答应了才换过去，不肯就接着放原来的。一部最多两回；两小时里在同一个网络、同一条线路上再放别的大片子，一打开就是压过的；换了网络照原画放。
+  - HDR、杜比视界在 Emby 上不压：它没开色调映射时压出来的颜色是错的，又问不出来开没开。Jellyfin、Plex 装好就会换算颜色。
+  - 压小的那一份放不了、接了两次都不行，换回原来的。「我的 › 播放 › 自动降低画质」（默认开；没加过这三种服务器的不列）关掉就只换线路。
+  - 服务器转码的那几种接着看时，主列表里写着从哪一秒起（EXT-X-START），它直接从那儿转，不先转一遍开头。
 - **断一阵也接着放**（`ExternalAhead.swift`）：正在放的那一部，网络给得比放得快时接着往前收，存在本机。还是原来那一条连接，不另开；头几段出去以后才开始，不跟开播抢；停着也接着攒。
   - **存多少**：最多约五分钟、1.5 GB，手机剩下不到 3 GB 就不再往里存。按流量计费、低数据模式、朋友分享来的、「网络速度」自己调到 25% 以下的，约一分钟、最多 150 MB。下载好了的、「文件」里的文件夹、详情页上先打开着的、备着的下一集不存；服务器转码的也不存。
   - **断了、跳着看**：没有网了从存着的接着放，音轨、片子自带的字幕也在；网回来从断掉的那个字节接上。跳得不远的从里面拿，不重开连接；跳远了从新的地方重新攒。攒够了、二十秒没人要就断开，不占着人家服务器的连接；服务器说要得太勤的（429）歇够了再要。
@@ -250,7 +257,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   没编出来时 App 照样能编（`CUVENTX=YES` 才链接进去，见 `link.yml`），只是这几种音轨改请服务器转码。
 - **解码库**（`ios/Vendor/CuvenVx/build.sh`）：另一份精简的 FFmpeg（7.1.6，拆容器、解画面、去隔行），做法一样（`CUVENVX=YES`）。它读的是用户服务器上随便什么文件，要跟着 FFmpeg 的安全更新走，
   所以和上面那份分开；两份都只露自己的几个函数，名字不会撞。没编出来时，TS、AVI 这些和以前一样请服务器转码，WebDAV 的不收进片库。
-- 测试：`tests/external.mjs`（带上 `CUVENTX_LIB`、`CUVENVX_LIB` 就连两个库一起查）、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；登录（密码、代码）、权限、换线路在 `tests/login.mjs`；服务器的页面（榜单、补封面和字标、几排、记着的排序）在 `tests/browse.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`，小组件、链接在 `tests/ios/links.mjs`，云端那一半（几台设备互相叫、好几台一起恢复、线路跟着改）在 `tests/ios/cloud.mjs`；记住音轨字幕的规矩在 `tests/ios/tracks.mjs`，双语字幕单独查加 `EXTERNAL_ONLY=duet`，断断续续的线路加 `EXTERNAL_ONLY=ahead`（卡几回、开几条连接、每段内容、磁盘满、关了留不留东西），留着文件头的加 `EXTERNAL_ONLY=heads`。
+- 测试：`tests/external.mjs`（带上 `CUVENTX_LIB`、`CUVENVX_LIB` 就连两个库一起查）、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；登录（密码、代码）、权限、换线路在 `tests/login.mjs`；服务器的页面（榜单、补封面和字标、几排、记着的排序）在 `tests/browse.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`，小组件、链接在 `tests/ios/links.mjs`，云端那一半（几台设备互相叫、好几台一起恢复、线路跟着改）在 `tests/ios/cloud.mjs`；记住音轨字幕的规矩在 `tests/ios/tracks.mjs`，网速撑不住时播放器怎么一步步来在 `tests/ios/ease.mjs`（服务器真的压没压在 `tests/live.mjs`），双语字幕单独查加 `EXTERNAL_ONLY=duet`，断断续续的线路加 `EXTERNAL_ONLY=ahead`（卡几回、开几条连接、每段内容、磁盘满、关了留不留东西），留着文件头的加 `EXTERNAL_ONLY=heads`。
   Plex 在 `tests/plex.mjs`（假的 plex.tv 和 Plex 服务器在 `tests/plex/server.mjs`，故意严；步骤在 `tools/typecheck/src/plex.swift`）；文件夹当片库在 `tests/folder.mjs`（和放在 WebDAV 上的一段不差、拔硬盘、书签坏了、又大又深、怪名字、共享卡死；带上 `APP=<MAIN=folder 编出来的 app>` 连片库那一层一起查）；没有网时的那一套连着真的服务器走一遍在 `tests/offline.mjs`（先 `MAIN=offline bash tools/typecheck/check.sh`；不写 `BASE` 的只走「只有片库的人」那一段，片库服务是假的），规矩在 `tests/ios/kit.mjs`；追剧在 `tests/follow.mjs`（步骤在 `tools/typecheck/src/follow.swift`），哪一集算刚到的、哪天播的规矩在 `tests/ios/follow.mjs`；实时更新、处处已看、换另一份、遥控电视（一台真的登录着的假电视）在 `tests/live.mjs`（要一台 Emby 和一台 Jellyfin；Linux 上 libcurl 要带 WebSocket 支持）。
 
 ### 界面语言（中文 / 英文，`Shared/L10n.swift`）

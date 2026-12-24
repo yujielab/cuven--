@@ -43,8 +43,10 @@ extension PlexBridge {
             open(q)
         }
         if !direct, a.body["EnableTranscoding"] as? Bool != false {
-            // 请它转码：画面能留的留着，只换封装、转声音。字幕本机自己有，不要它烧进画面
-            let q = place + [("directPlay", "0"), ("directStream", "1"), ("directStreamAudio", "1"), ("protocol", "hls"), ("subtitles", "none"), ("transcodeSessionId", UUID().uuidString),
+            // 请它转码：画面能留的留着，只换封装、转声音。字幕本机自己有，不要它烧进画面。
+            // 网速撑不住的（ExternalEase）说好画面一秒最多多少千比特，超了的它才重新编码。这一项不含声音，给声音留 400
+            let cap = (a.body["MaxStreamingBitrate"] as? Int).flatMap { $0 < EmbyClient.unlimited ? $0 / 1000 : nil }, small = cap.map { [("maxVideoBitrate", String(max($0 - 400, $0 * 3 / 4)))] } ?? []
+            let q = place + small + [("directPlay", "0"), ("directStream", "1"), ("directStreamAudio", "1"), ("protocol", "hls"), ("subtitles", "none"), ("transcodeSessionId", UUID().uuidString),
                              ("X-Plex-Client-Profile-Name", "Generic"),
                              ("X-Plex-Client-Profile-Extra", "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4&videoCodec=h264,hevc&audioCodec=eac3,ac3,aac&replace=true)")]
             converts = try await decide(q, a).converts

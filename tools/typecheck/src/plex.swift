@@ -194,6 +194,11 @@ import FoundationNetworking
         T.ok(ExternalError.away.isFinal && !ExternalError.away.playbackMessage.isEmpty, "直接说，不自动重连")
         await set("away=")
 
+        // ── 网速撑不住：请它压小一点 ──
+        let whole = try? await store.open(path, name: "x.mkv")
+        T.ok(((try? await whole?.stream.convert?.eased(4_000_000)) ?? nil)?.query?.contains("maxVideoBitrate=3600&") == true, "一共 4 兆：画面最多 3600 千比特")
+        T.ok(((try? await whole?.stream.convert?.url()) ?? nil)?.query?.contains("maxVideoBitrate") == false, "平常转的不限")
+
         // ── 请它转码 ──
         await set("nodirect=1")
         let conv = try? await store.open(path, name: "x.mkv")

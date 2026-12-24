@@ -233,7 +233,7 @@ ${cut(st, 'func replaced(_ req: PlayRequest)')}
 
   // 自己服务器上的那一份打不开，换到别处去放：没开播的才换，原来那几套恢复照旧（怎么挑在 tests/live.mjs）
   const twin = cut(pl, 'private func playTwin(');
-  ok(/guard external, !startedPlaying, req\.part == nil, WatchParty\.shared\.phase != \.watching, ExternalTwin\.helps\(error\)/.test(twin) && /self\.resumeOverride = position\s*self\.begin\(next\)/.test(twin), '开播以后、一起看、服务器不让放的不换；换了从原来的位置接着放');
+  ok(/guard external, !startedPlaying, req\.part == nil, WatchParty\.shared\.phase != \.watching, ExternalTwin\.helps\(error\)/.test(twin) && /self\.turn\(to: found, from: req, at: position\)/.test(twin) && /resumeOverride = position\s*begin\(next\)/.test(cut(pl, 'private func turn(to found')), '开播以后、一起看、服务器不让放的不换；换了从原来的位置接着放');
   ok(/if playTwin\(/.test(cut(pl, 'private func giveUp(')) && !/playTwin/.test(cut(pl, 'private func recover(')), '能恢复的先恢复，不行了才换');
 
   // 播放器：记进度的那几步

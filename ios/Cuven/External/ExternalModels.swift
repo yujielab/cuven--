@@ -565,6 +565,11 @@ struct ExternalStream: Sendable {
     var transcode: URL?
     /// 请服务器转码：真要用时才去问。明说了不许转码的没有
     var convert: ExternalConversion?
+    /// 网速撑不住，请它压到一秒这么多 bit 以内的（ExternalEase）。换音轨时照旧
+    var cap: Int?
+    /// 画面是不是 HDR、一秒多少 bit（服务器说的）；没说的是 nil
+    var hdr: Bool?
+    var rate: Int64?
     /// 外挂的、或服务器能给出文字的字幕
     var subtitles: [ExternalStreamSubtitle] = []
     /// 报进度用的会话编号
@@ -608,13 +613,17 @@ struct ExternalStream: Sendable {
 
 /// 转码的地址，要用时才问。「能不能转」和真拿去放是前后脚的两下，问到的先留着；拿走了的不给第二次：停掉的那一份服务器不认了
 actor ExternalConversion {
-    private let ask: @Sendable () async throws -> URL?
+    /// 一秒最多多少 bit；nil：画面能不动就不动
+    private let ask: @Sendable (Int?) async throws -> URL?
     private var job: Task<URL?, Error>?
 
-    init(_ ask: @escaping @Sendable () async throws -> URL?) { self.ask = ask }
+    init(_ ask: @escaping @Sendable (Int?) async throws -> URL?) { self.ask = ask }
+
+    /// 压小一点的那一份：每次现要
+    nonisolated func eased(_ cap: Int) async throws -> URL? { try await ask(cap) }
 
     func url() async throws -> URL? {
-        let j = job ?? Task { [ask] in try await ask() }
+        let j = job ?? Task { [ask] in try await ask(nil) }
         job = j
         do { return try await j.value } catch {
             if job == j { job = nil }

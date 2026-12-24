@@ -881,6 +881,11 @@ ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
         await Clock.run(5)
     }
     ExternalPlayback.shared.reserved = false
+
+    // 请服务器压小了的（ExternalEase）：接了两次都不行，第三次换回原来的，往后这一部不再压
+    c = playing("外接"); c.external = true; c.current = PlayRequest(path: "ext:nas/1", name: "1.mkv"); ExternalPlayback.shared.small = true
+    for n in 1...3 { c.recover("interrupted", failed: home, blame: true); await Clock.run(200, until: { c.shown.count == n || c.gaveUp }); ok(ExternalPlayback.shared.small == (n < 3) && c.eased == (n < 3 ? 0 : 2), "第 \(n) 次") }
+    ExternalPlayback.shared.small = false
   `, world + `
 struct PlayRequest { var path: String, name: String }
 typealias MediaRoute = (base: String, viaPass: Bool)
@@ -892,6 +897,8 @@ final class Player { enum S { case playing, paused }; var currentItem: Playing?,
 @MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func canConvert(_ path: String) -> Bool { path.hasPrefix("ext:") }
     /// 往前多读着的还够放一阵；没有网时从那一截里开了几回
     var reserved = false, opened = 0; func hasReserve(_ path: String) -> Bool { reserved }
+    /// 请服务器压小了的
+    var small = false; func isEased(_ path: String) -> Bool { small }; func uneased(_ path: String) { small = false }
     /// 服务器说忙的
     var trouble: (code: Int, wait: Double?)?; func busy(_ path: String, _ error: Error?) -> (code: Int, wait: Double?)? { trouble } }
 ${cut(code('Cuven/External/ExternalHTTP.swift'), 'enum ExternalBusy {')}
@@ -908,7 +915,7 @@ static func plog(_ s: String, error: Bool = false) {}
     static func code(_ e: Error) -> String { "" }
     var current: PlayRequest?, player: Player?, controller: Int? = 1, reloadTask: Task<Void, Never>?, gaveUp = false, inPiP = false, recovering = false
     var resumeOverride: Double?, recoverWindowStart: Date?, lastPlayingAt: Date?, lastAttemptAt: Date?, pausedAt: Date?, recoverAttempts = 0, reloadGen = 0
-    var recoverWantsPlay = true, bypassPrecache = false, passFallbackTried = false, resumePaused = false, external = false, serverConvert = false
+    var recoverWantsPlay = true, bypassPrecache = false, passFallbackTried = false, resumePaused = false, external = false, serverConvert = false, eased = 0
     var shown: [(at: Double, source: Source)] = []
     func reconnecting(_ s: String) {}
     func recovered(held: Bool) { recovering = false }

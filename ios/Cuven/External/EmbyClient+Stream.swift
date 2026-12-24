@@ -31,7 +31,7 @@ extension EmbyClient {
         if var list = listed(s, own, p.session) {
             list.entry = key.first
             (list.tracks, list.picked) = (Self.tracks(s), picked)
-            if can { list.convert = ExternalConversion { try await conversion(item, source) } }
+            if can { list.convert = ExternalConversion { try await conversion(item, source, Self.limit($0)) } }
             return list
         }
         var url: URL?, converted: URL?
@@ -62,7 +62,8 @@ extension EmbyClient {
                                  chapters: s.chapters.compactMap(\.chapter).sorted { $0.start < $1.start }, sounds: Self.sounds(s))
         out.entry = key.first
         (out.tracks, out.picked) = (Self.tracks(s), picked)
-        if can, converted == nil { out.convert = ExternalConversion { try await conversion(item, source) } }
+        if can, converted == nil { out.convert = ExternalConversion { try await conversion(item, source, Self.limit($0)) } }
+        (out.hdr, out.rate) = (Self.isHDR(s), s.rate)
         // 直链写在回应里的，过期了只能再问一次
         if !mine, join(s.direct) == url { out.renew = { join(try await pick(try await playback(item, source, first, quiet ? Self.noText : [:]), item, source).direct) } }
         return out
@@ -101,6 +102,16 @@ extension EmbyClient {
         hls(try await pick(try await playback(item, source, .converted, more), item, source))
     }
 
+    /// 一秒最多多少 bit（ExternalEase）
+    static func limit(_ cap: Int?) -> [String: Any] { cap.map { ["MaxStreamingBitrate": $0] } ?? [:] }
+
+    /// 画面是不是 HDR。服务器没写范围的（老的 Emby、没探过的）不知道
+    private static func isHDR(_ s: EmbySource) -> Bool? {
+        guard let r = s.streams.first(where: { $0.type == "Video" })?.range else { return nil }
+        if ["hdr", "hlg", "dovi", "dolby", "hyperloggamma"].contains(where: { r.contains($0) }) { return true }
+        return r.contains("sdr") ? false : nil
+    }
+
     private func hls(_ s: EmbySource) -> URL? { s.transcode.flatMap { $0.lowercased().contains(".m3u8") ? join($0) : nil } }
 
     private func playback(_ item: String, _ source: String?, _ ask: Ask, _ more: [String: Any] = [:]) async throws -> EmbyPlayback {
@@ -116,6 +127,11 @@ extension EmbyClient {
         if ask == .converted { body.merge(Self.noText) { $1 } }
         body["MediaSourceId"] = source
         body.merge(more) { $1 }
+        // 两处都写：有的版本只看设备说自己最多收多少
+        if let cap = more["MaxStreamingBitrate"] {
+            profile["MaxStreamingBitrate"] = cap
+            body["DeviceProfile"] = profile
+        }
         // Emby 前面的反代多半只看网址认人、认客户端；网址里没有令牌的，有的会把服务器自己的钥匙写进给我们的地址
         let who = kind == .jellyfin ? [] : [("UserId", userId ?? ""), ("X-Emby-Client", device.client), ("X-Emby-Device-Name", device.name), ("X-Emby-Device-Id", device.id),
                                             ("X-Emby-Client-Version", device.version), ("X-Emby-Token", token ?? "")]

@@ -57,7 +57,7 @@ export function plexServer(L, S, account) {
   const find = id => all().find(i => i.ratingKey === id);
   const known = new Set(['type', 'sort', 'includeGuids', 'limit', 'unwatched', 'unwatchedLeaves', 'resolution', 'episode.resolution', 'year', 'genre', 'checkFiles', 'includeMarkers', 'includeChapters', 'includeExtras', 'query', 'sectionId', 'excludeAllLeaves', 'count',
     'identifier', 'key', 'ratingKey', 'state', 'time', 'duration', 'offline', 'updated', 'X-Plex-Session-Identifier', 'url', 'width', 'height', 'minSize', 'upscale', 'format', 'quality',
-    'path', 'mediaIndex', 'partIndex', 'directPlay', 'directStream', 'directStreamAudio', 'hasMDE', 'protocol', 'location', 'subtitles', 'transcodeSessionId', 'X-Plex-Client-Profile-Extra', 'X-Plex-Client-Profile-Name']);
+    'path', 'mediaIndex', 'partIndex', 'directPlay', 'directStream', 'directStreamAudio', 'hasMDE', 'protocol', 'location', 'subtitles', 'transcodeSessionId', 'maxVideoBitrate', 'X-Plex-Client-Profile-Extra', 'X-Plex-Client-Profile-Name']);
   const server = http.createServer((q, r) => {
     const u = new URL(q.url, 'http://x'), p = u.pathname, a = u.searchParams, h = q.headers, base = { Date: new Date().toUTCString() };
     const end = (code, v, more = {}) => { r.writeHead(code, { 'content-type': 'application/json', ...base, ...more }); r.end(v === undefined ? '' : JSON.stringify(v)); };

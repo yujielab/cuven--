@@ -221,6 +221,8 @@ struct AccountView: View {
     @AppStorage(PlayerCoordinator.autoplayKey) private var autoplayNext = true
     /// 自动跳过片头（PlayerSkip）：没开过的是关着
     @AppStorage(PlayerSkip.autoKey) private var autoSkipIntro = false
+    /// 网速撑不住原画时放小一点的（ExternalEase）：没动过的是开着
+    @AppStorage(ExternalEase.key) private var autoEase = true
     /// 流畅插帧（Core/FrameInterpolation.swift）：关闭 / 自研引擎 / 仅系统插帧；诊断小字；HDR 实验项
     @AppStorage(FrameInterpolation.key) private var interpolationMode = FrameInterpolation.Mode.off.rawValue
     @AppStorage(FrameInterpolation.diagnosticsKey) private var interpolationDiagnostics = FrameInterpolation.Diagnostics.off.rawValue
@@ -528,6 +530,14 @@ struct AccountView: View {
                         .accessibilityHint(L("自动跳过片头和前情提要"))
                         .tint(.green)
                         .accessibilityIdentifier("account-skip-intro")
+                }
+                AccountDivider()
+                AccountRow(icon: "dial.low", title: L("自动降低画质"), subtitle: L("网络较慢时播放较低的画质")) {
+                    Toggle(L("自动降低画质"), isOn: $autoEase)
+                        .labelsHidden()
+                        .accessibilityHint(L("网络较慢时播放较低的画质"))
+                        .tint(.green)
+                        .accessibilityIdentifier("account-auto-ease")
                 }
             }
             AccountDivider()

@@ -1,7 +1,7 @@
 import Foundation
 
 /// 同一部电影、同一集，在自己的片库、自己的几台服务器上各有一份的。
-/// 两处用：一份打不开时接着放另一份；一处看完了，别处的也标成已看。
+/// 三处用：一份打不开时接着放另一份；网速撑不住时换放得动的那一份；一处看完了，别处的也标成已看。
 /// 只在这台设备已经知道的里头找（清单里的、翻到过的），按同一个 TMDB 编号认，不去搜、不去翻；朋友分享来的不算
 struct ExternalTwin: Equatable, Sendable {
     var path: String
@@ -13,6 +13,8 @@ struct ExternalTwin: Equatable, Sendable {
     var episode: Int?
     /// 那一处现在连得上
     var reachable = true
+    /// 多大（字节），不知道的是 nil
+    var size: Int64?
 
     /// 找到的那一份；剧集连着后面几集
     struct Found: Sendable { var twin: ExternalTwin; var rest: [EpisodeFile] = [] }
@@ -38,18 +40,32 @@ struct ExternalTwin: Equatable, Sendable {
     /// 分钟是取整过的：短的片子差一分钟以内也算一样长
     static func ranked(_ list: [ExternalTwin], like me: ExternalTwin) -> [ExternalTwin] {
         let mine = AppModel.specRank(me.name)
-        func fits(_ t: ExternalTwin) -> Bool {
-            guard let a = me.seconds, let b = t.seconds, a > 0, b > 0 else { return true }
-            return abs(a - b) <= max(60, max(a, b) * 0.02)
-        }
         func place(_ t: ExternalTwin) -> (Int, Int) {
             let r = AppModel.specRank(t.name)
             return r <= mine ? (0, mine - r) : (1, r - mine)
         }
-        return list.filter { $0.path != me.path && $0.reachable && fits($0) }.enumerated().sorted { a, b in
+        return list.filter { $0.path != me.path && $0.reachable && $0.matches(me) }.enumerated().sorted { a, b in
             let x = place(a.element), y = place(b.element)
             return (x.0, x.1, a.offset) < (y.0, y.1, b.offset)
         }.map(\.element)
+    }
+
+    private func matches(_ me: ExternalTwin) -> Bool {
+        guard let a = me.seconds, let b = seconds, a > 0, b > 0 else { return true }
+        return abs(a - b) <= max(60, max(a, b) * 0.02)
+    }
+
+    /// 网速撑不住 me（一秒只来 pace 个字节）时换哪一份：七成半以内的一定放得动，规格高的在前；
+    /// 片库里的不走那台服务器的上行，只要不比现在这一份大也算，排在后面。不知道多大的不换
+    static func lighter(_ list: [ExternalTwin], than me: ExternalTwin, pace: Double) -> [ExternalTwin] {
+        let mine = ExternalEase.need(me.size, me.seconds)
+        func place(_ t: ExternalTwin) -> Int? {
+            guard t.path != me.path, t.reachable, t.matches(me), let need = ExternalEase.need(t.size, t.seconds ?? me.seconds) else { return nil }
+            if need <= pace * 0.75 { return 0 }
+            return !ExternalPath.isExternal(t.path) && mine.map { need <= $0 } ?? false ? 1 : nil
+        }
+        return list.enumerated().compactMap { i, t in place(t).map { (at: $0, rank: AppModel.specRank(t.name), i: i, twin: t) } }
+            .sorted { ($0.at, -$0.rank, $0.i) < ($1.at, -$1.rank, $1.i) }.map(\.twin)
     }
 }
 
@@ -69,20 +85,20 @@ extension ExternalStore {
     func twins(film path: String) -> [ExternalTwin] {
         guard let model, let want = number(of: path) else { return [] }
         var out: [ExternalTwin] = [], seen: Set<String> = [path]
-        func add(_ p: String, _ name: String, _ minutes: Int?) {
+        func add(_ p: String, _ name: String, _ minutes: Int?, _ size: Int64?) {
             let id = ExternalPath.server(of: p)
             // 片库里的，或者自己加的服务器上的
             guard id == nil || server(id) != nil, !isSplit(p), seen.insert(p).inserted else { return }
             let long = model.playback.entry(p).flatMap { $0.duration > 0 ? $0.duration : nil } ?? minutes.map { Double($0) * 60 }
-            out.append(ExternalTwin(path: p, name: name, seconds: long, reachable: id.map(answers) ?? true))
+            out.append(ExternalTwin(path: p, name: name, seconds: long, reachable: id.map(answers) ?? true, size: size))
         }
         for v in model.videos where model.meta(v)?.id == want && model.meta(v)?.isClip != true {
             let film = ExternalPath.split(v.path).flatMap { id, key in catalogs[id]?.movie(String(key.prefix { $0 != "~" })) }
-            add(v.path, v.name, film?.runtime)
+            add(v.path, v.name, film?.runtime, v.size)
         }
         for (slot, t) in guests {
             guard let m = t.movie, m.clip != true, m.tmdb == want, let id = ExternalPath.server(of: slot) else { continue }
-            for f in m.files { add(ExternalPath.file(id, f.key), f.name, m.runtime) }
+            for f in m.files { add(ExternalPath.file(id, f.key), f.name, m.runtime, f.size ?? f.about) }
         }
         return out
     }
@@ -137,24 +153,33 @@ extension ExternalStore {
         return found
     }
 
-    private func other(_ path: String, _ name: String, _ series: String?, _ n: Int?, _ error: Error?, _ tried: Set<String>) async -> ExternalTwin.Found? {
-        let here = ExternalTwin.isDown(error) ? ExternalPath.server(of: path) : nil
+    /// 正在放的这一份网速撑不住（一秒只来 pace 个字节）：换放得动的哪一份。同一台服务器上小一点的版本也算
+    func lighter(than path: String, name: String, series: String?, episode n: Int?, pace: Double, tried: Set<String>) async -> ExternalTwin.Found? {
+        let job = Task<ExternalTwin.Found?, Error> { await self.other(path, name, series, n, nil, tried, pace: pace) }
+        guard let found = try? await Self.first(job, within: 10) else { return nil }
+        return found
+    }
+
+    private func other(_ path: String, _ name: String, _ series: String?, _ n: Int?, _ error: Error?, _ tried: Set<String>, pace: Double? = nil) async -> ExternalTwin.Found? {
+        let here = pace == nil && ExternalTwin.isDown(error) ? ExternalPath.server(of: path) : nil
         func other(_ p: String) -> Bool { !tried.contains(p) && (here == nil || ExternalPath.server(of: p) != here) }
         var me = ExternalTwin(path: path, name: name)
         me.seconds = model?.playback.entry(path).flatMap { $0.duration > 0 ? $0.duration : nil }
+        if pace != nil, let f = ExternalPlayback.shared.opened(path)?.stream { (me.size, me.seconds) = (f.size, me.seconds ?? f.duration) }
+        func best(_ l: [ExternalTwin]) -> ExternalTwin? { (pace.map { ExternalTwin.lighter(l, than: me, pace: $0) } ?? ExternalTwin.ranked(l, like: me)).first }
         guard let series else {
             if me.seconds == nil, let (id, key) = ExternalPath.split(path) { me.seconds = catalogs[id]?.movie(String(key.prefix { $0 != "~" }))?.runtime.map { Double($0) * 60 } }
-            return ExternalTwin.ranked(twins(film: path).filter { other($0.path) }, like: me).first.map { ExternalTwin.Found(twin: $0) }
+            return best(twins(film: path).filter { other($0.path) }).map { ExternalTwin.Found(twin: $0) }
         }
         // 没写集号的，编的那个号到别处对不上
         guard let n = number(episode: path, n) else { return nil }
         var found: [ExternalTwin] = [], rest: [String: [EpisodeFile]] = [:]
         for season in twins(season: series) where other(season) && ExternalPath.server(of: season).map(answers) ?? true {
             guard let e = try? await episode(n, in: season), other(e.file.path) else { continue }
-            found.append(ExternalTwin(path: e.file.path, name: e.file.name, seconds: e.file.runtime.map { Double($0) * 60 }, series: season, episode: n))
+            found.append(ExternalTwin(path: e.file.path, name: e.file.name, seconds: e.file.runtime.map { Double($0) * 60 }, series: season, episode: n, size: e.file.size))
             rest[e.file.path] = e.rest
         }
-        return ExternalTwin.ranked(found, like: me).first.map { ExternalTwin.Found(twin: $0, rest: rest[$0.path] ?? []) }
+        return best(found).map { ExternalTwin.Found(twin: $0, rest: rest[$0.path] ?? []) }
     }
 
     /// 真的集号；服务器没写、我们自己编的是 nil

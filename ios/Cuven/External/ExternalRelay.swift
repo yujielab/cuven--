@@ -164,7 +164,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
                 }
                 if rel != "master.m3u8" { text = fragments.list(text, at: body.url ?? url) } else if single { text = Self.first(text) }
                 text = rewrite(text, at: body.url ?? url)
-                if rel == "master.m3u8" { text = add(text) }
+                if rel == "master.m3u8" { text = ExternalReel.starting(add(text), query) }
                 if text.contains("#EXTINF") { note(text) }
                 let out = Data(text.utf8)
                 began = true

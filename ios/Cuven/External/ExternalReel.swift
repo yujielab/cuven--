@@ -415,6 +415,12 @@ actor ExternalReel: ReelService {
         return c.url ?? u
     }
 
+    /// 主列表里写上从哪一秒起。服务器转码的那种（ExternalRelay）尤其要：不写的话它先从头转一段，跳过去又从头转起
+    static func starting(_ list: String, _ query: String?) -> String {
+        guard let t = start(query), let r = list.range(of: "#EXT-X-INDEPENDENT-SEGMENTS") ?? list.range(of: "#EXTM3U") else { return list }
+        return list.replacingCharacters(in: r, with: list[r] + "\n#EXT-X-START:TIME-OFFSET=" + RemuxMath.fixed3(t))
+    }
+
     private static func start(_ query: String?) -> Double? {
         query.flatMap { URLComponents(string: "?" + $0)?.queryItems?.first { $0.name == "t" }?.value }.flatMap(Double.init).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
@@ -438,8 +444,7 @@ actor ExternalReel: ReelService {
             guard !closed else { throw ExternalError.notFound }
             if rel == "master.m3u8", !reply.headOnly, let index = film.index, let t = Self.start(query), let k = Self.segment(index, at: t), k > 0 {
                 if case .remux = film, !passes.contains(where: { $0.segment == k && !$0.failed }) { _ = begin(index, k, wants(index, k, video: true)) }
-                let list = try playlist("master", index).replacingOccurrences(of: "#EXT-X-INDEPENDENT-SEGMENTS", with: "#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=" + RemuxMath.fixed3(t))
-                return try await Self.send(Data(list.utf8), Self.m3u8, reply)
+                return try await Self.send(Data(Self.starting(try playlist("master", index), query).utf8), Self.m3u8, reply)
             }
             try await serve(rel, reply)
         } catch {

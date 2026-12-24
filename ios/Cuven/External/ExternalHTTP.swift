@@ -72,6 +72,9 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private var stranger: String?
     /// 停掉了（shutdown）：再开请求系统会直接崩
     private var closed = false
+    /// 一共收了多少（字节）：隔一会儿看两次，就知道这会儿一秒来多少（ExternalEase）
+    private var got: Int64 = 0
+    var received: Int64 { q.sync { got } }
     /// 换了线路，这一条不再开新的了（retire）；最近一次用它是什么时候
     private var retired = false
     private var last = Date()
@@ -369,6 +372,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        got += Int64(data.count)
         jobs[dataTask.taskIdentifier]?.body?.push(data)
     }
 
