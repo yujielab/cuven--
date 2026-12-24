@@ -153,7 +153,7 @@ export default async function reel(root, fail) {
   let NX, NY, COUNT;
   const grid = n => { NX = n; NY = Math.round(n * 9 / 16); COUNT = NX * NY; for (const e of root.querySelectorAll('[data-count]')) e.textContent = COUNT.toLocaleString('en-US'); };
   grid(+root.dataset.dots || (innerWidth > 1068 && gpu.name === 'WebGPU' ? 1024 : 640));
-  for (const e of root.querySelectorAll('[data-api]')) e.textContent = gpu.name;
+  for (const e of document.querySelectorAll('[data-api]')) e.textContent = gpu.name;
   let W = 1, H = 1, asp = 1, A = 1.7, top = 0, run = 1, scale = +root.dataset.scale || 1, tall = false, shot = '';
   const bar = document.getElementById('bar'), says = [...root.querySelectorAll('.reel-say')];
   let fit = .7, up = 0, eyeR = .28, eyeY = 0;
