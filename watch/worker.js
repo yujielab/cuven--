@@ -401,7 +401,20 @@ async function shareFor(env, user, key, path) {
   const share = await readKey(env, key);
   if (!share) throw invalid();
   const r = await toVault(env, share.owner, 'share-open', { sid: share.sid, who: user, path });
-  return r.ok ? { share: { owner: share.owner, sid: share.sid } } : { res: r };
+  if (!r.ok) return { res: r };
+  if ((await r.json()).fresh) await noted(env, user.id, share);
+  return { share: { owner: share.owner, sid: share.sid } };
+}
+
+/** 对方那边刚写上 TA 打开过：TA 的收件箱也记一条，「朋友分享的」列得出来，注销时找得到。就在这当中注销了的，马上去拿掉 */
+async function noted(env, uid, at, dev = '') {
+  const r = await inbox(env, uid).fetch('https://inbox/gift', { method: 'POST', body: JSON.stringify({ owner: at.owner, sid: at.sid, dev }) });
+  if (!(await r.json()).closed) return;
+  for (let i = 0; i < 3; i++) {
+    const x = await toVault(env, at.owner, 'share-leave', { sid: at.sid, who: uid, closed: true }).catch(() => null);
+    if (x && x.ok) break;
+  }
+  throw gone();
 }
 
 /** 在保管那边写上这一份正在哪个房间里放（停止分享时告诉他们）。就在这当中停了的：这就告诉 */
@@ -1504,7 +1517,8 @@ function cleanID(v) {
 
 const INBOX_KEEP = 20;
 const GIFTS_MAX = 50;
-const PAST_MAX = 1000;                  // 让出位置的那些记多少份
+const PAST_MAX = 1000;                  // 不再列的那些记多少份
+const SHUT_KEEP = 10 * 60_000;          // 注销以后，这么久以内什么都不再收
 const INBOX_ALIVE = 90_000;             // App 15 秒一次心跳：这么久没有的那条早断了，不算「还有别的设备」
 const NUDGES_MIN = 30;                  // 一条连接一分钟最多叫几次
 /** 说得出口的只有这几样；state：这台媒体服务器上看到哪儿变了 */
@@ -1530,15 +1544,23 @@ export class WatchInbox {
     this.said = new WeakMap();   // 连接 → 这一分钟说过几次（一种话一格）。睡着了就忘掉也不要紧：睡得着说明没在一直说
     try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}')); } catch {}
     ctx.blockConcurrencyWhile(async () => {
-      const v = await ctx.storage.get(['invites', 'gifts']);
+      const v = await ctx.storage.get(['invites', 'gifts', 'shut']);
       this.invites = v.get('invites') || [];
       this.gifts = v.get('gifts') || [];
+      this.shut = v.get('shut') || 0;       // 账户注销的时刻
     });
   }
 
   live() {
     const now = Date.now();
     return this.invites.filter(i => i.expires > now);
+  }
+
+  /** 存下列着的，连同不再列的（add：让出位置的、早过期了的、TA 说不要了的）：对方那边还记着 TA，注销时要去拿掉。again：又打开了的不用另记 */
+  async file(add, again) {
+    const s = this.ctx.storage, had = (await s.get('past')) || [];
+    const past = [...add.map(({ owner, sid }) => ({ owner, sid })), ...had.filter(g => g.sid !== again && !add.some(x => x.sid === g.sid))].slice(0, PAST_MAX);
+    await Promise.all([s.put({ gifts: this.gifts, ...(past.length ? { past } : {}) }), ...(had.length && !past.length ? [s.delete('past')] : [])]);
   }
 
   /** 给这条连接看的样子。老版本的 App（不带 x=2）不认得分享：只有 2 小时内的、没结束的 */
@@ -1550,6 +1572,9 @@ export class WatchInbox {
 
   async fetch(request) {
     const { pathname: path, searchParams } = new URL(request.url);
+    // 注销了的：正在路上的邀请、刚打开的分享都不再收（刚打开的那一份，叫的人去把名字拿掉）
+    if (this.shut && path === '/push') return json({ ok: true, online: 0 });
+    if (this.shut && path === '/gift') return json({ closed: true });
     if (path === '/push') {
       const card = await request.json();
       this.invites = [card, ...this.live().filter(i => i.code !== card.code)].slice(0, INBOX_KEEP);
@@ -1573,21 +1598,21 @@ export class WatchInbox {
     if (path === '/gift') {
       const { owner, sid, dev } = await request.json();
       if (!this.gifts.some(g => g.sid === sid)) {
-        const all = [{ owner, sid, at: Date.now() }, ...this.gifts], late = all.slice(GIFTS_MAX).map(g => ({ owner: g.owner, sid: g.sid }));
+        const all = [{ owner, sid, at: Date.now() }, ...this.gifts];
         this.gifts = all.slice(0, GIFTS_MAX);
-        // 让出位置的：这边不列了，对方那边还记着 TA 打开过，注销时要去拿掉
-        const past = late.length ? [...late, ...((await this.ctx.storage.get('past')) || []).filter(g => g.sid !== sid && !late.some(x => x.sid === g.sid))].slice(0, PAST_MAX) : null;
-        await this.ctx.storage.put({ gifts: this.gifts, ...(past ? { past } : {}) });
+        await this.file(all.slice(GIFTS_MAX), sid);
         this.relay(['gifts'], dev);
       }
       return json({ ok: true });
     }
     if (path === '/closing') {
-      // 账户注销了。先问（不带 done）打开过的是哪几份，邀请当场清掉；从对方那边拿掉了的（done）再划掉，一份不剩就什么都不留
+      // 账户注销了。先问（不带 done）打开过的是哪几份，邀请当场清掉，从这一刻起什么都不再收；从对方那边拿掉了的（done）再划掉。
+      // 一份不剩：只留注销的时刻，十分钟后也删掉
       const { done } = await request.json(), s = this.ctx.storage, past = (await s.get('past')) || [];
       if (!done) {
         this.invites = [];
-        await s.delete('invites');
+        this.shut = Date.now();
+        await Promise.all([s.delete('invites'), s.put('shut', this.shut)]);
         return json({ gifts: [...this.gifts, ...past].map(({ owner, sid }) => ({ owner, sid })) });
       }
       const rest = past.filter(g => !done.includes(g.sid));
@@ -1596,16 +1621,17 @@ export class WatchInbox {
       if (left) await s.put({ gifts: this.gifts, past: rest });
       else {
         await Promise.all([s.deleteAlarm(), s.deleteAll()]);
+        await Promise.all([s.put('shut', this.shut), s.setAlarm(this.shut + SHUT_KEEP)]);
         for (const ws of this.ctx.getWebSockets()) try { ws.close(1000, 'closed'); } catch {}
       }
       return json({ left });
     }
     if (path === '/gifts') {
-      // drop：不要了的、对方停止分享了的
-      const { drop = [], left, dev } = await request.json(), gone = this.gifts.filter(g => drop.includes(g.sid));
+      // drop：不要了的（left）、对方停止分享了的、早过期了的（past：那一份还在，对方那边还记着 TA）
+      const { drop = [], past = [], left, dev } = await request.json(), gone = this.gifts.filter(g => drop.includes(g.sid));
       if (gone.length) {
         this.gifts = this.gifts.filter(g => !gone.includes(g));
-        await this.ctx.storage.put('gifts', this.gifts);
+        await this.file(gone.filter(g => left || past.includes(g.sid)));
         // left：人自己说不要了的
         if (left) this.relay(['gifts'], dev);
       }
@@ -1723,6 +1749,12 @@ export class WatchInbox {
   }
 
   async alarm() {
+    // 注销过的，到时候连这个记号也不留
+    if (this.shut && !this.gifts.length && Date.now() >= this.shut + SHUT_KEEP) {
+      this.shut = 0;
+      await this.ctx.storage.deleteAll();
+      return;
+    }
     this.invites = this.live();
     if (this.invites.length) {
       await this.ctx.storage.put('invites', this.invites);
@@ -1815,6 +1847,8 @@ const LOGIN_TRUST = 10 * 60_000;        // 刚验过的登录，这么久以内�
 const TICKET_MAX = 12 * 3600_000;       // 一张票用多久（到了再换一张）
 const GIFT_CARD = 30 * 86400_000;       // 带着分享的邀请最多留多久
 const OVER_KEEP = 30 * 86400_000;       // 过期这么久的，收到的人那边不再问
+const CLOSE_MAX = 400;                  // 一个账户注销，一次最多去跟几份分享说
+const CLOSE_TIME = 5000;                // …最多说多久（账户服务等 8 秒）
 const FILM_ITEMS = 200;                 // 一次交几条
 const ITEMS_KEEP = 400;                 // 一份里最多几条、多少字节（一季一季地补）：先丢最早交的
 const ITEMS_TEXT = 300_000;
@@ -2152,18 +2186,21 @@ async function servers(env, request, url, tail) {
   return missing();
 }
 
-/** 账户注销了：保管着的全部删掉，收件箱清空，TA 打开过的别人的分享里把名字拿掉。
- *  有没说成的回 503：账户服务隔一小时再叫一次，拿掉了的不再说，从剩下的接着来 */
+/** 账户注销了：保管着的全部删掉，收件箱清空，TA 打开过的别人的分享里把名字、用量、在哪个房间放过都拿掉。
+ *  没说完、有没说成的回 503：账户服务隔一小时再叫一次。说完一批就划掉一批，下次从剩下的接着来 */
 async function closed(env, uid) {
-  const r = await toVault(env, uid, 'withdraw');
+  const r = await toVault(env, uid, 'withdraw'), from = Date.now();
   if (!r.ok) return r;
   const box = async b => (await inbox(env, uid).fetch('https://inbox/closing', { method: 'POST', body: JSON.stringify(b) })).json();
-  const { gifts } = await box({}), done = [];
-  for (let i = 0; i < gifts.length; i += 20) {
+  const { gifts } = await box({});
+  // 别人的分享都是封着的：机密不在的时候解不开，不能当成已经拿掉了
+  if (gifts.length) needCloud(env);
+  let left = gifts.length;
+  for (let i = 0; i < gifts.length && i < CLOSE_MAX && Date.now() - from < CLOSE_TIME; i += 20) {
     const some = gifts.slice(i, i + 20), told = await Promise.all(some.map(g => toVault(env, g.owner, 'share-leave', { sid: g.sid, who: uid, closed: true }).then(x => x.ok, () => false)));
-    done.push(...some.filter((_, k) => told[k]).map(g => g.sid));
+    left = (await box({ done: some.filter((_, k) => told[k]).map(g => g.sid) })).left;
   }
-  const { left } = await box({ done });
+  if (!gifts.length) left = (await box({ done: [] })).left;
   if (left) throw new HttpError(503, 'busy', '还有没清完的，请稍后再试');
   return r;
 }
@@ -2488,30 +2525,28 @@ export class ServerVault {
       }
       case 'share-open': {
         // 有人打开：记下是谁（分享的人看得到，影片只给记着的人）
-        const h = await this.live(uid, b.sid), { id, name } = b.who, known = own(h.guests, id);
+        const h = await this.live(uid, b.sid, b.again), { id, name } = b.who, known = own(h.guests, id);
         if (b.path && !h.items.some(i => i.path === b.path)) throw invalid();
         if (id !== uid && (!known || h.guests[id].name !== name)) {
           if (!known && Object.keys(h.guests).length >= GUESTS_MAX) throw new HttpError(403, 'share_full', '打开这个分享的人太多了');
           await this.keep(uid, { ['h:' + h.sid]: { ...h, guests: { ...h.guests, [id]: { name, at: known ? h.guests[id].at : now } } } });
         }
-        return json({ own: id === uid, share: { id: h.sid, server: h.server, kind: h.kind, by: h.by, film: h.film, items: h.items.map(listed), days: h.days, expires: h.expires } });
+        return json({ own: id === uid, fresh: id !== uid && !known, share: { id: h.sid, server: h.server, kind: h.kind, by: h.by, film: h.film, items: h.items.map(listed), days: h.days, expires: h.expires } });
       }
       case 'share-leave': {
-        const h = await this.peek(uid, 'h:' + b.sid);
-        if (h && own(h.guests, b.who)) {
+        // closed：TA 注销了，在哪个房间里放过、用了多少也不留（不管名字还在不在）。自己说不要了的照记：退出去再打开，用量不能从头算
+        const h = await this.peek(uid, 'h:' + b.sid), rooms = h && b.closed ? h.rooms.filter(r => r.who !== b.who) : h && h.rooms;
+        if (h && (own(h.guests, b.who) || rooms.length !== h.rooms.length)) {
           const { [b.who]: left, ...guests } = h.guests;
-          // closed：TA 注销了，在哪个房间里放过、今天用了多少也不留。自己说不要了的照记：退出去再打开，用量不能从头算
-          await this.keep(uid, { ['h:' + h.sid]: { ...h, guests, ...(b.closed ? { rooms: h.rooms.filter(r => r.who !== b.who) } : {}) } });
+          await this.keep(uid, { ['h:' + h.sid]: { ...h, guests, rooms } });
         }
-        if (h && b.closed) {
-          const u = await this.used(b.sid);
-          if (own(u.each, b.who)) { delete u.each[b.who]; await s.put('u:' + b.sid, u); }
-        }
+        if (h && b.closed) await this.unuse(b.sid, b.who);
         return json({ ok: true });
       }
       case 'share-room': {
-        // 正在哪个房间里放：停止分享时去说一声
+        // 正在哪个房间里放：停止分享时去说一声。就在这当中注销了的，不再写
         const h = await this.live(uid, b.sid);
+        if (b.who !== uid && !own(h.guests, b.who)) throw gone();
         const all = [...h.rooms.filter(r => r.code !== b.code && now - r.at < MAX_AGE), { code: b.code, at: now, who: b.who }];
         const rooms = all.filter((r, i) => all.slice(i).filter(x => x.who === r.who).length <= ROOMS_ACCOUNT).slice(-ROOMS_KEEP);
         await this.keep(uid, { ['h:' + h.sid]: { ...h, rooms } });
@@ -2624,10 +2659,10 @@ export class ServerVault {
     return `${consent.at}|${((await this.ctx.storage.get('removed')) || {})[server] || 0}`;
   }
 
-  /** 还有效的那一份 */
-  async live(uid, sid) {
+  /** 还有效的那一份。again：收件箱来问的，早过期了、可这一份还在的（kept）说一声 */
+  async live(uid, sid, again) {
     const h = await this.peek(uid, 'h:' + sid), now = Date.now();
-    if (!h || over(h, now)) throw gone(!!h && now - h.expires < OVER_KEEP);
+    if (!h || over(h, now)) throw gone(!!h && now - h.expires < OVER_KEEP, !!h && again === true);
     return h;
   }
 
@@ -2677,6 +2712,14 @@ export class ServerVault {
     return u;
   }
 
+  /** 注销了的：这一份的用量里不留 TA，记着的是哪一天的都一样 */
+  async unuse(sid, who) {
+    const key = 'u:' + sid, kept = await this.ctx.storage.get(key), u = this.usage.get(sid) || kept;
+    if (!u || !(own(u.each, who) || own(kept ? kept.each : {}, who))) return;
+    delete u.each[who];
+    await this.ctx.storage.put(key, u);
+  }
+
   /** 取影片的来问去哪儿取（film）、报用了多少（film-meter）。每一次都重新看这一份还在不在、过期没有、这个人打开过没有 */
   async film(op, b) {
     const { uid, sid, who, dev } = b;
@@ -2694,7 +2737,9 @@ export class ServerVault {
       if (b.done || !may) this.flows.delete(b.flow); else this.flows.set(b.flow, { sid, who, dev, at: now });
       // 停止分享了：什么也不再写
       if (!h || this.shut) return json({ ok: false }, 403);
-      const n = whole(b.bytes, 1e13) || 0, mine = own(u.each, who) ? u.each[who] : (u.each[who] = { reqs: 0, bytes: 0 });
+      // 名字已经不在了的（正看着的时候注销）：只算进合计，不再替 TA 记一条
+      const n = whole(b.bytes, 1e13) || 0, mine = own(u.each, who) ? u.each[who] : { reqs: 0, bytes: 0 };
+      if (who === uid || own(h.guests, who)) u.each[who] = mine;
       mine.bytes += n; u.bytes += n; q.film = (q.film || 0) + n;
       // 要跳去别的网站（网盘的直链）：一天只去这么多家
       const far = !b.out || u.outs.includes(b.out) || (u.outs.length < FILM_SITES && !!u.outs.push(b.out));
@@ -2931,7 +2976,7 @@ export class ServerIndex {
 
 const invalid = () => new HttpError(400, 'share_invalid', '无法分享这部影片');
 /** expired：只是过期了（对方改一下有效期，又能看） */
-const gone = expired => Object.assign(new HttpError(410, 'share_gone', '这个分享已失效'), { extra: expired ? { expired } : {} });
+const gone = (expired, kept) => Object.assign(new HttpError(410, 'share_gone', '这个分享已失效'), { extra: { ...(expired ? { expired } : {}), ...(kept ? { kept } : {}) } });
 const over = (h, now) => h.expires != null && now >= h.expires;
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -3069,31 +3114,32 @@ async function gifts(env, request, url, sid) {
   needCloud(env);
   await slowly(env, 'share:' + user.id);
   const d = url.searchParams.get('d') || '', dev = /^[A-Za-z0-9-]{8,64}$/.test(d) ? d : '';
-  const open = async at => {
-    const r = await toVault(env, at.owner, 'share-open', { sid: at.sid, who: user });
+  const open = async (at, again) => {
+    const r = await toVault(env, at.owner, 'share-open', { sid: at.sid, who: user, again });
     if (!r.ok) return { r };
-    const { share, own } = await r.json();
-    return { own, share: { ...share, own, key: await shareKey(env, at), ticket: await pack(env, '*tickets', { o: at.owner, s: at.sid, u: user.id, d: dev, e: Date.now() + TICKET_MAX }) } };
+    const { share, own, fresh } = await r.json();
+    // 点开链接的每次都记（收件箱里可能已经不列了）；刷新时名字本来就在，又写了一遍的才要看是不是正在注销
+    if (again ? fresh : !own) await noted(env, user.id, at, dev);
+    return { share: { ...share, own, key: await shareKey(env, at), ticket: await pack(env, '*tickets', { o: at.owner, s: at.sid, u: user.id, d: dev, e: Date.now() + TICKET_MAX }) } };
   };
   if (url.searchParams.has('key')) {
     const at = await readKey(env, url.searchParams.get('key'));
     if (!at) throw gone();
-    const { r, own, share } = await open(at);
-    if (r) return r;
-    if (!own) await box('gift', { ...at, dev });
-    return json({ share });
+    const { r, share } = await open(at);
+    return r || json({ share });
   }
-  const list = await Promise.all((await box('gifts')).gifts.map(async g => {
+  const past = [], list = await Promise.all((await box('gifts')).gifts.map(async g => {
     try {
-      const { r, share } = await open(g);
+      const { r, share } = await open(g, true);
       if (share) return share;
-      // 对方停止分享了的，不再问；过期的留着（对方可能改有效期）；别的是这会儿问不出来
+      // 对方停止分享了的、过期很久的，不再问；刚过期的留着（对方可能改有效期）；别的是这会儿问不出来
       const e = r.status === 410 ? await r.json() : null;
+      if (e && e.kept) past.push(g.sid);
       return { id: g.sid, ...(e ? { gone: e.expired ? 'expired' : 'stopped' } : {}) };
     } catch { return { id: g.sid }; }
   }));
   const drop = list.filter(x => x.gone === 'stopped').map(x => x.id);
-  if (drop.length) await box('gifts', { drop });
+  if (drop.length) await box('gifts', { drop, past });
   return json({ shares: list });
 }
 
