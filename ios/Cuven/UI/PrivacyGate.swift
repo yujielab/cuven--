@@ -1,15 +1,17 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 数据与隐私：登录以后先请人看过、同意，才开始使用
+// MARK: - 服务协议与隐私：登录以后先请人看过、同意，才开始使用
 //
 // 什么时候出：登录以后、欢迎页退场以后，没同意过就整屏盖上。样子照网页版的「隐私同意闸门」（web/index.html 的 #pgSheet），
 // 文字从 2026-12-25 起是 App 自己的：照代码逐条核对过，每一句都要真（用户要求 2026-12-25：立场、支持的国家和地区、其他政策与 Anthropic 一致）。
+// 2026-12-26 起先请人看《服务协议》、也要勾（用户要求：同意页改成和官网一致）：全文和官网一字不差，在 TermsNotice.swift。
 // 同意记在 cuven_privacy_consent_v1（{ v, at, scopes, users }），按账户分：版本号对不上（说明换了版本）、这个账户没同意过，都重新问。
 // 没同意以前，使用情况和流量一样也不报（PrivacyGate.agreed：Telemetry、UsageReporter）。不同意的可以退出登录。
 // 这一屏：深色压暗 + 模糊的底，下面推上来一张 92% 屏高的玻璃弹层（顶边圆角 28，没有关闭钮，不能下滑关掉）：
-// 图标、「数据与隐私」、四条要点、「阅读完整隐私说明」（展开是全文，PrivacyNotice；「我的」里随时能再看）、三项要勾的。
-// 三项都勾上「同意并继续」才亮；点了按钮变绿「已同意」，0.62 秒后弹层退下去。
+// 图标、「服务协议与隐私」、五条要点、两份文件（「服务协议」「隐私说明」，点开各是一整页；「我的」里随时能再看）、四项要勾的。
+// 文件不在这一页里展开：协议有七千字，展开了，要勾的几格就被推到很远的下面。看完关掉，回到原处接着勾。
+// 四项都勾上「同意并继续」才亮；点了按钮变绿「已同意」，0.62 秒后弹层退下去。
 // 弹层顶上不画把手：把手表示能拖动改高度，这张弹层拖不动（C51）。
 // 整屏只有一颗醒目的按钮「同意并继续」（C35、C81）。
 // 通知不在这里问，也不是放行的条件：权限挪到有人打开「账户」里「新片上架通知」的那一刻再向系统要（C78、C79）。
@@ -18,10 +20,15 @@ import UIKit
 /// 网页版 hasConsent / onAgree 的那一份记录
 enum PrivacyGate {
     static let key = "cuven_privacy_consent_v1"
-    static let version = "2026-12-25"
+    /// 同意页是哪一版：协议、说明、要勾的几格，改了哪一样都换一个新的，每个人重新看、重新勾一次
+    static let version = "2026-12-26"
+    /// 其中《服务协议》是哪一版：和 Resources/Terms.json 里的 v、官网写的生效日期同一个
+    static let terms = "2026-12-25"
 
     struct Record: Codable {
         struct Scopes: Codable {
+            /// 《服务协议》。2026-12-26 以前没有这一项
+            var terms: Bool?
             var privacy: Bool
             var crossBorder: Bool
             var age: Bool
@@ -54,12 +61,12 @@ enum PrivacyGate {
     }
 
     /// user：是谁点的同意
-    static func record(user me: String?, privacy: Bool, crossBorder: Bool, age: Bool, notifications: Bool) -> String {
+    static func record(user me: String?, terms: Bool, privacy: Bool, crossBorder: Bool, age: Bool, notifications: Bool) -> String {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let old = read(), before = old?.v == version ? old?.users ?? [] : []
         let r = Record(v: version, at: f.string(from: Date()),
-                       scopes: .init(privacy: privacy, crossBorder: crossBorder, age: age, notifications: notifications),
+                       scopes: .init(terms: terms, privacy: privacy, crossBorder: crossBorder, age: age, notifications: notifications),
                        users: before.filter { $0 != me } + (me.map { [$0] } ?? []))
         guard let d = try? JSONEncoder().encode(r) else { return "" }
         return String(decoding: d, as: UTF8.self)
@@ -76,11 +83,13 @@ struct PrivacyGateView: View {
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 100
     private var ts: CGFloat { min(1.6, max(0.85, textScale / 100)) }
 
+    @State private var terms = false
     @State private var privacy = false
     @State private var crossBorder = false
     @State private var age = false
 
-    @State private var expanded = false
+    /// 正在看哪一份：服务协议、隐私说明
+    @State private var reading: ProfileSheet?
     @State private var agreed = false
     @State private var pulse = false
     @State private var sheetIn = false
@@ -96,9 +105,9 @@ struct PrivacyGateView: View {
     private static let pop = Animation.timingCurve(0.33, 0.40, 0.12, 1.23, duration: 0.241)
     private static let dismiss = Animation.timingCurve(0.32, 0.72, 0, 1, duration: 0.42)
 
-    /// 还差几项：只算隐私三项（通知不是放行条件：C78、C79）
+    /// 还差几项（通知不是放行条件：C78、C79）
     private var missing: Int {
-        [privacy, crossBorder, age].filter { !$0 }.count
+        [terms, privacy, crossBorder, age].filter { !$0 }.count
     }
 
     var body: some View {
@@ -139,6 +148,7 @@ struct PrivacyGateView: View {
                       y: geo.size.height / 2 + (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
         }
         .environment(\.colorScheme, .dark)
+        .sheet(item: $reading) { ProfileSheetView(sheet: $0) }
         // 盖着的时候这台设备被登出了（登录过期、改过密码、账户停用）：收起来，让登录页和上面说的原因露出来。登录以后再问
         .onChange(of: account.isLoggedIn) { _, now in if !now { leave() } }
         .onAppear {
@@ -156,7 +166,7 @@ struct PrivacyGateView: View {
                 VStack(spacing: 0) {
                     head
                     points
-                    details
+                    papers
                     choices
                     Color.clear.frame(height: 8)
                 }
@@ -176,7 +186,7 @@ struct PrivacyGateView: View {
         .accessibilityIdentifier("privacy-gate")
     }
 
-    /// 图标（0.32 秒后弹出来）、「数据与隐私」（28 粗体）、一句说明（16 号 65% 白），依次升上来
+    /// 图标（0.32 秒后弹出来）、「服务协议与隐私」（28 粗体）、一句说明（16 号 65% 白），依次升上来
     private var head: some View {
         VStack(spacing: 0) {
             Image("PrivacyIcon")
@@ -188,13 +198,13 @@ struct PrivacyGateView: View {
                 .scaleEffect(shown ? 1 : 0.78)
                 .animation(reduceMotion ? nil : Self.pop.delay(0.32), value: appeared)
                 .accessibilityHidden(true)
-            Text(L("数据与隐私"))
+            Text(L("服务协议与隐私"))
                 .font(.system(size: 28 * ts, weight: .bold))
                 .tracking(-0.62)
                 .foregroundStyle(.white)
                 .modifier(Rise(on: shown, delay: 0.42, reduce: reduceMotion))
                 .accessibilityAddTraits(.isHeader)
-            Text(L("开始使用以前，请了解 Cuven Max 如何处理您的信息。"))
+            Text(L("开始使用以前，请了解您与 Cuven 之间的约定，以及 Cuven Max 如何处理您的信息。"))
                 .font(.system(size: 16 * ts))
                 .lineSpacing(16 * 0.55 - 4)
                 .foregroundStyle(Self.text2)
@@ -211,9 +221,9 @@ struct PrivacyGateView: View {
 
     private var shown: Bool { appeared || reduceMotion }
 
-    /// 四条要点：16 号 500，行间一条白 8% 的线，依次升上来（0.56 / 0.62 / 0.68 / 0.74 秒）
+    /// 五条要点：16 号 500，行间一条白 8% 的线，从 0.56 秒起依次升上来
     private var points: some View {
-        let items = [L("没有广告，也不出售您的信息"), L("您自己服务器的密码，经您同意才会存储到云端"), L("相机的画面，只在您的设备上处理"), L("发送给 Cuven 的信息，传输时全程加密")]
+        let items = [L("没有广告，也不出售您的信息"), L("您自己服务器的密码，经您同意才会存储到云端"), L("相机的画面，只在您的设备上处理"), L("发送给 Cuven 的信息，传输时全程加密"), L("仅供个人使用。片库、Cloud 等均为赠送，可能更改或收回")]
         return VStack(spacing: 0) {
             ForEach(items.indices, id: \.self) { i in
                 Text(items[i])
@@ -232,44 +242,40 @@ struct PrivacyGateView: View {
         .padding(.top, 40)
     }
 
-    /// 「阅读完整隐私说明」：白 5% 的圆角 14 的条，右边 ›（展开时转成朝下、变蓝），下面滑出全文
-    private var details: some View {
+    /// 两份文件：白 5% 的圆角 14 的卡，一行一份，右边 ›
+    private var papers: some View {
         VStack(spacing: 0) {
-            Button {
-                withAnimation(reduceMotion ? nil : Self.present) { expanded.toggle() }
-            } label: {
-                HStack(spacing: 12) {
-                    Text(L("阅读完整隐私说明"))
-                        .font(.system(size: 15 * ts, weight: .medium))
-                        .tracking(-0.15)
-                        .foregroundStyle(.white)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 15 * ts, weight: .semibold))
-                        .foregroundStyle(expanded ? Self.blue : Self.text3)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .frame(width: 18, height: 18)
-                }
-                .padding(16)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(GlassEdge(radius: 14))
-                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(PressTint(radius: 14))
-            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .hoverEffect(.highlight)
-            .accessibilityIdentifier("pg-disclose")
-            .accessibilityValue(expanded ? L("已展开") : L("已收起"))
-
-            if expanded {
-                PrivacyNotice()
-                    .padding(.top, 8)
-                    .padding(.horizontal, 2)
-                    .padding(.bottom, 2)
-                    .transition(.opacity.combined(with: .offset(y: 6)))
-            }
+            paper(L("服务协议"), .terms, id: "pg-read-terms")
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1).padding(.leading, 16)
+            paper(L("隐私说明"), .privacy, id: "pg-read-privacy")
         }
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(GlassEdge(radius: 14))
         .padding(.top, 24)
+    }
+
+    private func paper(_ title: String, _ which: ProfileSheet, id: String) -> some View {
+        Button { reading = which } label: {
+            HStack(spacing: 12) {
+                Text(title)
+                    .font(.system(size: 16 * ts))
+                    .tracking(-0.19)
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13 * ts, weight: .semibold))
+                    .foregroundStyle(Self.text3)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressTint(radius: 0))
+        .contentShape(.hoverEffect, Rectangle())
+        .hoverEffect(.highlight)
+        .accessibilityIdentifier(id)
     }
 
     // MARK: 请您确认
@@ -289,7 +295,8 @@ struct PrivacyGateView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 16)
             VStack(spacing: 0) {
-                checkRow(isOn: $privacy, title: L("我已阅读并同意上述隐私说明"), note: nil, id: "pg-privacy", first: true)
+                checkRow(isOn: $terms, title: L("我已阅读并同意服务协议"), note: nil, id: "pg-terms", first: true)
+                checkRow(isOn: $privacy, title: L("我已阅读并同意隐私说明"), note: nil, id: "pg-privacy", first: false)
                 checkRow(isOn: $crossBorder, title: L("我同意我的信息可能在我所在的国家或地区以外处理"),
                          note: L("由 Cuven 与说明中的服务商处理，用途以说明所述为限。"), id: "pg-cross", first: false)
                 checkRow(isOn: $age, title: L("我已年满 18 岁"), note: L("当地法律要求更高年龄的，以当地法律为准。"), id: "pg-age", first: false)
@@ -424,7 +431,7 @@ struct PrivacyGateView: View {
     private func agree() {
         guard missing == 0, !agreed else { return }
         // 通知不在这里问：scopes.notifications 记 false（键与 JSON 的样子不变）
-        consent = PrivacyGate.record(user: account.session?.userId, privacy: privacy, crossBorder: crossBorder, age: age, notifications: false)
+        consent = PrivacyGate.record(user: account.session?.userId, terms: terms, privacy: privacy, crossBorder: crossBorder, age: age, notifications: false)
         Haptics.success()
         withAnimation(.easeOut(duration: 0.2)) { agreed = true }
         // 按钮轻轻鼓一下（网页版 pgPulse）；减弱动态效果时不鼓
@@ -451,6 +458,7 @@ struct PrivacyGateView: View {
     }
 
     private func leave() {
+        reading = nil
         withAnimation(reduceMotion ? .easeOut(duration: 0.01) : Self.dismiss) { sheetIn = false }
         DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.05 : 0.42)) { onDone() }
     }
@@ -458,7 +466,7 @@ struct PrivacyGateView: View {
 
 // MARK: - 隐私说明（全文）
 
-/// 同意页里展开看的、「我的」里随时再看的，是同一份。
+/// 同意页里点开看的、「我的」里随时再看的，是同一份。
 /// 每一句都照代码核对过（2026-12-25）。App 里多收、多发一样，或者换一家服务商，先改这里，再把 PrivacyGate.version 换成新的一版。
 /// 影片资料从哪家来，界面上不写名字（用户要求，docs/ios-design.md「不出现 TMDB」），说明里指到官网的「登录与隐私」。
 struct PrivacyNotice: View {
@@ -490,6 +498,7 @@ struct PrivacyNotice: View {
             Row(name: L("使用情况"), text: L("使用时长、流量、出现过的错误，以及开启了哪些功能。播放您自己服务器上的影片，只计时长，不附带片名。这些在您同意这份说明之后才会发送。")),
             Row(name: L("设备与网络"), text: L("设备编号、型号、系统版本、屏幕尺寸、内存大小、语言与时区；IP 地址与网络状况，包括是否正在使用 VPN 或代理。")),
             Row(name: L("大致位置"), text: L("根据 IP 地址、时区、语言与网络状况，推算您所在的国家、地区与城市。App 不使用系统的定位服务。")),
+            Row(name: L("订单"), text: L("在付款页购买的，会记录订单号、金额、时间与链上的那一笔，以及您同意的协议版本与时间，用于对账与退款。付款页记录的全部内容，见 www.cuven.us/privacy。")),
             Row(name: L("邮件"), text: L("满意度调查等邮件会记录您是否打开，打开时的 IP 地址、大致地点与设备，以及您在调查中的选择与意见。")),
         ]))
         all.append(Part(title: L("我们如何使用"), texts: [

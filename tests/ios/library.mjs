@@ -1,5 +1,7 @@
 // 片名索引（TitleIndex）、搜索结果怎么并成一张卡（LibrarySearch.add）、筛选菜单里的年份，和家庭视频、音乐视频不混进电影（媒体库）；
 // 片库「电影」「剧集」两页怎么排、只看哪些（LibraryOrder、LibraryMemory）
+import { fileURLToPath } from 'node:url';
+
 export default ({ read, code, cut, ok, swift }) => {
   const ls = code('Cuven/Core/LibrarySearch.swift'), st = code('Cuven/Core/Stores.swift'), xb = code('Cuven/External/ExternalBrowse.swift'), xs = code('Cuven/External/ExternalStore.swift');
   const cls = cut(ls, 'final class LibrarySearch {'), plain = s => s.replace(/@ObservationIgnored /g, '').replace(/private(\(set\))? /g, '');
@@ -30,7 +32,7 @@ export default ({ read, code, cut, ok, swift }) => {
         let a = AccountStore(), d = UserDefaults.standard
         d.removeObject(forKey: PrivacyGate.key)
         func sign(_ u: String?) { a.session = u.map { Session(userId: $0) }; TokenBroker.me = u }
-        func agree() { d.set(PrivacyGate.record(user: a.session?.userId, privacy: true, crossBorder: true, age: true, notifications: false), forKey: PrivacyGate.key) }
+        func agree() { d.set(PrivacyGate.record(user: a.session?.userId, terms: true, privacy: true, crossBorder: true, age: true, notifications: false), forKey: PrivacyGate.key) }
         ok(!PrivacyGate.shouldShow(a) && !PrivacyGate.agreed, "没登录：不问，也不算同意")
         sign("a"); ok(PrivacyGate.shouldShow(a) && !PrivacyGate.agreed, "登录了、没同意过：要问")
         agree(); ok(!PrivacyGate.shouldShow(a) && PrivacyGate.agreed, "同意以后不再问")
@@ -42,6 +44,31 @@ export default ({ read, code, cut, ok, swift }) => {
         sign("a"); ok(PrivacyGate.shouldShow(a) && !PrivacyGate.agreed, "说明换了一版：重新问")
         d.removeObject(forKey: PrivacyGate.key)
     }`]);
+  // ── 服务协议（Resources/Terms.json，从官网抄来）：和同意页是同一版，中英对得上，App 真的读得进去 ──
+  {
+    const at = fileURLToPath(new URL('../../ios/Cuven/Resources/Terms.json', import.meta.url)), deal = JSON.parse(read('Cuven/Resources/Terms.json')), v = /static let terms = "([\d-]+)"/.exec(pg)?.[1];
+    const shape = e => e.parts.map(p => [p.id, p.items.map(i => [i.text.length, i.rows?.length ?? 0])]), runs = e => e.parts.flatMap(p => p.items.flatMap(i => i.text.flat())), words = e => [e.date, ...e.parts.flatMap(p => [p.title, ...p.items.flatMap(i => [i.name, ...(i.rows ?? []).flat()])]), ...runs(e).map(r => r.t)].join('\n');
+    ok(deal.v === v && deal.zh.date.replace(/\D+/g, '-').replace(/-(\d)(?=-)/g, '-0$1').startsWith(v), '服务协议和同意页写的是同一版', [deal.v, v, deal.zh.date]);
+    ok(deal.zh.parts.length >= 13 && JSON.stringify(shape(deal.zh)) === JSON.stringify(shape(deal.en)), '中英两份：节、条、段、表都对得上');
+    ok(!/\[\[|\]\]|<\/?\w|&\w+;|undefined|TMDB|OpenSubtitles|tv\.cuven\.us|片源/.test(words(deal.zh) + words(deal.en)) && !/[\u4e00-\u9fff]/.test(words(deal.en)), '没有漏拆的标签，英文那份没有漏译的，也没有不该出现的名字');
+    ok([...runs(deal.zh), ...runs(deal.en)].every(r => r.t && (!r.a || /^(?:mailto:customer@cuven\.us|https:\/\/www\.cuven\.us\/)/.test(r.a))), '点得开的只有官网和公开的邮箱');
+    ok(['refund', 'pay', 'gift', 'limits'].every(id => deal.zh.parts.some(p => p.id === id)) && deal.zh.parts.find(p => p.id === 'refund').items[0].rows.every(r => r.length === 3 && r.every(Boolean)), '退款那张表三列都在');
+    const gate = cut(pg, 'struct PrivacyGateView: View');
+    ok(/\[terms, privacy, crossBorder, age\]\.filter/.test(gate) && /checkRow\(isOn: \$terms, title: L\("我已阅读并同意服务协议"\)/.test(gate) && /PrivacyGate\.record\(user: account\.session\?\.userId, terms: terms,/.test(gate), '不勾服务协议，按钮不亮；勾了记下来');
+    ok(/paper\(L\("服务协议"\), \.terms,/.test(gate) && /paper\(L\("隐私说明"\), \.privacy,/.test(gate) && /\.sheet\(item: \$reading\)/.test(gate) && /reading = nil/.test(cut(gate, 'private func leave()')), '两份文件点开看；登出、同意以后跟着收起来');
+    ok(/profileSheet = \.terms/.test(code('Cuven/UI/AccountView.swift')) && /case \.terms: ProfileSheetFrame\(title: L\("服务协议"\)\) \{ TermsNotice\(\) \}/.test(code('Cuven/UI/AccountProfile.swift')), '「我的」里随时能再看');
+    swift.push([[], `deal()`, `
+      ${cut(code('Cuven/UI/TermsNotice.swift'), 'struct Agreement: Decodable').replace(/\n\s*static let whole[\s\S]*?self, from: \$0\) \}/, '')}
+      static func deal() {
+          guard let d = try? Data(contentsOf: URL(fileURLWithPath: ${JSON.stringify(at)})), let a = try? JSONDecoder().decode(Agreement.self, from: d) else { ok(false, "服务协议读不进来"); return }
+          same(a.v, ${JSON.stringify(v)}, "读进来是这一版")
+          for e in [a.zh, a.en] {
+              ok(e.parts.count == ${deal.zh.parts.length} && e.parts.map(\\.items.count).reduce(0, +) == ${deal.zh.parts.flatMap(p => p.items).length}, "节、条一样不少")
+              ok(e.parts.flatMap(\\.items).allSatisfy { !$0.name.isEmpty && (!$0.text.isEmpty || $0.rows?.isEmpty == false) && $0.text.allSatisfy { !$0.isEmpty } }, "每一条都有名字，有正文或者有表")
+              ok(e.parts.flatMap(\\.items).flatMap(\\.text).flatMap { $0 }.compactMap(\\.a).allSatisfy { URL(string: $0) != nil }, "链接都是好的")
+          }
+      }`]);
+  }
   // 按日期播的、按年份放的：季号就是哪一年，写成「2023 年」
   swift.push([[], `
     same(yearText(2023), "2023 年", "2023 季写成哪一年"); same(yearText(202304), "2023 年 4 月", "202304 写成哪一年几月")

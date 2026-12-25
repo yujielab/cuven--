@@ -776,6 +776,12 @@ struct AccountView: View {
                     }
                 }
                 AccountDivider()
+                Button { profileSheet = .terms } label: {
+                    AccountRow(icon: "doc.text", title: L("服务协议")) { AccountChevron() }
+                }
+                .buttonStyle(AccountRowPress())
+                .accessibilityIdentifier("account-terms")
+                AccountDivider()
                 Button { profileSheet = .privacy } label: {
                     AccountRow(icon: "hand.raised", title: L("隐私说明")) { AccountChevron() }
                 }

@@ -1,0 +1,1725 @@
+{
+ "v": "2026-12-25",
+ "zh": {
+  "date": "2026 年 12 月 25 日起生效",
+  "parts": [
+   {
+    "id": "who",
+    "title": "关于这份协议",
+    "items": [
+     {
+      "name": "我们是谁",
+      "text": [
+       [
+        {
+         "t": "Cuven 是一个团队，为私人打造界面、交互与前沿技术，并提供服务与技术维护。"
+        },
+        {
+         "t": "Cuven Max 的所有者与实际控制人，是一位个人开发者。",
+         "b": true
+        },
+        {
+         "t": "下文所称“我们”，指 Cuven、这位所有者，以及为我们工作的人。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "何时视为同意",
+      "text": [
+       [
+        {
+         "t": "在付款页勾选同意，或付款、下载、使用 Cuven Max，均表示您已阅读并同意这份协议。我们会记录您同意的时间、版本与语言。若不同意，请不要付款，也不要使用。领取好友通行证的朋友，同样适用这份协议。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "谁可以使用",
+      "text": [
+       [
+        {
+         "t": "您须年满 18 岁；当地要求更高年龄的，以当地为准。您所在的地方，也须允许您使用 Cuven Max 与 USDT。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "如何联系我们",
+      "text": [
+       [
+        {
+         "t": "customer@cuven.us",
+         "a": "mailto:customer@cuven.us"
+        }
+       ],
+       [
+        {
+         "t": "我们会尽快回复，通常不会超过 72 小时。我们的网站是 www.cuven.us 与 share.cuven.us，付款只在后者进行。Cuven Max 没有建立任何 Telegram 群组。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "buy",
+    "title": "您所购买的",
+    "items": [
+     {
+      "name": "100 USDT 买到什么",
+      "text": [
+       [
+        {
+         "t": "100 USDT 买到的，是 Cuven Max 这一程序",
+         "b": true
+        },
+        {
+         "t": "：由 Cuven 设计与制作，供您下载、安装并个人使用。付一次，没有月费，也没有广告。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "包含的内容",
+      "text": [
+       [
+        {
+         "t": "一台 iPhone 或 iPad 的签名"
+        }
+       ],
+       [
+        {
+         "t": "一个 Cuven 账户"
+        }
+       ],
+       [
+        {
+         "t": "自付款之日起，十年内的更新"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "签名",
+      "text": [
+       [
+        {
+         "t": "每台设备都需有各自的签名，方可安装与打开。同一账户可以登录多台设备，第二台需另购一份。签名完成 30 天以后，可以在订单页上更换设备。签名到期由我们重签，不另收费。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "更新",
+      "text": [
+       [
+        {
+         "t": "十年内的技术更新不另收费。新款 iPhone 与 iPad 发布后 72 小时内，提供兼容的版本，以及专属的界面设计与动效。更新中新增的线上服务，归入“赠送的服务”。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "需要的条件",
+      "text": [
+       [
+        {
+         "t": "一台装有 iOS 26 或 iPadOS 26 以上的 iPhone 或 iPad，并能连接网络。付款以前，请先在“设置”中确认版本。因系统版本不符而无法安装的，不按“无法安装”退款。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "不包含的内容",
+      "text": [
+       [
+        {
+         "t": "任何影片，以及影片的任何版权；您自己的服务器与网络；第三方的服务与订阅。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "gift",
+    "title": "赠送的服务",
+    "items": [
+     {
+      "name": "哪些是赠送的",
+      "text": [
+       [
+        {
+         "t": "上述以外的，均为赠送，不计入 100 USDT："
+        }
+       ],
+       [
+        {
+         "t": "Cuven Max Cloud"
+        }
+       ],
+       [
+        {
+         "t": "Cuven Max 自己的片库"
+        }
+       ],
+       [
+        {
+         "t": "一起看，与影片分享"
+        }
+       ],
+       [
+        {
+         "t": "一张好友通行证"
+        }
+       ],
+       [
+        {
+         "t": "秘书一对一服务"
+        }
+       ],
+       [
+        {
+         "t": "日后新增的线上服务"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "随时可以收回",
+      "text": [
+       [
+        {
+         "t": "赠送的服务，Cuven 可在任何时候更改、限制、暂停或收回，无需说明理由，也不退款、不补偿。",
+         "b": true
+        },
+        {
+         "t": "收回之后，您买到的程序依然可以使用。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "即将推出的",
+      "text": [
+       [
+        {
+         "t": "智能翻译、画质增强与 3 TB 的云端私人服务器尚未上线，同为赠送。何时推出、推出时的形态、最终是否推出，均未确定。请依据目前可用的功能，决定是否付款。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "pay",
+    "title": "付款与签名",
+    "items": [
+     {
+      "name": "付款方式",
+      "text": [
+       [
+        {
+         "t": "只接受 USDT，只使用 Arbitrum One 网络，只在 share.cuven.us。请按付款页所示的金额转账，一位不可有差：100 USDT 之后的几位小数，用于识别您的这一笔。转账手续费由网络或交易所收取，并非由我们收取。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "转账有误",
+      "text": [
+       [
+        {
+         "t": "金额不足的，补足即可；多转的，退还给您。选错网络、填错地址的，我们会协助查找，但不保证能够找回；无法找回的，我们无法退款。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "您支付的款项",
+      "text": [
+       [
+        {
+         "t": "付款所用的 USDT 须来源合法，且您有权动用。由此应缴的税款，由您自行缴纳。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "签名需时多久",
+      "text": [
+       [
+        {
+         "t": "付清款项并填妥资料后，我们"
+        },
+        {
+         "t": "最迟在 72 小时内",
+         "b": true
+        },
+        {
+         "t": "签好，并以邮件通知您。资料有误需要更正，或等候期间更换了设备的，自更正完成时重新计算。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "服务地区",
+      "text": [
+       [
+        {
+         "t": "Cuven Max 仅在"
+        },
+        {
+         "t": "支持的国家和地区",
+         "a": "https://www.cuven.us/trust#places"
+        },
+        {
+         "t": "提供。请勿在其他地区申请账户、付款或使用。"
+        }
+       ],
+       [
+        {
+         "t": "在服务地区与使用规范上，我们采用与 Anthropic 一致的标准，并随其更新。这是我们自己的选择，我们与 Anthropic 没有从属或合作关系。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "refund",
+    "title": "退款",
+    "items": [
+     {
+      "name": "可退多少",
+      "text": [],
+      "rows": [
+       [
+        "超过 72 小时仍未签好",
+        "签好以前",
+        "100 USDT"
+       ],
+       [
+        "改变主意",
+        "付款 14 天以内",
+        "50 USDT"
+       ],
+       [
+        "改变主意（您在欧盟，且签名尚未开始制作）",
+        "付款 14 天以内",
+        "100 USDT"
+       ],
+       [
+        "您在欧盟，始终无法安装，且我们未能协助解决",
+        "签好 14 天以内",
+        "100 USDT"
+       ],
+       [
+        "iOS 上有其他播放器，整体超越 Cuven Max",
+        "随时",
+        "100 USDT"
+       ],
+       [
+        "其他情形",
+        "—",
+        "不退款"
+       ]
+      ]
+     },
+     {
+      "name": "如何认定“超越”",
+      "text": [
+       [
+        {
+         "t": "须有确实、公认、客观的依据，证明 Cuven Max 在界面设计、交互、动效与核心流媒体技术上，整体均已被其超越。由我们核实，通过后退款。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "一项补充权利",
+      "text": [
+       [
+        {
+         "t": "“被超越即退款”，是 Cuven 额外提供给您的一项补充权利。依据不足的，我们会驳回。多次恶意提交虚假依据，或侮辱、诋毁、诽谤我们工作人员的，我们会撤销并永久停用您的 Cuven Max，已付款项不予退还。对 Cuven Max 的评价，无论褒贬，都不影响您的账户与退款。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "如何申请",
+      "text": [
+       [
+        {
+         "t": "请写信至 "
+        },
+        {
+         "t": "customer@cuven.us",
+         "a": "mailto:customer@cuven.us"
+        },
+        {
+         "t": "，或在付款页最下方的“写给我们”中说明：订单号、原因，以及收款用的 Arbitrum One 地址。无法安装的，请先让我们协助您解决一次。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "多久到账",
+      "text": [
+       [
+        {
+         "t": "确认之后 14 天以内，以 USDT 退至您提供的地址，不收取手续费。若地址有误，已退还的款项无法追回。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "退款之后",
+      "text": [
+       [
+        {
+         "t": "这一份的签名、账户与好友通行证一并停用，请将 Cuven Max 从设备上删除。同一账户另有一份在使用的，账户照常使用。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "若您在欧盟",
+      "text": [
+       [
+        {
+         "t": "付款 14 天以内、我们尚未开始制作签名的，您可以撤回，并获全额退款。若您同意我们立即开始制作，即表示您知悉：签名一经开始制作，这项撤回权随即消失，此后改变主意，按上文退还一半。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "use",
+    "title": "如何使用",
+    "items": [
+     {
+      "name": "权利归属",
+      "text": [
+       [
+        {
+         "t": "Cuven Max 的技术、界面、代码与名称，均归 Cuven 所有。",
+         "b": true
+        },
+        {
+         "t": "使用 Cuven Max，即是使用 Cuven 的技术。您获得的是使用权：仅供您个人使用，非独家，亦不可转让。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "仅供个人使用",
+      "text": [
+       [
+        {
+         "t": "不提供给公司、机构、工作室，也不提供给任何商业用途。用于商业、转卖、出租、公开放映，或用于制作竞争产品的，均未获得我们的许可；我们对其不作任何保证，也不承担任何责任。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "不得进行的行为",
+      "text": [
+       [
+        {
+         "t": "不得复制、仿制、拆解、反编译、破解，不得绕过签名或登录，不得用于训练人工智能，也不得攻击、抓取或拖慢我们的服务。法律允许且不得以约定排除的，以及开源部分的许可证所允许的，不在此列。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "使用规范",
+      "text": [
+       [
+        {
+         "t": "不得用于违法或侵权；不得侵犯他人隐私，或未经同意监视、识别他人；不得存放、播放或分享危害儿童的内容；不得绕过服务地区的限制，或协助他人绕过。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "您的账户",
+      "text": [
+       [
+        {
+         "t": "请妥善保管密码与订单链接；以您的账户进行的操作，视为您本人所为。若怀疑账户被他人使用，请立即写信给我们。不再需要账户时，写信即可注销。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "何时会停用",
+      "text": [
+       [
+        {
+         "t": "违反这份协议、侵犯他人权利、使用虚假的付款记录，或威胁、骚扰我们的，我们可以暂停或停用其账户与签名，不予退款。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "content",
+    "title": "影片与版权",
+    "items": [
+     {
+      "name": "您的影片",
+      "text": [
+       [
+        {
+         "t": "Cuven 不提供您所持有影片的任何版权。",
+         "b": true
+        },
+        {
+         "t": "凡接入、存放、下载、分享的，每一部均由您自行确认：您有权如此使用。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "因您而起的纠纷",
+      "text": [
+       [
+        {
+         "t": "因您的影片、您的服务器，或您违反这份协议，而有人向我们追究的，由您承担，包括赔偿、罚款与合理的律师费。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "致权利人",
+      "text": [
+       [
+        {
+         "t": "若您认为 Cuven Max 或本网站中有任何内容侵犯了您的权利，请写信至 "
+        },
+        {
+         "t": "customer@cuven.us",
+         "a": "mailto:customer@cuven.us"
+        },
+        {
+         "t": "。核实之后，我们会立即撤下。信中需写明的内容，请见“"
+        },
+        {
+         "t": "版权与商标",
+         "a": "https://www.cuven.us/legal#notice"
+        },
+        {
+         "t": "”。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "屡次侵权",
+      "text": [
+       [
+        {
+         "t": "多次侵犯他人版权的账户，我们会予以停用。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "第三方的名称与服务",
+      "text": [
+       [
+        {
+         "t": "Apple、杜比、Emby、Jellyfin、Plex 等公司与项目，与 Cuven 没有从属或合作关系，也未认可或担保 Cuven Max。使用它们的服务时，适用其各自的条款。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "cloud",
+    "title": "Cuven Max Cloud",
+    "items": [
+     {
+      "name": "由谁管理",
+      "text": [
+       [
+        {
+         "t": "Cuven Max Cloud 归 Cuven 所有，由 Cuven 全权控制。",
+         "b": true
+        },
+        {
+         "t": "它是赠送的服务，是否开启由您决定。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "您存入的内容",
+      "text": [
+       [
+        {
+         "t": "仍归您所有。您同意我们为提供这项服务，代您保存、同步与备份。关闭 Cloud 后，所存内容随即删除，已由其他用户更新过的影片列表除外；关闭时没有联网的，恢复连接后删除。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "内容遗失",
+      "text": [
+       [
+        {
+         "t": "云端的内容若丢失、损坏或无法打开，我们不予赔偿，即使错在我们。",
+         "b": true
+        },
+        {
+         "t": "它是赠送的服务。重要的内容，请自行另存一份。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "data",
+    "title": "您的资料",
+    "items": [
+     {
+      "name": "收集什么，保留多久",
+      "text": [
+       [
+        {
+         "t": "均写在“"
+        },
+        {
+         "t": "登录与隐私",
+         "a": "https://www.cuven.us/privacy#data"
+        },
+        {
+         "t": "”中。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "查看、更改与删除",
+      "text": [
+       [
+        {
+         "t": "请用您登录的邮箱写信给我们，确认为您本人后办理。删除之后，只保留以下各项：订单号、金额、时间、链上的那一笔，您同意这份协议的记录（时间、版本、语言），以及少量用于账户安全与服务运行的记录，其中可能有邮箱，通常不超过一年。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "资料安全事件",
+      "text": [
+       [
+        {
+         "t": "若影响到您，我们会尽快写信告知。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "limits",
+    "title": "保证与责任",
+    "items": [
+     {
+      "name": "按现状提供",
+      "text": [
+       [
+        {
+         "t": "程序与服务均按现状提供。我们会尽力而为，但不保证始终不中断、不出错，不保证每一部影片均可播放，也不保证满足您的每一项要求。除这份协议写明的以外，我们不作其他保证，无论明示，或法律上默示。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "超出我们控制的",
+      "text": [
+       [
+        {
+         "t": "Apple 的系统、证书与规则，第三方的服务，您的网络、服务器与影片，法律的变化，以及停电、断网、攻击与天灾，均超出我们的控制。由此造成无法使用、延误或签名被作废的，不视为我们违约。我们会尽力恢复，但不保证一定成功。退款依照上表办理。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "不予赔偿的",
+      "text": [
+       [
+        {
+         "t": "除上文写明的退款外，其他损失我们不予赔偿：丢失的资料与观看进度、耽误的时间、减少的收入、他人向您的追究，以及任何间接损失。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "赔偿上限",
+      "text": [
+       [
+        {
+         "t": "无论出于何种原因、以何种理由提出，我们就一份 Cuven Max 承担的全部责任，"
+        },
+        {
+         "t": "合计不超过您为它支付的 100 USDT",
+         "b": true
+        },
+        {
+         "t": "，已退还给您的款项计算在内。赠送的服务未收取费用，因此不予赔偿。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "网站与影片中的说法",
+      "text": [
+       [
+        {
+         "t": "网站、影片与 App 中的介绍与演示，旨在让您了解 Cuven Max，并非另外的保证。写明“我们承诺”的，以其旁边与脚注所列条件为准。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "法律不允许免除的",
+      "text": [
+       [
+        {
+         "t": "因故意或重大过失造成的、造成人身伤害的，以及法律不允许免除的其他责任，以上各条均不适用。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "offline",
+    "title": "若 Cuven 遭遇变故",
+    "items": [
+     {
+      "name": "离线版本",
+      "text": [
+       [
+        {
+         "t": "Cuven Max 是独立的软件。即使遭遇任何变故，也备有离线版本可以提供给您。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "其中不包含",
+      "text": [
+       [
+        {
+         "t": "依赖 Cuven 服务器的功能，例如 Cloud、片库与一起看。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "dispute",
+    "title": "若有分歧",
+    "items": [
+     {
+      "name": "请先写信",
+      "text": [
+       [
+        {
+         "t": "请先写信至 "
+        },
+        {
+         "t": "customer@cuven.us",
+         "a": "mailto:customer@cuven.us"
+        },
+        {
+         "t": "，说明情况与您希望的结果，并给我们 30 天时间解决。在此之前，双方均不提起诉讼。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "仍无法达成一致",
+      "text": [
+       [
+        {
+         "t": "适用 Cuven Max 所有者所在地的法律，由当地法院处理。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "仅代表本人",
+      "text": [
+       [
+        {
+         "t": "在法律允许的范围内，您只能以自己的名义、为自己提出，不参加集体诉讼，也不代表他人。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "一年以内",
+      "text": [
+       [
+        {
+         "t": "在法律允许的范围内，须自知悉该事项之日起一年以内提出，逾期不得再提。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "您所在地的法律",
+      "text": [
+       [
+        {
+         "t": "这份协议不减少法律赋予消费者的权利。",
+         "b": true
+        },
+        {
+         "t": "您所在地的法律有不得以约定更改的规定，从其规定；这份协议的其余部分依然有效。"
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "rest",
+    "title": "其他",
+    "items": [
+     {
+      "name": "协议的修改",
+      "text": [
+       [
+        {
+         "t": "如有修改，会在此写明日期与内容。已付款的，买到的程序适用付款当日的版本；赠送的服务，适用最新的版本。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "转让",
+      "text": [
+       [
+        {
+         "t": "未经我们书面同意，您不得将账户、签名或这份协议转让给他人。Cuven 可以将其转让给接手 Cuven Max 的人。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "部分条款无效时",
+      "text": [
+       [
+        {
+         "t": "任何一条在您所在地无效，其余各条依然有效。我们一次未予追究，不等于此后放弃。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "语言版本",
+      "text": [
+       [
+        {
+         "t": "这份协议有五种语言。含义不一致之处，以简体中文为准；法律另有规定的，从其规定。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "全部约定",
+      "text": [
+       [
+        {
+         "t": "这份协议是您与我们之间的全部约定，取代此前口头或书面的一切说法。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "修改记录",
+      "text": [
+       [
+        {
+         "t": "2026 年 12 月 25 日：第一版。"
+        }
+       ]
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "en": {
+  "date": "Effective December 25, 2026",
+  "parts": [
+   {
+    "id": "who",
+    "title": "About this agreement",
+    "items": [
+     {
+      "name": "Who we are",
+      "text": [
+       [
+        {
+         "t": "Cuven is a team that crafts interfaces, interactions, and advanced technology for individuals, and provides the service and technical upkeep behind them. "
+        },
+        {
+         "t": "Cuven Max is owned and controlled by an individual developer.",
+         "b": true
+        },
+        {
+         "t": " “We” means Cuven, that owner, and the people who work for us."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "When you agree",
+      "text": [
+       [
+        {
+         "t": "By checking the box on the payment page, or by paying for, downloading, or using Cuven Max, you confirm that you have read and accept this agreement. We keep a record of when you agreed, to which version, and in which language. If you do not accept it, please do not pay for or use Cuven Max. The agreement also applies to a friend who uses your Friend Pass."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Who can use it",
+      "text": [
+       [
+        {
+         "t": "You must be at least 18, or older where local law requires it. It must also be legal for you to use Cuven Max and USDT where you are."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "How to reach us",
+      "text": [
+       [
+        {
+         "t": "customer@cuven.us",
+         "a": "mailto:customer@cuven.us"
+        }
+       ],
+       [
+        {
+         "t": "We reply as soon as we can, usually within 72 hours. Our websites are www.cuven.us and share.cuven.us, and we take payment only on share.cuven.us. Cuven Max has not set up any Telegram groups."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "buy",
+    "title": "What you buy",
+    "items": [
+     {
+      "name": "What 100 USDT buys",
+      "text": [
+       [
+        {
+         "t": "100 USDT buys the Cuven Max app",
+         "b": true
+        },
+        {
+         "t": ", designed and made by Cuven, for you to download, install, and use yourself. You pay once. There is no monthly fee, and there are no ads."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "What is included",
+      "text": [
+       [
+        {
+         "t": "A signature for one iPhone or iPad"
+        }
+       ],
+       [
+        {
+         "t": "One Cuven account"
+        }
+       ],
+       [
+        {
+         "t": "Updates for ten years from the day you pay"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "The signature",
+      "text": [
+       [
+        {
+         "t": "Each device needs its own signature to install and open the app. You can sign in to one account on several devices, but a second device needs a second purchase. You can switch to a different device on your order page 30 days after signing. When a signature expires, we renew it at no extra charge."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Updates",
+      "text": [
+       [
+        {
+         "t": "Technology updates within those ten years cost nothing extra. Within 72 hours of the release of a new iPhone or iPad, we provide a version compatible with it, along with an interface design and motion made for it. Any online service added by an update counts as a complimentary service."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "What you need",
+      "text": [
+       [
+        {
+         "t": "An iPhone or iPad with iOS 26 or iPadOS 26 or later, and an internet connection. Check your version in Settings before you pay. If the app will not install because your version is too old, the refund for installation problems does not apply."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "What is not included",
+      "text": [
+       [
+        {
+         "t": "Any movies or shows, or any rights to them; your own server and network; and other companies’ services and subscriptions."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "gift",
+    "title": "Complimentary services",
+    "items": [
+     {
+      "name": "What is complimentary",
+      "text": [
+       [
+        {
+         "t": "Everything beyond the list above is complimentary and is not part of the 100 USDT:"
+        }
+       ],
+       [
+        {
+         "t": "Cuven Max Cloud"
+        }
+       ],
+       [
+        {
+         "t": "The Cuven Max library"
+        }
+       ],
+       [
+        {
+         "t": "Watch Together, and sharing"
+        }
+       ],
+       [
+        {
+         "t": "One Friend Pass"
+        }
+       ],
+       [
+        {
+         "t": "One‑on‑one service from a private secretary"
+        }
+       ],
+       [
+        {
+         "t": "Online services added later"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "We can withdraw them",
+      "text": [
+       [
+        {
+         "t": "Cuven can change, limit, suspend, or withdraw any complimentary service at any time, without giving a reason and without refund or compensation.",
+         "b": true
+        },
+        {
+         "t": " The app you bought keeps working."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Coming soon",
+      "text": [
+       [
+        {
+         "t": "AI translation, video enhancement, and the 3 TB private cloud server are not available yet, and they are complimentary, too. When they will launch, what they will be like, and whether they will launch at all have not been decided. Please base your decision to pay on what you can use today."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "pay",
+    "title": "Payment and signing",
+    "items": [
+     {
+      "name": "How to pay",
+      "text": [
+       [
+        {
+         "t": "We accept USDT only, on the Arbitrum One network only, and at share.cuven.us only. Send exactly the amount shown on the payment page: the decimals after 100 USDT are how we recognize your payment. Transfer fees go to the network or the exchange, not to us."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "If a transfer goes wrong",
+      "text": [
+       [
+        {
+         "t": "If you sent too little, send the rest. If you sent too much, we return it. If you used the wrong network or address, we will help you look for it, but it cannot always be recovered. We cannot refund what cannot be recovered."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Your funds",
+      "text": [
+       [
+        {
+         "t": "The USDT you pay with must come from a lawful source and be yours to spend. Any taxes you owe because of the payment are yours to pay."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "When it is ready",
+      "text": [
+       [
+        {
+         "t": "Once you have paid in full and filled in your details, we sign the app and email you "
+        },
+        {
+         "t": "within 72 hours",
+         "b": true
+        },
+        {
+         "t": ". If your details need correcting, or you switch devices while you wait, the 72 hours start again from that change."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Where it is available",
+      "text": [
+       [
+        {
+         "t": "Cuven Max is available only in "
+        },
+        {
+         "t": "supported countries and regions",
+         "a": "https://www.cuven.us/en/trust#places"
+        },
+        {
+         "t": ". Please do not apply for an account, pay, or use it anywhere else."
+        }
+       ],
+       [
+        {
+         "t": "For where Cuven Max is available and how it may be used, we follow the same standard as Anthropic, and we update ours when theirs changes. This is our own choice. We are not affiliated or partnered with Anthropic."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "refund",
+    "title": "Refunds",
+    "items": [
+     {
+      "name": "What you get back",
+      "text": [],
+      "rows": [
+       [
+        "Not signed within 72 hours",
+        "Before it is signed",
+        "100 USDT"
+       ],
+       [
+        "A change of mind",
+        "Within 14 days of paying",
+        "50 USDT"
+       ],
+       [
+        "You change your mind (you are in the EU, and we have not started on your signature)",
+        "Within 14 days of paying",
+        "100 USDT"
+       ],
+       [
+        "You are in the EU, the app will not install, and we could not get it working",
+        "Within 14 days of signing",
+        "100 USDT"
+       ],
+       [
+        "Another player on iOS has surpassed Cuven Max overall",
+        "Any time",
+        "100 USDT"
+       ],
+       [
+        "Anything else",
+        "—",
+        "No refund"
+       ]
+      ]
+     },
+     {
+      "name": "What “surpassed” means",
+      "text": [
+       [
+        {
+         "t": "There must be solid, widely recognized, and objective evidence that it has surpassed Cuven Max overall in interface design, interaction, motion, and core streaming technology. We review the evidence and refund you once it is approved."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "An additional right",
+      "text": [
+       [
+        {
+         "t": "The right to a refund if Cuven Max is surpassed is an additional right that Cuven offers you. Where the evidence is insufficient, we will decline the request. If false evidence is submitted repeatedly in bad faith, or if our staff are insulted, disparaged, or defamed, we will revoke and permanently disable your Cuven Max, and your payment will not be returned. Reviews of Cuven Max, favorable or not, never affect your account or a refund."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "How to ask",
+      "text": [
+       [
+        {
+         "t": "Write to "
+        },
+        {
+         "t": "customer@cuven.us",
+         "a": "mailto:customer@cuven.us"
+        },
+        {
+         "t": ", or use “Write to us” at the bottom of the payment page. Include your order number, the reason, and an Arbitrum One address to receive the refund. If the app will not install, please let us help you first."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "When you get it",
+      "text": [
+       [
+        {
+         "t": "Within 14 days of confirming your refund, we send USDT to the address you gave us, at no cost to you. If the address is wrong, the refund cannot be recovered."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "After a refund",
+      "text": [
+       [
+        {
+         "t": "The signature, account, and Friend Pass from that purchase stop working. Please delete Cuven Max from your devices. If the same account has another purchase in use, the account stays open."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "If you are in the EU",
+      "text": [
+       [
+        {
+         "t": "Within 14 days of paying, and before we have started on your signature, you can withdraw from the purchase and get a full refund. If you agree to our starting right away, you also acknowledge that this right ends as soon as work on your signature begins. After that, a change of mind is refunded at half, as above."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "use",
+    "title": "Using Cuven Max",
+    "items": [
+     {
+      "name": "Who owns it",
+      "text": [
+       [
+        {
+         "t": "The technology, interface, code, and name of Cuven Max belong to Cuven.",
+         "b": true
+        },
+        {
+         "t": " Using Cuven Max means using Cuven’s technology. What you get is a right to use it that is personal, non‑exclusive, and non‑transferable."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Personal use only",
+      "text": [
+       [
+        {
+         "t": "Cuven Max is not offered to companies, organizations, or studios, or for any commercial purpose. Anyone who uses it commercially, resells it, rents it out, shows it in public, or uses it to build a competing product does so without our permission. We make no warranties to them and accept no liability."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "What you cannot do",
+      "text": [
+       [
+        {
+         "t": "You may not copy, imitate, take apart, decompile, or crack Cuven Max, get around signing or sign‑in, use it to train artificial intelligence, or attack, scrape, or overload our services. This does not affect anything the law lets you do regardless of an agreement, or anything the licenses of open‑source components allow."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Acceptable use",
+      "text": [
+       [
+        {
+         "t": "You may not use Cuven Max for anything unlawful or infringing; invade anyone’s privacy, or monitor or identify people without their consent; store, play, or share content that harms children; or get around our regional limits, or help others do so."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Your account",
+      "text": [
+       [
+        {
+         "t": "Keep your password and order link safe. Anything done with your account counts as done by you. If you think someone else is using it, write to us right away. When you no longer want it, write to us and we will delete it."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "When we may end access",
+      "text": [
+       [
+        {
+         "t": "If you break this agreement, infringe someone’s rights, use a false payment record, or threaten or harass us, we may suspend or end your account and signature without a refund."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "content",
+    "title": "Movies and copyright",
+    "items": [
+     {
+      "name": "Your movies",
+      "text": [
+       [
+        {
+         "t": "Cuven does not give you any rights to the movies and shows you hold.",
+         "b": true
+        },
+        {
+         "t": " For everything you connect, store, download, or share, it is up to you to make sure you have the right to use it that way."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Claims you cause",
+      "text": [
+       [
+        {
+         "t": "If someone brings a claim against us because of your movies, your server, or your breach of this agreement, you cover it, including damages, fines, and reasonable legal fees."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "For rights holders",
+      "text": [
+       [
+        {
+         "t": "If you believe something in Cuven Max or on this website infringes your rights, write to "
+        },
+        {
+         "t": "customer@cuven.us",
+         "a": "mailto:customer@cuven.us"
+        },
+        {
+         "t": ". Once we have verified it, we take it down right away. What to include is listed in "
+        },
+        {
+         "t": "Copyright & Trademarks",
+         "a": "https://www.cuven.us/en/legal#notice"
+        },
+        {
+         "t": "."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Repeat infringement",
+      "text": [
+       [
+        {
+         "t": "We end the accounts of people who repeatedly infringe copyright."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Other companies",
+      "text": [
+       [
+        {
+         "t": "Apple, Dolby, Emby, Jellyfin, Plex, and the other companies and projects mentioned are not affiliated or partnered with Cuven, and do not endorse or guarantee Cuven Max. When you use their services, their own terms apply."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "cloud",
+    "title": "Cuven Max Cloud",
+    "items": [
+     {
+      "name": "Who controls it",
+      "text": [
+       [
+        {
+         "t": "Cuven Max Cloud belongs to Cuven and is fully controlled by Cuven.",
+         "b": true
+        },
+        {
+         "t": " It is a complimentary service, and whether you turn it on is up to you."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "What you store",
+      "text": [
+       [
+        {
+         "t": "It is still yours. You agree that we may store, sync, and back it up for you in order to provide the service. When you turn off Cloud, what is stored there is deleted, except film lists that other users have since updated. If you are offline at the time, the deletion takes place once you are back online."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "If something is lost",
+      "text": [
+       [
+        {
+         "t": "If anything in the cloud is lost, damaged, or cannot be opened, we do not compensate you, even if it is our fault.",
+         "b": true
+        },
+        {
+         "t": " It is a complimentary service. Keep your own copy of anything important."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "data",
+    "title": "Your information",
+    "items": [
+     {
+      "name": "What we keep, and how long",
+      "text": [
+       [
+        {
+         "t": "It is all in "
+        },
+        {
+         "t": "Sign‑In & Privacy",
+         "a": "https://www.cuven.us/en/privacy#data"
+        },
+        {
+         "t": "."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "See, correct, or delete it",
+      "text": [
+       [
+        {
+         "t": "Write to us from the email address you sign in with. Once we have confirmed it is you, we will take care of it. After deletion, we keep only these: the order number, the amount, the time, the transaction on the blockchain, the record that you accepted this agreement (when, which version, and in which language), and a small number of records needed for account security and for running the service, which may include your email address and are generally kept for no more than a year."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "If something goes wrong",
+      "text": [
+       [
+        {
+         "t": "If your information is affected, we will write to you as soon as we can."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "limits",
+    "title": "Warranty and liability",
+    "items": [
+     {
+      "name": "As is",
+      "text": [
+       [
+        {
+         "t": "The app and services are provided as is. We do our best, but we do not guarantee that they will run without interruption or error, that every title will play, or that they will meet every need. Apart from what this agreement says, we give no other warranties, express or implied."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "What we do not control",
+      "text": [
+       [
+        {
+         "t": "We do not control Apple’s systems, certificates, and rules; other companies’ services; your network, server, or movies; changes in the law; or power failures, network outages, attacks, and natural disasters. If any of these stops or delays the app, or voids a signature, that is not a breach on our part. We will do our best to restore it, but cannot guarantee success. Refunds still follow the table above."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "What we do not cover",
+      "text": [
+       [
+        {
+         "t": "Apart from the refunds above, we do not cover other losses: lost data or watch progress, lost time, lost income, claims others bring against you, or any indirect loss."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "The most we would owe",
+      "text": [
+       [
+        {
+         "t": "Whatever the cause and whatever the grounds, our total liability for each purchase of Cuven Max is "
+        },
+        {
+         "t": "no more than the 100 USDT you paid for it",
+         "b": true
+        },
+        {
+         "t": ", including anything already refunded. Complimentary services cost you nothing, so nothing is owed for them."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "What our website and films say",
+      "text": [
+       [
+        {
+         "t": "Descriptions and demonstrations on our website, in our films, and in the app are there to show you what Cuven Max is like. They are not additional warranties. Where we say “our promise,” the conditions beside it and in its footnote apply."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "What cannot be limited",
+      "text": [
+       [
+        {
+         "t": "None of this limits our liability for intentional harm, gross negligence, or personal injury, or any other liability the law does not allow us to limit."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "offline",
+    "title": "If something happens to Cuven",
+    "items": [
+     {
+      "name": "The offline version",
+      "text": [
+       [
+        {
+         "t": "Cuven Max is independent software. Should anything happen to Cuven, there is a backup offline version we can provide to you."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "What it does not include",
+      "text": [
+       [
+        {
+         "t": "Anything that relies on Cuven’s servers, such as Cloud, the library, and Watch Together."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "dispute",
+    "title": "If we disagree",
+    "items": [
+     {
+      "name": "Write to us first",
+      "text": [
+       [
+        {
+         "t": "First write to "
+        },
+        {
+         "t": "customer@cuven.us",
+         "a": "mailto:customer@cuven.us"
+        },
+        {
+         "t": ", tell us what happened and what outcome you want, and give us 30 days to resolve it. Until then, neither of us takes the other to court."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "If that does not work",
+      "text": [
+       [
+        {
+         "t": "The law of the place where the owner of Cuven Max is based applies, and the courts there decide."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "On your own behalf",
+      "text": [
+       [
+        {
+         "t": "As far as the law allows, you bring any claim in your own name and for yourself only. You do not join a class action or represent others."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Within one year",
+      "text": [
+       [
+        {
+         "t": "As far as the law allows, you must bring a claim within one year of learning about the problem. After that, it cannot be brought."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Your local law",
+      "text": [
+       [
+        {
+         "t": "Nothing here takes away the rights the law gives consumers.",
+         "b": true
+        },
+        {
+         "t": " Where your local law has rules that an agreement cannot change, those rules apply, and the rest of this agreement stays in force."
+        }
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "id": "rest",
+    "title": "Everything else",
+    "items": [
+     {
+      "name": "Changes",
+      "text": [
+       [
+        {
+         "t": "When we change this agreement, we note the date and what changed here. If you have already paid, the version from the day you paid applies to the app you bought. The latest version applies to complimentary services."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Transfer",
+      "text": [
+       [
+        {
+         "t": "You cannot transfer your account, your signature, or this agreement to anyone else without our written consent. Cuven can transfer the agreement to whoever takes over Cuven Max."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "If one part does not hold",
+      "text": [
+       [
+        {
+         "t": "If any part of this agreement is not valid where you live, the rest still applies. If we do not act on something once, we have not given up the right to act later."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Language",
+      "text": [
+       [
+        {
+         "t": "This agreement comes in five languages. Where the meaning differs, the Simplified Chinese version prevails, unless the law says otherwise."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "The whole agreement",
+      "text": [
+       [
+        {
+         "t": "This is the entire agreement between you and us, and it replaces anything said or written before."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "History",
+      "text": [
+       [
+        {
+         "t": "December 25, 2026: First version."
+        }
+       ]
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}
