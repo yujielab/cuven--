@@ -218,6 +218,10 @@ part('隐私闸门：通知是可选的', async () => {
   ok(!g.row, '这个浏览器没有推送：通知那一组不出现', g);
   const said = await pg.evaluate(() => document.getElementById('pgSheet').textContent);
   ok(/年满 18 岁/.test(said) && /customer@cuven\.us/.test(said) && !/14 周岁|端到端|Cuven Inc|International Limited|个人信息保护法|TMDB/.test(said), '说明是现在的规定：18 岁、写信的地址；旧的那几样都不在了');
+  await pg.click('#pgDisclose');
+  const open = await until(pg, () => { const p = document.getElementById('pgPanel'), last = p.querySelector('h3:last-of-type'); return p.offsetHeight > 600 && p.offsetHeight >= p.scrollHeight - 2 && last.getBoundingClientRect().height > 0; });
+  const links = await pg.evaluate(() => [...document.querySelectorAll('#pgPanel a')].map(a => a.href));
+  ok(open && ['mailto:customer@cuven.us', 'https://www.cuven.us/trust#places', 'https://www.cuven.us/privacy'].every(x => links.includes(x)), '「阅读完整隐私说明」点得开，写信的地址、名单、官网那页都能点', links);
   for (const id of ['pgPrivacy', 'pgCross']) await tick(pg, id);
   ok(!(await gate(pg)).agree, '隐私三项差一项还是进不去');
   await tick(pg, 'pgAge');
