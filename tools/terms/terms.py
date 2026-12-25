@@ -12,6 +12,8 @@ from html.parser import HTMLParser
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, 'ios/Cuven/Resources/Terms.json')
 SITE = 'https://www.cuven.us'
+# 协议里写的还是旧地址，官网拼页时换到新家（2026-12-26 起说明都在 /policies 底下），这里一样换
+MOVED = {'/terms': '/policies/terms', '/privacy': '/policies/privacy', '/trust': '/policies/trust', '/legal': '/policies/legal', '/cloud': '/policies/cloud'}
 
 
 class Tree(HTMLParser):
@@ -48,7 +50,8 @@ def link(href, lang):
     """官网里的地址 → App 里点得开的；同一页里跳的（#gift）不做链接"""
     if href.startswith('#'): return None
     if href.startswith(('mailto:', 'https://')): return href
-    if href.startswith('/'): return SITE + ('' if lang == 'zh' else '/' + lang) + href
+    if href.startswith('/'):
+        path, mark, at = href.partition('#'); return SITE + ('' if lang == 'zh' else '/' + lang) + MOVED.get(path, path) + mark + at
     sys.exit('没见过的地址：' + href)
 
 

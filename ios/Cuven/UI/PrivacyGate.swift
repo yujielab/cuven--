@@ -21,9 +21,9 @@ import UIKit
 enum PrivacyGate {
     static let key = "cuven_privacy_consent_v1"
     /// 同意页是哪一版：协议、说明、要勾的几格，改了哪一样都换一个新的，每个人重新看、重新勾一次
-    static let version = "2026-12-26"
+    static let version = "2026-12-26.2"
     /// 其中《服务协议》是哪一版：和 Resources/Terms.json 里的 v、官网写的生效日期同一个
-    static let terms = "2026-12-25"
+    static let terms = "2026-12-26"
 
     struct Record: Codable {
         struct Scopes: Codable {
@@ -498,11 +498,11 @@ struct PrivacyNotice: View {
             Row(name: L("使用情况"), text: L("使用时长、流量、出现过的错误，以及开启了哪些功能。播放您自己服务器上的影片，只计时长，不附带片名。这些在您同意这份说明之后才会发送。")),
             Row(name: L("设备与网络"), text: L("设备编号、型号、系统版本、屏幕尺寸、内存大小、语言与时区；IP 地址与网络状况，包括是否正在使用 VPN 或代理。")),
             Row(name: L("大致位置"), text: L("根据 IP 地址、时区、语言与网络状况，推算您所在的国家、地区与城市。App 不使用系统的定位服务。")),
-            Row(name: L("订单"), text: L("在付款页购买的，会记录订单号、金额、时间与链上的那一笔，以及您同意的协议版本与时间，用于对账与退款。付款页记录的全部内容，见 www.cuven.us/privacy。")),
+            Row(name: L("订单"), text: L("在付款页购买的，会记录订单号、金额、时间与链上的那一笔，您同意的协议版本、勾选的选项与时间，居住在欧盟的还有所在的国家，用于对账与退款。付款页记录的全部内容，见 www.cuven.us/policies/privacy。")),
             Row(name: L("邮件"), text: L("满意度调查等邮件会记录您是否打开，打开时的 IP 地址、大致地点与设备，以及您在调查中的选择与意见。")),
         ]))
         all.append(Part(title: L("我们如何使用"), texts: [
-            L("用于提供与改进 Cuven Max、保护账户，以及识别异常，例如在不支持的国家或地区使用、短时间内在多个国家或地区使用、以脚本访问，或流量、设备数量明显高于平常。识别到异常时，系统可能会自动停用账户，并以邮件说明原因。若有疑问，请写信至 customer@cuven.us。"),
+            L("用于提供与改进 Cuven Max、保护账户，以及识别异常，例如在不支持的国家或地区使用（中国大陆的豁免见服务协议）、短时间内在多个国家或地区使用、以脚本访问，或流量、设备数量明显高于平常。识别到异常时，系统可能会自动停用账户，并以邮件说明原因。若有疑问，请写信至 customer@cuven.us。"),
             L("我们也会用您的电子邮件地址发送账户通知、使用指南、新版本消息、满意度调查，以及久未使用时的问候。除账户通知外，都可以在邮件中退订。"),
         ]))
         all.append(Part(title: L("您主动发送的"), texts: [
@@ -534,7 +534,7 @@ struct PrivacyNotice: View {
         ]))
         all.append(Part(title: L("由谁处理，在哪里处理"), texts: [
             L("Cuven 是一个团队，Cuven Max 的所有者是一位个人开发者。为我们运行服务器与发送邮件的服务商，代我们处理您的信息。您的账户信息存储在北美，其他信息也可能在您所在的国家或地区以外处理。"),
-            L("查询影片资料与字幕时，Cuven 会将影片编号、片名或文件指纹转交 Apple 与提供影片资料、字幕的服务；在短剧中搜索时，输入的文字会转交内容的提供方。两者都不附带您的账户。部分图片、预告片与短剧，由 App 直接向 Apple、提供影片资料的服务或内容的提供方获取；添加或使用 Plex 服务器时，App 会直接连接 Plex，并提供设备编号、设备名称与系统版本。App 直接连接的这些服务，可以得知您的 IP 地址。影片资料与字幕来自哪些服务，见 www.cuven.us/privacy。"),
+            L("查询影片资料与字幕时，Cuven 会将影片编号、片名或文件指纹转交 Apple 与提供影片资料、字幕的服务；在短剧中搜索时，输入的文字会转交内容的提供方。两者都不附带您的账户。部分图片、预告片与短剧，由 App 直接向 Apple、提供影片资料的服务或内容的提供方获取；添加或使用 Plex 服务器时，App 会直接连接 Plex，并提供设备编号、设备名称与系统版本。App 直接连接的这些服务，可以得知您的 IP 地址。影片资料与字幕来自哪些服务，见 www.cuven.us/policies/privacy。"),
             L("知道您用户名或电子邮件的人，可以看到您的姓名与用户名。一起看时，同伴可以看到您的姓名、头像、设备类型与聊天内容；拿到邀请链接的人，可以看到发起人的姓名与片名。打开他人分享的链接时，分享的人可以看到您的姓名。"),
             L("除这份说明所述与法律要求外，我们不会将您的信息提供给他人，也不会出售。"),
         ]))
@@ -550,7 +550,7 @@ struct PrivacyNotice: View {
             L("您所在地的法律赋予您的权利，不受这份说明影响。"),
         ]))
         all.append(Part(title: L("谁可以使用"), texts: [
-            L("您须年满 18 岁；当地法律要求更高年龄的，以当地法律为准。Cuven Max 仅在支持的国家和地区提供，名单见 www.cuven.us/trust。在其他国家或地区使用的，账户可能会被停用。"),
+            L("您须年满 18 岁；当地法律要求更高年龄的，以当地法律为准。Cuven Max 仅在支持的国家和地区提供，名单见 www.cuven.us/policies/trust；中国大陆另有豁免，见服务协议。在其他国家或地区使用的，账户可能会被停用。"),
         ]))
         return all
     }
@@ -596,7 +596,8 @@ struct PrivacyNotice: View {
 
     private static func linked(_ t: String) -> AttributedString {
         var a = AttributedString(t)
-        for (s, to) in [("customer@cuven.us", "mailto:customer@cuven.us"), ("www.cuven.us/trust", "https://www.cuven.us/trust#places"), ("www.cuven.us/privacy", "https://www.cuven.us/privacy")] {
+        let site = CuvenSite.root
+        for (s, to) in [("customer@cuven.us", "mailto:customer@cuven.us"), ("www.cuven.us/policies/trust", site + "/policies/trust#places"), ("www.cuven.us/policies/privacy", site + "/policies/privacy")] {
             guard let r = a.range(of: s) else { continue }
             a[r].link = URL(string: to)
         }

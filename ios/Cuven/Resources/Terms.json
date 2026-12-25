@@ -1,7 +1,7 @@
 {
- "v": "2026-12-25",
+ "v": "2026-12-26",
  "zh": {
-  "date": "2026 年 12 月 25 日起生效",
+  "date": "2026 年 12 月 26 日起生效",
   "parts": [
    {
     "id": "who",
@@ -55,7 +55,7 @@
        ],
        [
         {
-         "t": "我们会尽快回复，通常不会超过 72 小时。我们的网站是 www.cuven.us 与 share.cuven.us，付款只在后者进行。Cuven Max 没有建立任何 Telegram 群组。"
+         "t": "我们会尽快回复，通常不会超过 72 小时。我们的网站是 www.cuven.us 与 share.cuven.us，付款只在 www.cuven.us/pay 进行。2026 年 12 月 26 日以前的订单，仍在 share.cuven.us 办理。Cuven Max 没有建立任何 Telegram 群组。"
         }
        ]
       ]
@@ -187,6 +187,16 @@
       ]
      },
      {
+      "name": "好友通行证",
+      "text": [
+       [
+        {
+         "t": "每一份附赠一张，可转赠一位朋友，何时送出不设期限。一经送出，便不能换成别人。它是赠送的服务，同样适用下一条。"
+        }
+       ]
+      ]
+     },
+     {
       "name": "随时可以收回",
       "text": [
        [
@@ -221,7 +231,7 @@
       "text": [
        [
         {
-         "t": "只接受 USDT，只使用 Arbitrum One 网络，只在 share.cuven.us。请按付款页所示的金额转账，一位不可有差：100 USDT 之后的几位小数，用于识别您的这一笔。转账手续费由网络或交易所收取，并非由我们收取。"
+         "t": "只接受 USDT，只使用 Arbitrum One 网络，只在 www.cuven.us/pay。请按付款页所示的金额转账，一位不可有差：100 USDT 之后的几位小数，用于识别您的这一笔。转账手续费由网络或交易所收取，并非由我们收取。"
         }
        ]
       ]
@@ -232,6 +242,16 @@
        [
         {
          "t": "金额不足的，补足即可；多转的，退还给您。选错网络、填错地址的，我们会协助查找，但不保证能够找回；无法找回的，我们无法退款。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "每天的名额",
+      "text": [
+       [
+        {
+         "t": "我们每天接受的付款有名额限制。到达上限时，我们可能会关闭付款；已付款的订单照常办理。"
         }
        ]
       ]
@@ -258,7 +278,7 @@
          "b": true
         },
         {
-         "t": "签好，并以邮件通知您。资料有误需要更正，或等候期间更换了设备的，自更正完成时重新计算。"
+         "t": "签好，并以邮件通知您。资料有误需要更正，或等候期间更换了设备的，自更正完成时重新计算。您居住在欧盟、且未同意现在就开始签名的，自付款满 14 天起算。"
         }
        ]
       ]
@@ -272,15 +292,55 @@
         },
         {
          "t": "支持的国家和地区",
-         "a": "https://www.cuven.us/trust#places"
+         "a": "https://www.cuven.us/policies/trust#places"
         },
         {
-         "t": "提供。请勿在其他地区申请账户、付款或使用。"
+         "t": "提供。请勿在其他地区申请账户、付款或使用。付款以前，请先确认您所在的地方在名单之内。中国大陆另有豁免，见下一条。"
         }
        ],
        [
         {
-         "t": "在服务地区与使用规范上，我们采用与 Anthropic 一致的标准，并随其更新。这是我们自己的选择，我们与 Anthropic 没有从属或合作关系。"
+         "t": "付款之后查明您所在的地方不在名单之内，又不符合下一条豁免的，这一份的签名与账户，连同您送出的好友通行证，一并停用，已付款项不予退还。",
+         "b": true
+        }
+       ],
+       [
+        {
+         "t": "除下一条豁免以外，在服务地区与使用规范上，我们采用与 Anthropic 一致的标准，并随其更新。这是我们自己的选择，我们与 Anthropic 没有从属或合作关系。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "中国大陆的豁免",
+      "text": [
+       [
+        {
+         "t": "您在中国大陆，使用 VPN 购买，并在使用 Cuven Max 时一直保持 VPN 连接的，豁免于上一条：照常购买，照常使用，账户不会因为您身在中国大陆而停用。收到好友通行证的朋友，同样适用。"
+        }
+       ],
+       [
+        {
+         "t": "依这一条购买的，除“被超越”以外，没有退款的权利。",
+         "b": true
+        },
+        {
+         "t": "下文“可退多少”中的其他各项，包括签名超过 72 小时与改变主意，均不适用。付款以前，请先确认您接受这一点。"
+        }
+       ],
+       [
+        {
+         "t": "VPN 由您自行准备。Cuven 不提供 VPN，也不推荐任何一家；在当地使用是否合规，由您自行判断并负责。没有保持连接的，不在豁免之内。"
+        }
+       ],
+       [
+        {
+         "t": "豁免只及于 Cuven Max 自己的地区规定。第三方的服务另有地区规定的，从其规定：即将推出的智能翻译由 Claude 等第三方提供，上线之后不在豁免之内。"
+        }
+       ],
+       [
+        {
+         "t": "法律规定不得以约定排除的权利，不受这一条影响。"
         }
        ]
       ]
@@ -293,7 +353,13 @@
     "items": [
      {
       "name": "可退多少",
-      "text": [],
+      "text": [
+       [
+        {
+         "t": "依“中国大陆的豁免”购买的，只适用“整体超越”这一项。"
+        }
+       ]
+      ],
       "rows": [
        [
         "超过 72 小时仍未签好",
@@ -306,12 +372,12 @@
         "50 USDT"
        ],
        [
-        "改变主意（您在欧盟，且签名尚未开始制作）",
+        "改变主意（您居住在欧盟，且签名尚未开始制作）",
         "付款 14 天以内",
         "100 USDT"
        ],
        [
-        "您在欧盟，始终无法安装，且我们未能协助解决",
+        "您居住在欧盟，始终无法安装，且我们未能协助解决",
         "签好 14 天以内",
         "100 USDT"
        ],
@@ -332,7 +398,21 @@
       "text": [
        [
         {
-         "t": "须有确实、公认、客观的依据，证明 Cuven Max 在界面设计、交互、动效与核心流媒体技术上，整体均已被其超越。由我们核实，通过后退款。"
+         "t": "须有确实、公认、客观的依据，证明 Cuven Max 在界面设计、交互、动效与核心流媒体技术上，整体均已被其超越。由我们先行核实依据。"
+        }
+       ],
+       [
+        {
+         "t": "认定务求公平、透明。依据充分的，我们会邀请独立的第三方进行双盲测试：隐去名称与标志，参与者与组织者都不知道哪一个是 Cuven Max。每一步都留有记录，全程可查、可回溯；我们的技术团队同时做深入分析。"
+        }
+       ],
+       [
+        {
+         "t": "我们承诺，结论是客观的。",
+         "b": true
+        },
+        {
+         "t": "一经认定被超越，即按上表退款。"
         }
        ]
       ]
@@ -385,11 +465,29 @@
       ]
      },
      {
-      "name": "若您在欧盟",
+      "name": "若您居住在欧盟",
       "text": [
        [
         {
-         "t": "付款 14 天以内、我们尚未开始制作签名的，您可以撤回，并获全额退款。若您同意我们立即开始制作，即表示您知悉：签名一经开始制作，这项撤回权随即消失，此后改变主意，按上文退还一半。"
+         "t": "付款 14 天以内、我们尚未开始制作签名的，您可以撤回，并获全额退款。付款页上有一格“同意现在就开始签名”，是否勾选，由您决定。"
+        }
+       ],
+       [
+        {
+         "t": "勾选的，",
+         "b": true
+        },
+        {
+         "t": "即表示您要求我们立即开始制作，并知悉：签名一经开始制作，这项撤回权随即消失，此后改变主意，按上文退还一半。"
+        }
+       ],
+       [
+        {
+         "t": "不勾选的，",
+         "b": true
+        },
+        {
+         "t": "我们等付款满 14 天之后才开始制作；在此期间，您可以随时撤回，并获全额退款。"
         }
        ]
       ]
@@ -439,7 +537,7 @@
       "text": [
        [
         {
-         "t": "不得用于违法或侵权；不得侵犯他人隐私，或未经同意监视、识别他人；不得存放、播放或分享危害儿童的内容；不得绕过服务地区的限制，或协助他人绕过。"
+         "t": "不得用于违法或侵权；不得侵犯他人隐私，或未经同意监视、识别他人；不得存放、播放或分享危害儿童的内容；不得绕过服务地区的限制，或协助他人绕过（依“中国大陆的豁免”使用的除外）。"
         }
        ]
       ]
@@ -510,7 +608,7 @@
         },
         {
          "t": "版权与商标",
-         "a": "https://www.cuven.us/legal#notice"
+         "a": "https://www.cuven.us/policies/legal#notice"
         },
         {
          "t": "”。"
@@ -597,7 +695,7 @@
         },
         {
          "t": "登录与隐私",
-         "a": "https://www.cuven.us/privacy#data"
+         "a": "https://www.cuven.us/policies/privacy#data"
         },
         {
          "t": "”中。"
@@ -852,6 +950,11 @@
       "text": [
        [
         {
+         "t": "2026 年 12 月 26 日：第二版。付款改在 www.cuven.us/pay；居住在欧盟的客人可以选择是否现在就开始签名；欧盟客人的各项条件，改按居住地认定；好友通行证送出以后不能换人，何时送出不设期限；付款之后查明所在地不在名单之内的，一并停用，不予退款；增加中国大陆的豁免；写明“超越”如何由第三方双盲测试认定；每天的付款名额有限。"
+        }
+       ],
+       [
+        {
          "t": "2026 年 12 月 25 日：第一版。"
         }
        ]
@@ -862,7 +965,7 @@
   ]
  },
  "en": {
-  "date": "Effective December 25, 2026",
+  "date": "Effective December 26, 2026",
   "parts": [
    {
     "id": "who",
@@ -916,7 +1019,7 @@
        ],
        [
         {
-         "t": "We reply as soon as we can, usually within 72 hours. Our websites are www.cuven.us and share.cuven.us, and we take payment only on share.cuven.us. Cuven Max has not set up any Telegram groups."
+         "t": "We reply as soon as we can, usually within 72 hours. Our websites are www.cuven.us and share.cuven.us, and we take payment only at www.cuven.us/pay. Orders placed before December 26, 2026 are still handled on share.cuven.us. Cuven Max has not set up any Telegram groups."
         }
        ]
       ]
@@ -1048,6 +1151,16 @@
       ]
      },
      {
+      "name": "Friend Pass",
+      "text": [
+       [
+        {
+         "t": "Each purchase comes with one, to give to one friend, with no deadline for giving it. Once given, it cannot be changed to someone else. It is a complimentary service, so the next item applies to it as well."
+        }
+       ]
+      ]
+     },
+     {
       "name": "We can withdraw them",
       "text": [
        [
@@ -1082,7 +1195,7 @@
       "text": [
        [
         {
-         "t": "We accept USDT only, on the Arbitrum One network only, and at share.cuven.us only. Send exactly the amount shown on the payment page: the decimals after 100 USDT are how we recognize your payment. Transfer fees go to the network or the exchange, not to us."
+         "t": "We accept USDT only, on the Arbitrum One network only, and at www.cuven.us/pay only. Send exactly the amount shown on the payment page: the decimals after 100 USDT are how we recognize your payment. Transfer fees go to the network or the exchange, not to us."
         }
        ]
       ]
@@ -1093,6 +1206,16 @@
        [
         {
          "t": "If you sent too little, send the rest. If you sent too much, we return it. If you used the wrong network or address, we will help you look for it, but it cannot always be recovered. We cannot refund what cannot be recovered."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Daily limit",
+      "text": [
+       [
+        {
+         "t": "We accept a limited number of payments each day. When the limit is reached, we may close payment. Orders already paid for go ahead as usual."
         }
        ]
       ]
@@ -1119,7 +1242,7 @@
          "b": true
         },
         {
-         "t": ". If your details need correcting, or you switch devices while you wait, the 72 hours start again from that change."
+         "t": ". If your details need correcting, or you switch devices while you wait, the 72 hours start again from that change. If you live in the EU and have not agreed to our starting right away, the 72 hours count from the end of the 14th day after you pay."
         }
        ]
       ]
@@ -1133,15 +1256,55 @@
         },
         {
          "t": "supported countries and regions",
-         "a": "https://www.cuven.us/en/trust#places"
+         "a": "https://www.cuven.us/en/policies/trust#places"
         },
         {
-         "t": ". Please do not apply for an account, pay, or use it anywhere else."
+         "t": ". Please do not apply for an account, pay, or use it anywhere else. Before you pay, please check that where you are is on the list. There is an exemption for mainland China; see the next item."
         }
        ],
        [
         {
-         "t": "For where Cuven Max is available and how it may be used, we follow the same standard as Anthropic, and we update ours when theirs changes. This is our own choice. We are not affiliated or partnered with Anthropic."
+         "t": "If we find after you pay that where you are is not on the list, and the exemption in the next item does not apply to you, the signature and account for that purchase are deactivated, along with the Friend Pass you gave, and your payment is not refunded.",
+         "b": true
+        }
+       ],
+       [
+        {
+         "t": "Apart from the exemption in the next item, for where Cuven Max is available and how it may be used, we follow the same standard as Anthropic, and we update ours when theirs changes. This is our own choice. We are not affiliated or partnered with Anthropic."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Exemption for mainland China",
+      "text": [
+       [
+        {
+         "t": "If you are in mainland China, buy over a VPN, and stay connected to a VPN the whole time you use Cuven Max, the previous item does not apply to you: you can buy as usual and use it as usual, and your account will not be deactivated because you are in mainland China. The same applies to a friend who receives a Friend Pass."
+        }
+       ],
+       [
+        {
+         "t": "If you buy under this item, you have no right to a refund, except where Cuven Max is surpassed.",
+         "b": true
+        },
+        {
+         "t": " The other cases under “What you get back” below, including signing that takes longer than 72 hours and a change of mind, do not apply. Before you pay, please make sure you accept this."
+        }
+       ],
+       [
+        {
+         "t": "You arrange the VPN yourself. Cuven does not provide a VPN and does not recommend any. Whether using one complies with the rules where you are is for you to judge, and is your responsibility. If you do not stay connected, the exemption does not cover you."
+        }
+       ],
+       [
+        {
+         "t": "The exemption covers only Cuven Max’s own regional rules. Where a third party’s service has regional rules of its own, those rules apply. The upcoming AI translation is provided by third parties such as Claude, and once it launches it is not covered by the exemption."
+        }
+       ],
+       [
+        {
+         "t": "Rights that the law does not allow to be excluded by agreement are not affected by this item."
         }
        ]
       ]
@@ -1154,7 +1317,13 @@
     "items": [
      {
       "name": "What you get back",
-      "text": [],
+      "text": [
+       [
+        {
+         "t": "For purchases under the exemption for mainland China, only the “surpasses Cuven Max overall” case applies."
+        }
+       ]
+      ],
       "rows": [
        [
         "Not signed within 72 hours",
@@ -1167,12 +1336,12 @@
         "50 USDT"
        ],
        [
-        "You change your mind (you are in the EU, and we have not started on your signature)",
+        "You change your mind (you live in the EU, and we have not started on your signature)",
         "Within 14 days of paying",
         "100 USDT"
        ],
        [
-        "You are in the EU, the app will not install, and we could not get it working",
+        "You live in the EU, the app will not install, and we could not get it working",
         "Within 14 days of signing",
         "100 USDT"
        ],
@@ -1193,7 +1362,21 @@
       "text": [
        [
         {
-         "t": "There must be solid, widely recognized, and objective evidence that it has surpassed Cuven Max overall in interface design, interaction, motion, and core streaming technology. We review the evidence and refund you once it is approved."
+         "t": "There must be solid, widely recognized, and objective evidence that it has surpassed Cuven Max overall in interface design, interaction, motion, and core streaming technology. We verify the evidence first."
+        }
+       ],
+       [
+        {
+         "t": "We aim for the finding to be fair and transparent. Where the evidence is sufficient, we invite an independent third party to run a double-blind test: names and logos are hidden, and neither the participants nor the organizers know which one is Cuven Max. Every step is recorded and can be checked and traced from start to finish. Our technical team carries out an in-depth analysis alongside it."
+        }
+       ],
+       [
+        {
+         "t": "We promise that the conclusion is objective.",
+         "b": true
+        },
+        {
+         "t": " Once Cuven Max is found to have been surpassed, we refund you as shown in the table above."
         }
        ]
       ]
@@ -1246,11 +1429,29 @@
       ]
      },
      {
-      "name": "If you are in the EU",
+      "name": "If you live in the EU",
       "text": [
        [
         {
-         "t": "Within 14 days of paying, and before we have started on your signature, you can withdraw from the purchase and get a full refund. If you agree to our starting right away, you also acknowledge that this right ends as soon as work on your signature begins. After that, a change of mind is refunded at half, as above."
+         "t": "Within 14 days of paying, and before we have started on your signature, you can withdraw from the purchase and get a full refund. The payment page has a box, “I agree to signing starting now.” Whether to check it is up to you."
+        }
+       ],
+       [
+        {
+         "t": "If you check it,",
+         "b": true
+        },
+        {
+         "t": " you are asking us to start right away, and you acknowledge that this right ends as soon as work on your signature begins. After that, a change of mind is refunded at half, as above."
+        }
+       ],
+       [
+        {
+         "t": "If you leave it unchecked,",
+         "b": true
+        },
+        {
+         "t": " we wait until 14 days have passed since you paid before we start. During that time you can withdraw whenever you like and get a full refund."
         }
        ]
       ]
@@ -1300,7 +1501,7 @@
       "text": [
        [
         {
-         "t": "You may not use Cuven Max for anything unlawful or infringing; invade anyone’s privacy, or monitor or identify people without their consent; store, play, or share content that harms children; or get around our regional limits, or help others do so."
+         "t": "You may not use Cuven Max for anything unlawful or infringing; invade anyone’s privacy, or monitor or identify people without their consent; store, play, or share content that harms children; or get around our regional limits, or help others do so (except when using it under the exemption for mainland China)."
         }
        ]
       ]
@@ -1371,7 +1572,7 @@
         },
         {
          "t": "Copyright & Trademarks",
-         "a": "https://www.cuven.us/en/legal#notice"
+         "a": "https://www.cuven.us/en/policies/legal#notice"
         },
         {
          "t": "."
@@ -1458,7 +1659,7 @@
         },
         {
          "t": "Sign‑In & Privacy",
-         "a": "https://www.cuven.us/en/privacy#data"
+         "a": "https://www.cuven.us/en/policies/privacy#data"
         },
         {
          "t": "."
@@ -1711,6 +1912,11 @@
      {
       "name": "History",
       "text": [
+       [
+        {
+         "t": "December 26, 2026: Second version. Payment moves to www.cuven.us/pay. Customers who live in the EU can choose whether signing starts right away. The EU conditions now go by where you live. A Friend Pass cannot be changed to someone else once given, and there is no deadline for giving it. If we find after payment that where you are is not on the list, everything is deactivated without a refund. An exemption for mainland China is added. How a third-party double-blind test establishes that Cuven Max has been surpassed is set out. The number of payments we accept each day is limited."
+        }
+       ],
        [
         {
          "t": "December 25, 2026: First version."

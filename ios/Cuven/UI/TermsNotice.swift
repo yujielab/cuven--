@@ -2,10 +2,15 @@ import SwiftUI
 
 // MARK: - 服务协议（全文）
 //
-// 和官网 www.cuven.us/terms 一字不差（用户要求 2026-12-26：登录后的同意页改成和官网的服务协议一致）。
+// 和官网 www.cuven.us/policies/terms 一字不差（用户要求 2026-12-26：登录后的同意页改成和官网的服务协议一致）。
 // 全文在 Resources/Terms.json，由 tools/terms/terms.py 从官网那一页抄来，中英各一份。别在那个文件里改字：改官网，再抄一次。
 // 协议换了一版：重抄，把 PrivacyGate.terms 换成新的日期、version 也换一个新的，每个人会再看一次、再勾一次。
 // 放在两处：登录后的同意页（PrivacyGate.swift）点开看，「我的 › 登录与安全」里随时再看。
+
+/// 官网。英文界面的人打开英文那一页
+enum CuvenSite {
+    static var root: String { "https://www.cuven.us" + (L10n.isEnglish ? "/en" : "") }
+}
 
 struct Agreement: Decodable {
     /// 一段话里的一截：字、是不是粗体、点了去哪儿
@@ -141,8 +146,8 @@ struct TermsNotice: View {
 
     /// 装着旧版 App 的人，也看得到最新的那一份
     private var latest: AttributedString {
-        var a = AttributedString(L("最新的版本，见 www.cuven.us/terms。"))
-        if let r = a.range(of: "www.cuven.us/terms") { a[r].link = URL(string: "https://www.cuven.us/terms") }
+        var a = AttributedString(L("最新的版本，见 www.cuven.us/policies/terms。"))
+        if let r = a.range(of: "www.cuven.us/policies/terms") { a[r].link = URL(string: CuvenSite.root + "/policies/terms") }
         return a
     }
 
