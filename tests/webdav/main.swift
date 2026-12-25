@@ -92,7 +92,8 @@ func lines(_ m: [ExternalMovie], _ s: [ExternalShow]) -> [String] {
 func dump(_ movies: [ExternalMovie], _ shows: [ExternalShow]) {
     func line(_ o: [String: Any]) { if let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) { print("NAME\t" + String(decoding: d, as: UTF8.self)) } }
     for m in movies { for f in m.files { line(["name": f.name, "title": m.title, "original": m.original ?? "", "year": m.year.map(String.init) ?? "", "tv": false]) } }
-    for s in shows { for n in s.seasons { for e in n.episodes.prefix(3) { line(["name": e.file.name, "title": s.title, "original": s.original ?? "", "year": s.year.map(String.init) ?? "", "tv": true]) } } }
+    // 看不出是片子的（bare）不拿去问
+    for s in shows where s.bare != true { for n in s.seasons { for e in n.episodes.prefix(3) { line(["name": e.file.name, "title": s.title, "original": s.original ?? "", "year": s.year.map(String.init) ?? "", "tv": true]) } } }
 }
 
 /// 哪份清单都得守的规矩
@@ -728,6 +729,45 @@ func rules() {
         ok(m.count > 1 || t.first?.title == title, "归在一起：" + n, m.map(\.title) + t.map(\.title))
     }
     same(ExternalNaming.read("2021-08-11 03-50-02.mkv").parsed.episode, nil, "03-50-02 不是第 2 集")
+    for (n, want) in [("新闻 2023-05-06 19-00.ts", "19:00"), ("新闻.2023.05.06.19.30.HDTV.ts", "19:30"), ("主播_2024-01-01_12-30-45_1080p60.mp4", "12:30:45"), ("20230506 1900 - CCTV1 - 新闻.ts", "19:00"), ("20230506_193015.mp4", "19:30:15"),
+                      ("奔跑吧 2023-05-06 - 01-02.mp4", nil), ("奔跑吧.2023.05.06.01-02.1080p.mp4", nil), ("奔跑吧.2023.05.06-12.mp4", nil), ("新闻 2023-05-06 1080p.ts", nil), ("快乐大本营 20101225 1000期.mp4", nil), ("20230506 2560.mp4", nil)] as [(String, String?)] {
+        same(ExternalNaming.read(n).clock, want, "几点几分：\(n)")
+    }
+    // 名字撞上的分开了以后：带着文件夹名字的不发，真剧照旧认
+    for (l, want, n) in [(["相册/2022/春节/01.mp4", "相册/2023/春节/01.mp4", "视频/张三/生日/01.mp4", "视频/李四/生日/01.mp4", "旅行/成都/第一天 01.mp4", "旅行/西藏/第一天 01.mp4"], [], "带着文件夹的名字"),
+                         (["剧集/宝贝/01.mkv", "家庭录像/宝贝/01.mp4"], ["宝贝"], "真剧和家里的文件夹同名"),
+                         (["视频/李小明满月 2022/腾讯会议_20240325094559.mp4", "视频/李小明满月 2022/2024-06-04_10-00-13-front.mp4"], [], "写着年份的家里文件夹，不是录下来的电影"),
+                         (["录像/张三婚礼 (2021)/20240101_120000.mp4"], [], "手机拍的，文件夹的年份早几年也不发"), (["录像/红高粱 (1988)/20210513_200000.mpg"], ["红高粱"], "电视上录下来的老片"),
+                         (["视频/成都旅行/01.mov", "视频/成都旅行/02.mov", "电影/张三婚礼/2024-01-01.mov"], [], "自己拍的 mov"), (["综艺/奔跑吧/20230506.mov", "动漫/鬼灭之刃/01.mov"], ["奔跑吧", "鬼灭之刃"], "剧集分类里的 mov")] as [([String], [String], String)] {
+        same(asked(l).filter { l in !["腾讯会议"].contains { l.hasPrefix($0) } }, want, "撞名：" + n)
+    }
+    func shown(_ l: [String]) -> [String] {
+        let (m, t) = build(l.map { file("/dav/" + $0) })
+        return m.map { "\($0.title) x\($0.files.count)" } + t.flatMap { x in x.seasons.flatMap { n in n.episodes.map { "\(x.title) \(n.number)-\($0.number)" + ($0.name.map { " " + $0 } ?? "") } } }
+    }
+    same(shown(["录像/午间新闻/午间新闻 2023-05-06 12-30 1080i.ts", "录像/午间新闻/午间新闻 2023-05-06 19-30 1080i.ts"]), ["午间新闻 2023-1 2023-05-06 12:30", "午间新闻 2023-2 2023-05-06 19:30"], "同一天的两回：集名里写着几点")
+    same(shown((0...2).map { "直播/主播甲/主播甲_2024-01-01_12-30-45_00\($0).ts" }), (1...3).map { "主播甲 2024-\($0) 2024-01-01 12:30:45 (\($0))" }, "一场录成几段：标上第几个")
+    same(shown(["成都旅行/备份/01.mp4", "成都旅行/下载/01.mp4", "成都旅行/下载/02.mp4"]), ["成都旅行 1-1", "成都旅行 1-2", "成都旅行 1-3 备份 01"], "一个文件夹里撞了号的：都在，写着是哪一个")
+    same(shown(["宝宝 birthday.mp4", "宝宝 swimming.mp4"]).sorted(), ["宝宝 birthday x1", "宝宝 swimming x1"], "中文一样、英文不一样，自己拍的：两段")
+    same(shown(["片/流浪地球 TWE 4K.mkv", "片/流浪地球 The Wandering Earth 1080p.mkv"]), ["流浪地球 x2"], "中文一样、英文不一样，是片子的：一部的两份")
+    same(build([file("/dav/录像/霸王别姬 (1993)/霸王别姬 (1993) - 2023-05-06_21-35 1080p.mkv")]).0.first?.files.first?.name, "霸王别姬 (1993) 1080p.mkv", "录下来的电影：给片库读的文件名里不写哪天录的")
+
+    // 家里的东西随便放：一个都不藏，界面上每一季都分得清（没认出来的按剧名归成一张卡，同一季只列一份）
+    var dice2 = Dice()
+    let where_ = ["张三", "李四", "2022", "2023", "2023年4月", "春节", "生日", "成都", "旅行", "相册", "视频", "备份", "下载", "手机", "毕业 2018", "张三婚礼 2024", "Travel", "家庭录像"]
+    let what = ["01.mp4", "02.mp4", "1.mov", "第1段.mp4", "生日 01.mp4", "成都 Vlog.mp4", "北京 Vlog.mp4", "宝宝 birthday.mp4", "宝宝 swimming.mp4", "2023-05-06.mp4", "2023-05-06 12-30.mp4", "2023-05-06 12-30 1080p.mp4", "2023-05-06 19-30 1080p.mp4",
+                "20230506_193015.mp4", "IMG_0001.MOV", "IMG_0002.MOV", "VID_20230506_193015.mp4", "旅行 day1.mp4", "旅行 day2.mp4", "春节.mp4", "meeting_01.mp4", "DJI_0001.MP4", "final.mp4", "0001.mp4"]
+    for _ in 0..<400 {
+        var l: [Entry] = [], seen: Set<String> = []
+        for _ in 0..<(2 + dice2.roll(24)) {
+            let e = file("/dav/" + ((0..<(1 + dice2.roll(3))).map { _ in where_[dice2.roll(where_.count)] } + [what[dice2.roll(what.count)]]).joined(separator: "/"), 100_000_000 + Int64(dice2.roll(900)) * 1_000_000)
+            if seen.insert(e.path).inserted { l.append(e) }
+        }
+        let (m, t) = build(l), got = m.reduce(0) { $0 + $1.files.count } + t.flatMap(\.seasons).reduce(0) { $0 + $1.episodes.count }
+        same(got, l.count, "家里的一个都不藏：\(l.map(\.path))")
+        let rows = t.flatMap { x in x.seasons.map { "\(x.title)|\($0.number)" } }
+        same(Set(rows).count, rows.count, "家里的每一季都分得清：\(rows.sorted()) \(l.map(\.path))")
+    }
     let bad = ["/Breaking Bad/S01E01.mkv", "/Breaking Bad/S01E02.mkv"]
     same(asked(bad, roots: ["/Breaking Bad"], picked: true), ["Breaking Bad"], "在「文件」里直接挑中一部剧的文件夹：名字就是剧名")
     ok(asked(bad, roots: ["/Breaking Bad"]).isEmpty && asked(["/电视剧/S01E01.mkv"], roots: ["/电视剧"], picked: true).isEmpty, "整个共享的名字、分类的名字不算")
@@ -808,6 +848,11 @@ func speed() {
     same([out.0.count, out.1.count, out.1.reduce(0) { $0 + $1.seasons.reduce(0) { $0 + $1.count } }], [4000, 280, 14_000], "两万个文件：四千部电影、二百八十部剧")
     print(String(format: "两万个文件认完 %.2f 秒", best))
     ok(best < 2, "两万个文件两秒以内", best)
+
+    // 一个文件夹里两万段，只有后半个名字一样：以前并成一部，越并越慢
+    let vlogs = (0..<20_000).map { file("/dav/视频/第\($0)次旅行 Vlog.mp4") }, start = now()
+    same(ExternalNaming.build(vlogs, roots: ["/dav"]).movies.count, 20_000, "两万段视频各是各的")
+    ok(now() - start < 5, "两万段视频五秒以内", now() - start)
 
     // 一个文件夹五千项，照 Alist 写全了的样子
     var x = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><D:multistatus xmlns:D=\"DAV:\">"

@@ -308,6 +308,7 @@ ${cut(req, 'func handleBackgroundRefresh()')}
   `, `enum L10n {
     static let locale = Locale(identifier: "zh_CN")
     static func monthDay(_ d: Date) -> String { "12 月 29 日" }
+    static func yearMonth(_ y: Int, _ m: Int) -> String { "\\(y) 年 \\(m) 月" }
 }
 final class UNUserNotificationCenter: @unchecked Sendable {
     static let shared = UNUserNotificationCenter()

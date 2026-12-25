@@ -31,7 +31,7 @@ enum ExternalShareText {
     /// 「第 2 季」「特别篇」；电影是 nil
     static func season(_ path: String) -> String? {
         guard let n = ExternalPath.tv(path)?.season else { return nil }
-        return n > 0 ? L("第 \(n) 季") : L("特别篇")
+        return Series.yearText(n) ?? (n > 0 ? L("第 \(n) 季") : L("特别篇"))
     }
 
     /// 片库里有的照界面语言，没有的用分享里写的

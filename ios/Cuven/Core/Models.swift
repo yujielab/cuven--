@@ -368,9 +368,17 @@ struct Series: Codable, Hashable, Identifiable, Sendable {
     /// 给人看的季标签：服务器给的是「第 2 季」，英文界面是 "Season 2"
     var seasonText: String? {
         guard let label = seasonLabel else { return nil }
+        if let n = season, let t = Self.yearText(n) { return t }
         guard L10n.isEnglish else { return label }
         if let n = season, n > 0 { return L("第 \(n) 季") }
         return L10n.t(label)
+    }
+
+    /// 按日期播的、按年份放的，季号就是哪一年（2023），或者哪一年几月（202304）：写成「2023 年」「2023 年 4 月」，不写「第 2023 季」
+    static func yearText(_ n: Int) -> String? {
+        if (1900...2100).contains(n) { return L("\(n) 年") }
+        guard (1900...2100).contains(n / 100), (1...12).contains(n % 100) else { return nil }
+        return L10n.yearMonth(n / 100, n % 100)
     }
 }
 

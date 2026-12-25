@@ -42,6 +42,13 @@ export default ({ read, code, cut, ok, swift }) => {
         sign("a"); ok(PrivacyGate.shouldShow(a) && !PrivacyGate.agreed, "说明换了一版：重新问")
         d.removeObject(forKey: PrivacyGate.key)
     }`]);
+  // 按日期播的、按年份放的：季号就是哪一年，写成「2023 年」
+  swift.push([[], `
+    same(yearText(2023), "2023 年", "2023 季写成哪一年"); same(yearText(202304), "2023 年 4 月", "202304 写成哪一年几月")
+    ok([0, 1, 12, 1899, 2101, 202300, 202313, 20230401].allSatisfy { yearText($0) == nil }, "第几季的照旧")`, `
+    enum L10n { static func yearMonth(_ y: Int, _ m: Int) -> String { "\\(y) 年 \\(m) 月" } }
+    ${cut(code('Cuven/Core/Models.swift'), 'static func yearText(_ n: Int)')}`]);
+  ok(/if let n = season, let t = Self\.yearText\(n\) \{ return t \}/.test(cut(code('Cuven/Core/Models.swift'), 'var seasonText: String?')) && /Series\.yearText\(n\) \?\? /.test(code('Cuven/UI/ExternalShareViews.swift')), '季标签、分享里写的都是哪一年');
   // 名字是哪一种（ExternalNaming.auto）在 tests/webdav 里真的跑过，这里给个简单的
   swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalKept.swift', 'Cuven/Core/TitleText.swift'], `await ours()`, `
     enum ExternalNaming {
