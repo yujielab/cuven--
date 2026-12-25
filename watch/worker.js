@@ -1490,7 +1490,8 @@ function cleanID(v) {
 // App 在前台时连着（GET /v1/inbox/ws）：有人 @ 邀请就马上收到 invite；连上时先收到还有效的那些（invites）。
 // 进了房间或点「×」：dismiss → 这个账户所有设备上的那一条都收起来（removed）；「×」带 declined，房间里会看到「这次来不了」。
 // 一起看结束了 / 到期了：房间叫 /remove，也收起来；带着分享的钥匙（key）的留着，写上 over：那一份还看得了，点开就是那部影片。
-// gifts：打开过的别人的分享（谁的、编号）。换一台设备、重装了，「朋友分享的」还在。
+// gifts：打开过的别人的分享（谁的、编号）。换一台设备、重装了，「朋友分享的」还在。太早的不列了（past），只为了注销时找得到。
+// 账户注销了（/closing）：收件箱清空，打开过的那些，从对方的「谁打开过」里把名字拿掉（见 closed）。
 // 自己的几台设备互相叫一声（带 n=1、d=设备 的那几条连接，老版本的 App 收不到这两样）：
 // · peers{n}：还有几台别的设备连着，有人来、有人走时说；是 0 的不用发 changed；
 // · changed{what}：刚写过哪几份（进度、想看、服务器……），转给别的设备，它们马上去拉。只有这几个固定的词和服务器的 8 位编号，
@@ -1503,6 +1504,7 @@ function cleanID(v) {
 
 const INBOX_KEEP = 20;
 const GIFTS_MAX = 50;
+const PAST_MAX = 1000;                  // 让出位置的那些记多少份
 const INBOX_ALIVE = 90_000;             // App 15 秒一次心跳：这么久没有的那条早断了，不算「还有别的设备」
 const NUDGES_MIN = 30;                  // 一条连接一分钟最多叫几次
 /** 说得出口的只有这几样；state：这台媒体服务器上看到哪儿变了 */
@@ -1571,11 +1573,32 @@ export class WatchInbox {
     if (path === '/gift') {
       const { owner, sid, dev } = await request.json();
       if (!this.gifts.some(g => g.sid === sid)) {
-        this.gifts = [{ owner, sid, at: Date.now() }, ...this.gifts].slice(0, GIFTS_MAX);
-        await this.ctx.storage.put('gifts', this.gifts);
+        const all = [{ owner, sid, at: Date.now() }, ...this.gifts], late = all.slice(GIFTS_MAX).map(g => ({ owner: g.owner, sid: g.sid }));
+        this.gifts = all.slice(0, GIFTS_MAX);
+        // 让出位置的：这边不列了，对方那边还记着 TA 打开过，注销时要去拿掉
+        const past = late.length ? [...late, ...((await this.ctx.storage.get('past')) || []).filter(g => g.sid !== sid && !late.some(x => x.sid === g.sid))].slice(0, PAST_MAX) : null;
+        await this.ctx.storage.put({ gifts: this.gifts, ...(past ? { past } : {}) });
         this.relay(['gifts'], dev);
       }
       return json({ ok: true });
+    }
+    if (path === '/closing') {
+      // 账户注销了。先问（不带 done）打开过的是哪几份，邀请当场清掉；从对方那边拿掉了的（done）再划掉，一份不剩就什么都不留
+      const { done } = await request.json(), s = this.ctx.storage, past = (await s.get('past')) || [];
+      if (!done) {
+        this.invites = [];
+        await s.delete('invites');
+        return json({ gifts: [...this.gifts, ...past].map(({ owner, sid }) => ({ owner, sid })) });
+      }
+      const rest = past.filter(g => !done.includes(g.sid));
+      this.gifts = this.gifts.filter(g => !done.includes(g.sid));
+      const left = this.gifts.length + rest.length;
+      if (left) await s.put({ gifts: this.gifts, past: rest });
+      else {
+        await Promise.all([s.deleteAlarm(), s.deleteAll()]);
+        for (const ws of this.ctx.getWebSockets()) try { ws.close(1000, 'closed'); } catch {}
+      }
+      return json({ left });
     }
     if (path === '/gifts') {
       // drop：不要了的、对方停止分享了的
@@ -1730,7 +1753,8 @@ export class WatchInbox {
 //                                      （改名单、分享的几个请求带 X-Watch-Device：叫别的设备来拿时不叫它自己）
 //   POST   /v1/servers/events          遥测（最多 50 条）
 //   GET    /v1/admin/servers[/:账户]    后台界面用（X-Watch-Admin-Key）：只有种类、版本、状态、错误码
-//   DELETE /v1/admin/servers/:账户      这个账户注销了：和 TA 自己关掉一样，全部删掉
+//   DELETE /v1/admin/servers/:账户      这个账户注销了：和 TA 自己关掉一样，全部删掉；收件箱清空，别人的分享里不再写着 TA 打开过。
+//                                      503 是还有没说成的，隔一会儿再叫一次
 //   POST   /v1/shares                  分享一部（一季）{ share: { consent: 1, server, film, items }, days } → { share }。同一部还有效的接着用那一份，
 //                                      只补新的几集。409 login_needed：App 另外登录一次，带上令牌（server.token）再来；没有 film 的只换令牌
 //   GET    /v1/shares                  我分享的（带链接、有效期、谁打开过）
@@ -2128,10 +2152,27 @@ async function servers(env, request, url, tail) {
   return missing();
 }
 
+/** 账户注销了：保管着的全部删掉，收件箱清空，TA 打开过的别人的分享里把名字拿掉。
+ *  有没说成的回 503：账户服务隔一小时再叫一次，拿掉了的不再说，从剩下的接着来 */
+async function closed(env, uid) {
+  const r = await toVault(env, uid, 'withdraw');
+  if (!r.ok) return r;
+  const box = async b => (await inbox(env, uid).fetch('https://inbox/closing', { method: 'POST', body: JSON.stringify(b) })).json();
+  const { gifts } = await box({}), done = [];
+  for (let i = 0; i < gifts.length; i += 20) {
+    const some = gifts.slice(i, i + 20), told = await Promise.all(some.map(g => toVault(env, g.owner, 'share-leave', { sid: g.sid, who: uid, closed: true }).then(x => x.ok, () => false)));
+    done.push(...some.filter((_, k) => told[k]).map(g => g.sid));
+  }
+  const { left } = await box({ done });
+  if (left) throw new HttpError(503, 'busy', '还有没清完的，请稍后再试');
+  return r;
+}
+
 async function adminServers(env, request, uid) {
   const gone = uid && request.method === 'DELETE';
   if (!(await adminOK(env, request)) || (request.method !== 'GET' && !gone) || !env.VAULT) return json({ error: 'not_found', message: '没有这个接口' }, 404);
-  if (uid) return await toVault(env, uid, gone ? 'withdraw' : 'admin');
+  if (gone) return await closed(env, uid);
+  if (uid) return await toVault(env, uid, 'admin');
   return await env.SERVERS.get(env.SERVERS.idFromName('servers')).fetch('https://servers/view');
 }
 
@@ -2459,7 +2500,12 @@ export class ServerVault {
         const h = await this.peek(uid, 'h:' + b.sid);
         if (h && own(h.guests, b.who)) {
           const { [b.who]: left, ...guests } = h.guests;
-          await this.keep(uid, { ['h:' + h.sid]: { ...h, guests } });
+          // closed：TA 注销了，在哪个房间里放过、今天用了多少也不留。自己说不要了的照记：退出去再打开，用量不能从头算
+          await this.keep(uid, { ['h:' + h.sid]: { ...h, guests, ...(b.closed ? { rooms: h.rooms.filter(r => r.who !== b.who) } : {}) } });
+        }
+        if (h && b.closed) {
+          const u = await this.used(b.sid);
+          if (own(u.each, b.who)) { delete u.each[b.who]; await s.put('u:' + b.sid, u); }
         }
         return json({ ok: true });
       }

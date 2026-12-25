@@ -20,7 +20,7 @@ const KEY = Buffer.alloc(32, 7).toString('base64'), ADMIN = 'test-admin-key-0123
 function windowed(s) {
   const put = (a, more, before) => { if (s.split(a).length !== 2) throw new Error('没找到 ' + a); s = s.replace(a, () => (before ? more + a : a + more)); };
   const dump = "return json([...(await this.ctx.storage.list())].map(([k, v]) => [k, v instanceof Uint8Array ? 'bytes:' + btoa(String.fromCharCode(...v.subarray(0, 9000))) : v]));\n";
-  put('  async act(op, b) {\n', "    if (op === 'dump') " + dump + "    if (op === 'age') { await this.ctx.storage.put('quota', this.quota = { ...this.quota, day: 1 }); return json({}); }\n");
+  put('  async act(op, b) {\n', "    if (op === 'dump') " + dump + "    if (op === 'age') { await this.ctx.storage.put('quota', this.quota = { ...this.quota, day: 1 }); return json({}); }\n    if (op === 'share-leave' && this.trouble?.op === op && this.trouble.times-- > 0) throw new Error('trouble');\n");
   put("    if (path === '/create') {\n", "    if (path === '/dump') " + dump, true);
   put("    if (path === '/gift') {\n", "    if (path === '/dump') " + dump, true);
   put('  async alarm() {\n    const s = this.ctx.storage;\n    // 先记下', "\n    console.log('ring');\n    //");
@@ -1072,6 +1072,26 @@ const parts = {
     ok((await M.call('POST', '/v1/servers/events', who, { events: [e] })).status === 204 && JSON.stringify(Object.keys((await M.dump('VAULT', 'vault:acc_vic')).find(x => x[0] === 'events')[1][0]).sort()) === '["at","code","kind","ok","what"]', '遥测里写成数组的那几项：不留');
     const over = [[undefined, { serverId: [s.id] }], [undefined, { userId: [s.user] }], [undefined, { token: [s.token] }], [[item(1, { item: ['1'] })]], [[item(1, { source: ['a'] })]], [[item(1, { file: ['/Videos/1/stream?static=true'] })]], [[item(1, { path: ['ext:ab12cd34/1'] })]]];
     ok((await Promise.all(over.map(([i, v]) => M.lend(who, { ...share(s, undefined, v), ...(i ? { items: i } : {}) })))).every(x => x.err === 'share_invalid'), '分享的写成数组：不收');
+  },
+
+  async '注销的人：打开过谁的分享，对方那边不再写着'() {
+    const c = client(start(quick(base, { SMALL_TIMEOUT: 1500, GIFTS_MAX: 2 }))), key = { 'X-Watch-Admin-Key': ADMIN }, n = ['lena', 'luis', 'lars'], lent = [], tickets = [];
+    for (const [i, who] of n.entries()) { const s = emby(`https://lender${i}.example.com`); await c.consent(who); lent.push(await c.lend(who, share(s))); }
+    for (const l of lent) { tickets.push((await c.take('quit', l.key)).ticket); await c.take('stay', l.key); }
+    ok((await c.film(tickets[1], 0, { Range: 'bytes=0-9' })).status === 206, '（注销以前看得了）');
+    const room = await c.call('POST', '/v1/rooms', 'lena', { media: media(1), key: lent[0].key });
+    await c.call('POST', `/v1/rooms/${room.data.code}/invite`, 'lena', { to: 'quit' });
+    const people = async () => (await Promise.all(n.map(async w => (await c.call('GET', '/v1/shares', w)).data.shares[0].people.join('+')))).join(), box = async () => (await c.dump('INBOX', 'inbox:acc_quit')).map(x => x[0]).sort().join();
+    const vaults = async () => JSON.stringify(await Promise.all(n.map(w => c.dump('VAULT', 'vault:acc_' + w))));
+    ok(await people() === 'quit+stay,quit+stay,quit+stay' && await box() === 'gifts,invites,past' && (await vaults()).includes('acc_quit'), '列不下的那一份也记着，注销时找得到 ' + await box());
+    const close = () => c.call('DELETE', '/v1/admin/servers/acc_quit', null, null, key);
+    await c.trouble('luis', 'share-leave', 1);
+    const first = await close();
+    ok(first.status === 503 && await people() === 'stay,quit+stay,stay' && await box() !== '' && !(await box()).includes('invites'), '有一份没说成：回 503，没说成的那份还记着，邀请先清掉 ' + first.status);
+    ok((await close()).data.ok && await people() === 'stay,stay,stay' && await box() === '' && !(await vaults()).includes('acc_quit'), '再叫一次：都拿掉了，收件箱什么都不留，用量里也没有 TA');
+    ok((await c.film(tickets[1], 0)).status === 410 && (await c.call('GET', '/v1/shares', 'luis')).data.shares.length === 1 && (await c.take('stay', lent[1].key)).status === 200, 'TA 手里的票没用了；别人的分享、别的朋友不受影响');
+    ok((await close()).data.ok && (await c.call('DELETE', '/v1/admin/servers/acc_nobody', null, null, key)).data.ok, '清完了再叫、从没来过的：一样回好');
+    await c.mf.dispose();
   },
 
   async '后台替注销的账户清掉；合计灌不满；移除没有的'() {
