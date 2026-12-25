@@ -432,7 +432,7 @@ struct AccountView: View {
     private var signatureNotice: some View {
         if let end = SignatureExpiry.soon() {
             AccountCard {
-                AccountRow(icon: "exclamationmark.circle", title: L("App 签名即将到期"), subtitle: SignatureExpiry.text(end), subtitleLines: 3) {
+                AccountRow(icon: "exclamationmark.circle", title: L("App 签名即将到期"), subtitle: SignatureExpiry.text(end), subtitleLines: 5) {
                     EmptyView()
                 }
             }

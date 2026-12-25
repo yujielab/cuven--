@@ -3,8 +3,8 @@ import UserNotifications
 
 // MARK: - 重签的签名什么时候到期
 //
-// 发的是没签名的安装包，各人用自己的 Apple ID 重签：免费 Apple ID 的签名 7 天就过期，过期以后 App 打不开，
-// 以前要到打不开的那一刻才知道。到期的时刻就写在包里的 embedded.mobileprovision 里：
+// 有两种人：从下载页拿没签名的安装包、用自己的 Apple ID 重签的（免费 Apple ID 的签名 7 天就过期），和由 Cuven 代签的（到期前 Cuven 重签好发邮件）。
+// 过期以后 App 都打不开，以前要到打不开的那一刻才知道。App 分不出是谁签的，所以那句话两种人都说到。到期的时刻就写在包里的 embedded.mobileprovision 里：
 // 最后 48 小时「我的」页最上面说一行；前一天另发一条本机通知，App 每次打开按这份签名重排，重签过了旧的那条跟着换掉。
 // 没有这份文件（模拟器、没重签过）就什么都不出现；AltStore / SideStore 装的也不出现（见 selfRenewing）。
 
@@ -35,7 +35,7 @@ enum SignatureExpiry {
 
     /// 「我的」页那一行的说明
     static func text(_ end: Date) -> String {
-        L("\(day(end)) \(time(end)) 以后打不开，请在那之前重新签名")
+        L("\(day(end)) \(time(end)) 以后打不开。我们替你签的，会重签好发邮件给你；自己签名的，请在那之前重签。")
     }
 
     /// App 每次打开时叫一次（RootView）：按现在这份签名重排那一条通知。
@@ -50,7 +50,7 @@ enum SignatureExpiry {
         let c = UNMutableNotificationContent()
         c.title = L("App 签名即将到期")
         // 重签完还没打开过 App 的，旧的那条还排着：所以多说半句
-        c.body = L("\(day(end)) \(time(end)) 以后打不开，请在那之前重新签名；已经重签过的不用管。")
+        c.body = L("\(day(end)) \(time(end)) 以后打不开。我们替你签的，会重签好发邮件给你；自己签名的，请在那之前重签。已经换过新的，不用管。")
         c.sound = .default
         c.threadIdentifier = noticeID
         // 编号固定：再排一次就是把上一条换掉，不会攒成几条
