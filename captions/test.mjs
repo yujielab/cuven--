@@ -239,5 +239,19 @@ console.log('— 一个账户用不满大家的');
   await d.done();
 }
 
+console.log('— 两个人同一刻要同一批');
+{
+  const d = make({ quick: { ACCOUNT_NEURONS: 600 }, world: { tokens: [3000, 1000], deeplMs: 60 } });
+  for (let i = 0; i < 12; i++) await d.post({ lang: 'en', lines: [`used ${i}`], want: 'final' }, 'bob');
+  await d.post({ lang: 'en', lines: ['warm up'], want: 'draft' }, 'ann');      // 先认过人：下一次到得最快
+  const first = d.post({ lang: 'en', lines: ['same moment'], want: 'final' }, 'ann');
+  await new Promise(z => setTimeout(z, 25));
+  const [a, b] = await Promise.all([first, d.post({ lang: 'en', lines: ['same moment'], want: 'final' }, 'bob')]);
+  ok(a.state === 'final' && b.state === 'final', '用量算先来的那个人的：后来的人今天用满了，也不耽误', [a, b]);
+  const c = await d.post({ lang: 'en', lines: ['only bob'], want: 'final' }, 'bob');
+  ok(c.state !== 'final' && c.wait > 60, '自己用满了：说清楚要等到明天，不是一分钟', c);
+  await d.done();
+}
+
 console.log(`captions: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -349,6 +349,12 @@ final class UsageReporter {
         }
     }
 
+    /// 退出登录：没报出去的不算到下一个登录的人头上
+    func forget() {
+        pending = 0
+        save()
+    }
+
     /// 回到前台：上次没报的先报，然后每 5 分钟报一次
     func appActive() {
         Task { await self.send() }

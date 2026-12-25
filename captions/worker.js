@@ -163,7 +163,8 @@ export class CaptionBatch {
 
   async ask({ uid, input, want }) {
     // 用量算在正在要的这个人头上：只在内存里记着，不和字幕存在一起
-    if (!this.working) this.payer = uid;
+    // 几个人同一刻要的，算头一个的（和下面的句数一样）
+    if (!this.working && !this.opening) this.payer = uid;
     if (!this.b) {
       // 几个人同时要同一批的，只算头一个的
       const leave = await (this.opening ??= meter(this.env, 'take', { uid, lines: input.lines.length }).finally(() => { this.opening = null; }));
@@ -344,7 +345,7 @@ export class CaptionMeter {
       // 整个服务一天的量；重启后 held 归零，靠 m.neurons 兜底
       if (m.neurons + this.held + est > NEURONS_DAY) return json({ ok: false, wait });
       // 一个账户一天最多用掉这么多：一个人占不满大家的
-      if (q.uid && (m.spent[q.uid] || 0) + est > ACCOUNT_NEURONS) return json({ ok: false, wait: secs });
+      if (q.uid && (m.spent[q.uid] || 0) + est > ACCOUNT_NEURONS) return json({ ok: false, wait });
       this.held += est;
       return json({ ok: true });
     } else if (op === 'spent') {

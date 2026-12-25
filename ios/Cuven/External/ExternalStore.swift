@@ -541,7 +541,9 @@ final class ExternalStore {
             if ExternalCloud.shared.isEntering(s.id) { continue }
             // 连着回 403：多半是防火墙、限流，一次比一次隔得久（一刻钟起，最长两小时）
             if !force, let r = refusals[s.id], now - r.at < (pulled ? 60 : min(900 * pow(2, Double(r.count - 1)), 7200)) { continue }
-            if force || age > least { sync(s) }
+            // 认名字的规矩换了新的：不等到时候，现在就重新收一遍
+            let old = !s.kind.isMediaServer && catalogs[s.id].map { $0.naming != ExternalNaming.version } ?? false
+            if force || old || age > least { sync(s) }
         }
         pullStates(least: pulled ? 10 : 60)
         homeward()
@@ -722,15 +724,16 @@ final class ExternalStore {
 
     private struct Title: Hashable { var kind: ExternalBook.Kind; var title: String; var year: Int? }
 
-    /// 用得着的编号、要拿片名去认的，新的在前
-    private func wanted() -> (ids: [(kind: ExternalBook.Kind, id: Int)], names: [Title]) {
-        var ids: [(kind: ExternalBook.Kind, id: Int, at: String)] = [], names: [Title: String] = [:]
+    /// 用得着的编号、要拿片名去认的，新的在前。held：现在还不去认、以前认出来的先留着的（ExternalBook.key）
+    private func wanted() -> (ids: [(kind: ExternalBook.Kind, id: Int)], names: [Title], held: Set<String>) {
+        var ids: [(kind: ExternalBook.Kind, id: Int, at: String)] = [], names: [Title: String] = [:], held = Set<String>()
         for (s, c) in servers.compactMap({ s in catalogs[s.id].map { (s, $0) } }) + given.map({ ($0.server, $0.catalog) }) {
             // 旧版本收的清单没记下哪些没有片名：重新收过一遍才拿去认（朋友分享来的不是自己收的，照旧）
             let marked = s.kind.isMediaServer || c.naming == ExternalNaming.version || given.contains { $0.server.id == s.id }
             func note(_ k: ExternalBook.Kind, _ given: Int?, _ title: String, _ year: Int?, _ added: String?, _ bare: Bool?) {
                 let tmdb = ExternalShelf.known(given)
                 if let id = tmdb ?? book.id(k, title, year) { ids.append((k, id, added ?? "")) }
+                if tmdb == nil, !marked { held.insert(ExternalBook.key(k, title, year)) }
                 // 媒体服务器自己有资料：没编号的，同意过 Cuven Max Cloud 才拿片名、年份去认，只为补画面和字标（ExternalShelf.art）。
                 // WebDAV、文件夹里没有片名的（手机拍的、拿文件名顶上的）不拿去认：文件名、文件夹名不出这台设备（隐私说明里这样写着）
                 if tmdb == nil, marked, bare != true, !s.kind.isMediaServer || year != nil && ExternalCloud.shared.agreed { names[Title(kind: k, title: title, year: year)] = added ?? "" }
@@ -740,7 +743,7 @@ final class ExternalStore {
         }
         var seen = Set<String>()
         let sorted = ids.sorted { $0.at > $1.at }.filter { seen.insert(ExternalBook.key($0.kind, $0.id)).inserted }
-        return (sorted.map { ($0.kind, $0.id) }, names.sorted { $0.value > $1.value }.map(\.key))
+        return (sorted.map { ($0.kind, $0.id) }, names.sorted { $0.value > $1.value }.map(\.key), held)
     }
 
     private func askAll() async {
@@ -795,7 +798,7 @@ final class ExternalStore {
     private func prune() {
         let w = wanted()
         book.sizes = book.sizes?.filter { server(ExternalPath.server(of: $0.key)) != nil }
-        book.keep(ids: Set(w.ids.map { ExternalBook.key($0.kind, $0.id) }), names: Set(w.names.map { ExternalBook.key($0.kind, $0.title, $0.year) }))
+        book.keep(ids: Set(w.ids.map { ExternalBook.key($0.kind, $0.id) }), names: Set(w.names.map { ExternalBook.key($0.kind, $0.title, $0.year) }).union(w.held))
         if servers.isEmpty { DiskCache.remove(Self.syncFile) }
         saveBook()
     }
@@ -954,7 +957,7 @@ final class ExternalStore {
     }
 
     /// 清单里的那一份。Emby / Jellyfin 的分集不在清单里
-    private func webdavFile(_ id: String, _ key: String) -> ExternalFile? {
+    func webdavFile(_ id: String, _ key: String) -> ExternalFile? {
         if files[id] == nil, let c = catalogs[id] {
             var all: [String: ExternalFile] = [:]
             for m in c.movies { for f in m.files { all[f.key] = f } }

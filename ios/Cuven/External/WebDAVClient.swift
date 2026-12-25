@@ -365,7 +365,7 @@ struct WebDAVClient: Sendable {
         var due = Self.lead, handed = 0
         /// 收了这么多的一份
         func build(_ files: [Entry]) -> ExternalCatalog {
-            var (movies, shows) = ExternalNaming.build(files, roots: tops.map(\.path)), over = false
+            var (movies, shows) = ExternalNaming.build(files, roots: tops.map(\.path), picked: lister != nil), over = false
             if movies.count > ExternalLimits.movies { over = true; movies = Self.newest(movies, ExternalLimits.movies) { $0.added } }
             if shows.count > ExternalLimits.shows { over = true; shows = Self.newest(shows, ExternalLimits.shows) { $0.added } }
             return ExternalCatalog(movies: movies, shows: shows, truncated: over, naming: ExternalNaming.version)

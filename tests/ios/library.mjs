@@ -1,6 +1,6 @@
 // 片名索引（TitleIndex）、搜索结果怎么并成一张卡（LibrarySearch.add）、筛选菜单里的年份，和家庭视频、音乐视频不混进电影（媒体库）；
 // 片库「电影」「剧集」两页怎么排、只看哪些（LibraryOrder、LibraryMemory）
-export default ({ code, cut, ok, swift }) => {
+export default ({ read, code, cut, ok, swift }) => {
   const ls = code('Cuven/Core/LibrarySearch.swift'), st = code('Cuven/Core/Stores.swift'), xb = code('Cuven/External/ExternalBrowse.swift'), xs = code('Cuven/External/ExternalStore.swift');
   const cls = cut(ls, 'final class LibrarySearch {'), plain = s => s.replace(/@ObservationIgnored /g, '').replace(/private(\(set\))? /g, '');
 
@@ -9,9 +9,13 @@ export default ({ code, cut, ok, swift }) => {
   ok(/listed\(on: s\.id/.test(cut(xs, 'private func welcome()')) && /c\.movies\.filter \{ \$0\.clip != true \}/.test(cut(xs, 'func listed(on id')) && /for m in c\.movies where m\.clip != true/.test(cut(xs, 'private func wanted()')), '主页那一排没有它们，也不拿它们的名字去问资料');
   ok(/if isClip\(path\) \|\| raw\.map\(ExternalNaming\.isCamera\) == true \{ return ExternalOnline\(\.init\(\), name: "", duration: nil\)/.test(cut(code('Cuven/External/ExternalStore+Online.swift'), 'func online(_ path: String, _ o: Opened)')), '在线字幕：自己拍的（媒体服务器标着的、文件名是手机相机起的）什么都不发');
   // ── 隐私说明（UI/PrivacyGate.swift）里答应了的几样 ──
-  ok(/if tmdb == nil, marked, bare != true,/.test(cut(xs, 'private func wanted()')), '整理不出片名的，名称不发送');
+  ok(/if tmdb == nil, marked, bare != true,/.test(cut(xs, 'private func wanted()')) && /if tmdb == nil, !marked \{ held\.insert\(/.test(cut(xs, 'private func wanted()')) && /\.union\(w\.held\)/.test(cut(xs, 'private func prune()')), '整理不出片名的，名称不发送');
   ok(/guard !sending, !DemoData\.enabled, loggedIn, PrivacyGate\.agreed else/.test(cut(code('Cuven/Core/Telemetry.swift'), 'private func send() async')) && /if PrivacyGate\.agreed \{ startRTTIfNeeded\(\) \}/.test(cut(code('Cuven/Core/Telemetry.swift'), 'func appActive()')), '点了同意以后才量网络、才报使用情况');
   ok(/PrivacyGate\.agreed else/.test(cut(code('Cuven/Core/Usage.swift'), 'private func send() async')), '点了同意以后才报流量');
+  const pg = code('Cuven/UI/PrivacyGate.swift');
+  ok(/r\.v == version, let me = TokenBroker\.stored\(\)\?\.userId else \{ return false \}\s*return r\.users\?\.contains\(me\) == true/.test(cut(pg, 'static var agreed: Bool')) && /return !agreed/.test(cut(pg, 'static func shouldShow(')), '同意按账户记：同一台设备换一个人登录，重新问');
+  ok(/Telemetry\.shared\.forget\(\)\s*UsageReporter\.shared\.forget\(\)/.test(cut(code('Cuven/Core/Account.swift'), 'private func clearLocal()')) && /account\.signOut\(\)/.test(cut(pg, 'private func decline()')), '退出登录：没报出去的不留给下一个登录的人');
+  ok(!/TMDB|OpenSubtitles/.test(pg) && !/TMDB|OpenSubtitles/.test(read('Shared/L10n/L10n.en.json')), '界面文案里不写影片资料从哪家来');
   ok(/ask: \{ body, seconds in\s*guard await ExternalCloud\.shared\.agreed else \{ return nil \}/.test(cut(code('Cuven/External/ExternalStore+Online.swift'), 'func gloss(')), '关掉 Cuven Max Cloud：正在放的那一部，字幕文字也不再发');
 
   swift.push([['Cuven/Core/TitleText.swift'], `

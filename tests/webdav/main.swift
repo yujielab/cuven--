@@ -646,25 +646,45 @@ func rules() {
     ok(build([]).0.isEmpty && build([]).1.isEmpty && build([file("/dav/x.srt")]).0.isEmpty, "没有影片")
 
     // 没有片名的：手机、相机自己起的名字，拿文件名、文件夹名顶上的。在手机上照样看得到，只是不拿去认（ExternalStore.wanted）
-    for n in ["IMG_0001.MOV", "img_1234.mp4", "IMG-20240101-WA0001.mp4", "DSC01234.MP4", "DSC_0001.MOV", "DSCN1234.AVI", "MVI_1234.MP4", "GOPR1234.MP4", "GX010001.MP4", "DJI_20240101120000_0001_D.MP4",
-              "VID_20240101_120000.mp4", "SVID_20240101_120000_1.mp4", "PXL_20240103_120000123.mp4", "20240103_120000.mp4", "2024-01-01 12.00.00.mov", "C0001.MP4", "P1012345.MP4", "00001.MTS",
-              "RPReplay_Final1700000000.mp4", "ScreenRecording_01-01-2024 12-00-00_1.mov", "Screen Recording 2024-01-01 at 12.00.00.mov", "录屏2024-01-01 12.00.00.mov", "WhatsApp Video 2024-01-01 at 12.00.00.mp4",
-              "mmexport1700000000000.mp4", "wx_camera_1700000000000.mp4", "微信视频20240101120000.mp4", "1700000000000.mp4", "B2F4C1D0-1234-4ABC-9DEF-0123456789AB.mp4", "trim.B2F4C1D0-1234-4ABC-9DEF-0123456789AB.MOV"] {
+    for n in ["IMG_0001.MOV", "IMG_E0001.MOV", "img_1234.mp4", "IMG-20240101-WA0001.mp4", "DSC01234.MP4", "DSC_0001.MOV", "_DSC0001.MOV", "DSCN1234.AVI", "MVI_1234.MP4", "GOPR1234.MP4", "GX010001.MP4",
+              "DJI_20240101120000_0001_D.MP4", "dji_fly_20240101_120000_1_1700000000000_video.mp4", "dji_mimo_20240101_120000_0_1700000000000_video.mp4", "VID_20240101_120000.mp4", "SVID_20240101_120000_1.mp4",
+              "PXL_20240103_120000123.mp4", "WIN_20240101_12_00_00_Pro.mp4", "C0001.MP4", "20240101_C0001.MP4", "P1012345.MP4", "00001.MTS", "SAM_0001.MP4",
+              "RPReplay_Final1700000000.mp4", "ScreenRecording_01-01-2024 12-00-00_1.mov", "Screen Recording 2024-01-01 at 12.00.00.mov", "Screen_Recording_20240101-120000_App.mp4", "screen-20240101-120000.mp4",
+              "Screenrecorder-2024-01-01-12-00-00-000.mp4", "录屏2024-01-01 12.00.00.mov", "螢幕錄製 2024-01-01 12.00.00.mov", "画面収録 2024-01-01 12.00.00.mov", "화면 기록 2024-01-01 12.00.00.mov",
+              "WhatsApp Video 2024-01-01 at 12.00.00.mp4", "VIDEO-2024-01-01-12-00-00.mp4", "video_2024-01-01_12-00-00.mp4", "signal-2024-01-01-12-00-00-000.mp4", "WeChat_20240101120000.mp4", "InShot_20240101_120000000.mp4",
+              "mmexport1700000000000.mp4", "wx_camera_1700000000000.mp4", "微信视频20240101120000.mp4", "QQ录屏20240101120000.mp4", "QQ视频20240101120000.mp4", "lv_0_20230506123456.mp4", "lv_7300000000000000000_20230506123456.mp4",
+              "trim.B2F4C1D0-1234-4ABC-9DEF-0123456789AB.MOV"] {
         ok(ExternalNaming.isCamera(n), "设备起的名字：\(n)")
     }
     for n in ["沙丘.2021.mkv", "1917.mkv", "300.mkv", "2012.mkv", "20230506.mp4", "2023-05-06.mp4", "2024-01-01 1080p.mkv", "IMG.2024.1080p.mkv", "00001.m2ts", "庆余年 第01集.mp4", "S01E01.mkv", "[05].mkv", "P2.mkv",
-              "Record.Store.Day.2010.mkv", "宝宝生日.mp4", "视频 1.mp4", "Movie 43.mkv", "C4.mkv", "movie.mkv"] {
+              "Record.Store.Day.2010.mkv", "宝宝生日.mp4", "视频 1.mp4", "Movie 43.mkv", "C4.mkv", "movie.mkv", "Sam_2017.mkv", "Win.Win.2011.mp4", "Video.Nasty.2025.S01E01.mp4", "Screen.Two.1985.mp4", "Recorder.2019.mp4",
+              "20230506_104530_CCTV8_狂飙.ts", "20230506_104530.ts", "3f2a9c0d1e2b3a4c5d6e7f8091a2b3c4.mkv"] {
         ok(!ExternalNaming.isCamera(n), "不是设备起的名字：\(n)")
     }
-    func asked(_ l: String...) -> [String] {
-        let (m, s) = build(l.map { file("/dav/" + $0) })
+    func asked(_ l: [String], roots: [String] = ["/dav"], picked: Bool = false) -> [String] {
+        let (m, s) = ExternalNaming.build(l.map { file($0.hasPrefix("/") ? $0 : "/dav/" + $0) }, roots: roots, picked: picked)
         return (m.filter { $0.bare != true }.map(\.title) + s.filter { $0.bare != true }.map(\.title)).sorted()
     }
-    same(asked("手机备份/IMG_0001.MOV", "手机备份/IMG_0002.MOV", "DCIM/VID_20240101_120000.mp4", "DCIM/20240103_120000.mp4", "家庭/2019 日本旅行/IMG_0001.MOV", "家庭/2024-01-01/IMG_0003.MOV", "相机/DSC_0001.MOV",
-               "杂/B2F4C1D0-1234-4ABC-9DEF-0123456789AB.mp4"), [], "手机、相机拍的：文件名、文件夹名都不拿去认")
-    same(asked("电影/movie.mkv", "S01E01.mkv", "电视剧/S01E05.mkv"), [], "拿文件名、文件夹名顶上的不拿去认")
-    same(asked("电影/流浪地球.mp4", "电影/沙丘 (2021)/movie.mkv", "电影/1917.mkv", "剧/庆余年/01.mp4", "剧/庆余年/02.mp4"), ["1917", "庆余年", "沙丘", "流浪地球"], "有片名的照旧认")
-    same(asked("电影/沙丘 (2021)/沙丘.2021.2160p.mkv", "电影/沙丘 (2021)/IMG_0001.MOV"), ["沙丘"], "片子旁边混着一段手机拍的，片子照旧认")
+    let hex = "3f2a9c0d1e2b3a4c5d6e7f8091a2b3c4", uuid = "B2F4C1D0-1234-4ABC-9DEF-0123456789AB"
+    // 名字不出这台设备的
+    for (l, n) in [(["手机备份/IMG_0001.MOV", "手机备份/IMG_0002.MOV"], "手机里的一堆"), (["家庭/张三婚礼/IMG_0101.MOV", "家庭/张三婚礼/IMG_0102.MOV", "家庭/张三婚礼/IMG_E0102.MOV"], "编辑过的那一份混在里面"),
+                   (["家庭/张三婚礼/IMG_0101.MOV", "家庭/张三婚礼/IMG_0102.MOV", "家庭/张三婚礼/03.MOV"], "混着一个认不得的：过半是手机拍的就算"),
+                   (["DCIM/VID_20240101_120000.mp4", "DCIM/20240103_120000.mp4"], "安卓"), (["家庭/2019 日本旅行/IMG_0001.MOV"], "旅行的文件夹"), (["家庭/日本旅行 2019/20190501_120000.mp4"], "写着年份的旅行文件夹"),
+                   (["家庭/2024-01-01/IMG_0003.MOV"], "按日期分的"), (["宝宝相册/video_2024-01-01_12-00-00.mp4"], "聊天软件存下来的"), (["杂/\(uuid).mp4"], "一串编号的手机视频"), (["宝宝相册/1700000000000.mp4"], "一串数字的手机视频"),
+                   (["下载/\(hex).mkv"], "没有文件夹可听的一串编号"), (["家庭视频/20240101.mp4"], "只有日期的"), (["电影/movie.mkv"], "没说是什么片"), (["S01E01.mkv", "电视剧/S01E05.mkv"], "只写了集号、放在分类里")] {
+        same(asked(l), [], "名字不拿去认：" + n)
+    }
+    // 片子照旧认
+    for (l, want, n) in [(["电影/流浪地球.mp4", "电影/沙丘 (2021)/movie.mkv", "电影/1917.mkv", "剧/庆余年/01.mp4", "剧/庆余年/02.mp4"], ["1917", "庆余年", "沙丘", "流浪地球"], "有片名的"),
+                         (["电影/沙丘 (2021)/沙丘.2021.2160p.mkv", "电影/沙丘 (2021)/IMG_0001.MOV"], ["沙丘"], "旁边混着一段手机拍的"),
+                         (["Dune.2021.2160p.UHD.BluRay.x265-GRP/\(hex).mkv"], ["Dune"], "下载工具改了名的"), (["沙丘 (2021)/\(uuid).mkv"], ["沙丘"], "一串编号，文件夹写着年份"), (["沙丘 (2021)/\(hex).mp4"], ["沙丘"], "mp4 也是"),
+                         (["The.Bear.S02E03.2160p.WEB-DL/\(hex).mkv"], ["The Bear"], "剧也是"), (["狂飙/20230506_104530.ts", "狂飙/20230507_104530.ts"], ["狂飙"], "录下来的电视节目"),
+                         (["宝宝生日.mp4"], ["宝宝生日"], "人自己起的名字当片名")] as [([String], [String], String)] {
+        same(asked(l), want, "照旧认：" + n)
+    }
+    let bad = ["/Breaking Bad/S01E01.mkv", "/Breaking Bad/S01E02.mkv"]
+    same(asked(bad, roots: ["/Breaking Bad"], picked: true), ["Breaking Bad"], "在「文件」里直接挑中一部剧的文件夹：名字就是剧名")
+    ok(asked(bad, roots: ["/Breaking Bad"]).isEmpty && asked(["/电视剧/S01E01.mkv"], roots: ["/电视剧"], picked: true).isEmpty, "整个共享的名字、分类的名字不算")
 
     // 版本：大的在前；时间取最新的
     let v = build([file("/dav/A (2020)/A.1080p.mkv", 5_000_000_000, "2024-01-01T00:00:00Z"), file("/dav/A (2020)/A.2160p.mkv", 50_000_000_000, "2023-01-01T00:00:00Z")]).0

@@ -98,6 +98,14 @@ final class Telemetry {
         save()
     }
 
+    /// 退出登录：没报出去的不留给下一个登录的人
+    func forget() {
+        searchDebounce?.cancel()
+        store = Store()
+        fgStart = fgStart.map { _ in Date() }
+        save()
+    }
+
     // MARK: 记账（App 别处的关键点调）
 
     /// 计一笔（play / search / error 各加一；playSeconds 用 by: 指定）
