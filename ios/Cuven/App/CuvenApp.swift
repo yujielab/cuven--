@@ -19,7 +19,7 @@ struct CuvenApp: App {
     @State private var dissolvePreview = DemoData.enabled && UserDefaults.standard.bool(forKey: "CuvenDissolvePreview")
 
     init() {
-        // 手机重启以后还没解过锁，系统先把 App 预热起来：这时照常启动，会当成没登录、换掉设备编号。先退出，真打开时重新来
+        // 手机重启以后还没解过锁就被系统叫起来：这时照常启动，会当成没登录、换掉设备编号。先退出，真打开时重新来
         if Keychain.sealed { exit(0) }
         // 运行时加固（防分析 / 防拆包，见 Core/Hardening.swift）：开机就设反调试、认出被注入 / 挂钩
         Hardening.activate()

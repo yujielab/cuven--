@@ -65,13 +65,14 @@ enum Keychain {
         return SecItemCopyMatching(q as CFDictionary, nil) == errSecInteractionNotAllowed
     }
 
-    /// 手机重启以后、第一次解锁以前，系统可能先把 App 预热起来（iOS 15 起）：钥匙串、设置、文件这时都读不了。
-    /// 只在预热时才看：App 自己的设置文件在，却读不出来
+    /// 手机重启以后、第一次解锁以前就被系统叫起来了：钥匙串、设置、文件这时都读不了。
+    /// 两样要同时成立，解过锁以后不可能都成立：App 自己的设置文件在、却读不出来；这个进程是预热出来的，或者钥匙串里的登录锁着
     static var sealed: Bool {
-        guard ProcessInfo.processInfo.environment["ActivePrewarm"] == "1", let id = Bundle.main.bundleIdentifier,
-              let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else { return false }
+        guard let id = Bundle.main.bundleIdentifier, let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else { return false }
         let plist = library.appendingPathComponent("Preferences/\(id).plist")
-        return FileManager.default.fileExists(atPath: plist.path) && (try? Data(contentsOf: plist)) == nil
+        guard FileManager.default.fileExists(atPath: plist.path), (try? Data(contentsOf: plist)) == nil else { return false }
+        // last-session：登录过就一直在，退出登录了也认得出（面容 ID 停着的那份登录不能在这时清掉）
+        return ProcessInfo.processInfo.environment["ActivePrewarm"] == "1" || ["session", TokenBroker.item, "last-session"].contains { locked(account: $0) }
     }
 }
 
@@ -181,6 +182,9 @@ final class AccountStore {
         guard waiting, session == nil, let s = Self.kept() else { return }
         waiting = false
         session = s
+        // 主页出来时还当成没登录：自己的服务器、朋友分享的、同步，这时一起接上
+        CloudSync.shared.signedIn(s.userId)
+        ExternalStore.shared.signedIn(s.userId)
     }
 
     /// 旧版（check.cuven.us）留下的：第一次打开新版时清掉一次
