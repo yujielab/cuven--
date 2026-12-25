@@ -48,7 +48,7 @@ struct CloudDataSheet: View {
             ]),
             // 用户要求 2026-12-23：同一台服务器的别的用户，添加时可以直接拉（ExternalPool）
             Purpose(title: L("快速添加"), kinds: [
-                Kind(icon: "square.grid.2x2.fill", title: L("与同一台服务器的用户共享"), lines: [L("影片编号"), L("影片名称和年份"), L("不与你的账户关联")]),
+                Kind(icon: "square.grid.2x2.fill", title: L("与同一台服务器的用户共享"), lines: [L("影片编号"), L("影片名称和年份"), L("列表中不含你的账户")]),
             ]),
             // 用户要求 2026-12-24：没有中文字幕的综艺翻成中文（ExternalGloss、captions/worker.js）
             Purpose(title: L("翻译综艺字幕"), kinds: [
