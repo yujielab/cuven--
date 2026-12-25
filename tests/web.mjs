@@ -38,7 +38,7 @@ async function context(opts = {}, apple = false, probe = false) {
   await ctx.addInitScript(([a, probe]) => {
     localStorage.setItem('cuven_login', '1');
     localStorage.setItem('cuven_login_ts', String(Date.now()));
-    localStorage.setItem('cuven_privacy_consent_v1', JSON.stringify({ v: '2026-07-18', ts: Date.now() }));
+    localStorage.setItem('cuven_privacy_consent_v1', JSON.stringify({ v: '2026-12-25', ts: Date.now() }));
     /* 默认不测速（只有一个入口）；测优选入口那一节从空白开始 */
     if (probe) { if (!sessionStorage.getItem('probe')) { sessionStorage.setItem('probe', '1'); localStorage.removeItem('cuven_edge_v1'); } }
     else if (!localStorage.getItem('cuven_edge_v1')) localStorage.setItem('cuven_edge_v1', JSON.stringify({ host: 'stream.cuven.online', ts: Date.now() }));
@@ -1494,7 +1494,7 @@ console.log('\n■ 登录页：品牌区（流体底图 + Cuven max 字标 + 蓝
 {
   for (const [label, opt] of [['iPhone', { ...devices['iPhone 15 Pro'], deviceScaleFactor: 2 }], ['Mac', { viewport: { width: 1440, height: 900 } }]]) {
     const lc = await browser.newContext(opt);
-    await lc.addInitScript(() => { localStorage.setItem('cuven_privacy_consent_v1', JSON.stringify({ v: '2026-07-18', ts: Date.now() })); });
+    await lc.addInitScript(() => { localStorage.setItem('cuven_privacy_consent_v1', JSON.stringify({ v: '2026-12-25', ts: Date.now() })); });
     await lc.route('**/*', r => r.request().url().startsWith(ORIGIN) ? r.continue() : r.abort());
     const lp = await lc.newPage();
     lp.on('pageerror', e => errors.push('login: ' + e.message));

@@ -91,7 +91,7 @@ async function start({ login = 'a', ageDays = 0, consent = true, ls = {}, opts =
   const grant = u => { const s = session(u); S.sessions[s.sessionId] = s; return s; };
   S.me = login ? grant(PEOPLE[login]) : null;
   const seed = { ...ls, cuven_edge_v1: { host: 'stream.cuven.online', ts: Date.now() } };
-  if (consent) seed.cuven_privacy_consent_v1 = { v: '2026-07-18', at: new Date().toISOString() };
+  if (consent) seed.cuven_privacy_consent_v1 = { v: '2026-12-25', at: new Date().toISOString() };
   if (S.me) Object.assign(seed, {
     cuven_sec_v1: { refresh: { token: S.me.refreshToken, nonce: null, sessionId: S.me.sessionId, userId: S.me.user.id }, user: S.me.user, access: S.me.accessToken, accessUntil: Date.now() + 800000, method: 'password' },
     cuven_login: '1', cuven_login_ts: String(Date.now() - ageDays * DAY), cuven_username: S.me.user.name, cuven_email: S.me.user.email, cuven_user_id: S.me.user.id,
@@ -216,6 +216,8 @@ part('隐私闸门：通知是可选的', async () => {
   let g = await gate(pg);
   ok(g.on && !g.agree, '没同意过：弹出来，一项没勾时进不去', g);
   ok(!g.row, '这个浏览器没有推送：通知那一组不出现', g);
+  const said = await pg.evaluate(() => document.getElementById('pgSheet').textContent);
+  ok(/年满 18 岁/.test(said) && /customer@cuven\.us/.test(said) && !/14 周岁|端到端|Cuven Inc|International Limited|个人信息保护法|TMDB/.test(said), '说明是现在的规定：18 岁、写信的地址；旧的那几样都不在了');
   for (const id of ['pgPrivacy', 'pgCross']) await tick(pg, id);
   ok(!(await gate(pg)).agree, '隐私三项差一项还是进不去');
   await tick(pg, 'pgAge');
@@ -224,7 +226,7 @@ part('隐私闸门：通知是可选的', async () => {
   await pg.click('#pgAgree');
   ok(await until(pg, () => !document.getElementById('pgSheet').classList.contains('on')), '点「同意并进入」：收起来');
   const c = await saved(pg);
-  ok(c && c.v === '2026-07-18' && c.scopes.privacy && c.scopes.age && c.scopes.notifications === false, '照实记：隐私三项同意，通知没开', c);
+  ok(c && c.v === '2026-12-25' && c.scopes.privacy && c.scopes.age && c.scopes.notifications === false, '照实记：隐私三项同意，通知没开', c);
   await pg.reload(); await pg.waitForFunction(() => typeof Player === 'object'); await welcome(pg); await sleep(500);
   ok(!(await gate(pg)).on, '再打开不再问');
   ok(!S.errors.length, '没有脚本错误', S.errors);

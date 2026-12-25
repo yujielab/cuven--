@@ -27,7 +27,7 @@ export default ({ read, code, cut, ok, swift }) => {
   const fast = s => s.replace('within: 8)', 'within: 0.15)').replace('nanoseconds: 2_000_000_000', 'nanoseconds: 3_000_000').replace(/\bAppModel\b/g, 'Films');
   const { model, types } = shelfKit({ code, cut });
   const store = ['private var hasAny: Bool {', 'private var given: ', 'func catalog(_ id: String)', 'func shelve() async', 'private func find(_ seriesPath', 'private func episodes(_ seriesPath',
-    'func episodeFiles(_ seriesPath', 'private func webdavFile(', 'func hasOriginal(', 'static func plain(_ e: Error)', 'static func first<T: Sendable>(', 'struct Opened {', 'func listed(_ id: String', 'static func guess('].map(m => plain(cut(xs, m)))
+    'func episodeFiles(_ seriesPath', 'func webdavFile(', 'func hasOriginal(', 'static func plain(_ e: Error)', 'static func first<T: Sendable>(', 'struct Opened {', 'func listed(_ id: String', 'static func guess('].map(m => plain(cut(xs, m)))
     .concat(['func mayDownload(', 'func isSplit('].map(m => cut(code('Cuven/External/ExternalMore.swift'), m)), cut(code('Cuven/External/ExternalParts.swift'), 'func season(after path'),
       cut(code('Cuven/External/ExternalBrowse.swift'), 'func open(show path'), cut(code('Cuven/External/ExternalStore+Lines.swift'), 'static func isLineDown(')).join('\n');
 
