@@ -9,9 +9,9 @@ import Foundation
 enum ExternalNaming {
     /// 认名字的规矩改了就加一：存在手机上的清单会按新规矩重新收一遍
     #if canImport(CuvenVx)
-    static let version = 4
+    static let version = 6
     #else
-    static let version = 3
+    static let version = 5
     #endif
 
     struct Parsed: Equatable, Sendable {
@@ -115,16 +115,27 @@ enum ExternalNaming {
     private static let camera: NSRegularExpression = {
         let day = #"(?:\d{4}[-_.]?\d{2}[-_.]?\d{2}|\d{2}-\d{2}-\d{4}|\d{8,})"#
         return try! NSRegularExpression(pattern: [
-            #"^(?:s?vid|img[ _-]?e?|imag|cimg|pict|_?dsc[fn]?|_mg|mvi|mov|mah|pxl|gopr|g[phx]\d{2}|sam_|win_|wp_|dji(?:_(?:fly|mimo))?)[ _-]?\d{4,}"#,
-            #"^(?:\d{8}_)?c\d{4}$|^p\d{7}$|^trim\.[0-9a-f]{8}-"#,
-            #"^(?:rpreplay(?:[ _-]?final)?|x?recorder|record|screen(?:[ _-]?record(?:ing|er))?|录屏|屏幕录制|屏幕录像|螢幕錄製|螢幕錄影|画面収録|画面録画|화면 ?기록)[ _-]*"# + day,
-            #"^(?:whatsapp video|video|signal|wechat|inshot|mmexport|wx_camera|lv(?:_\d{1,20}(?=_))?|(?:微信|qq)(?:短?视频|录屏)|视频)[ _-]?"# + day,
+            #"^(?:s?vid|img[ _-]?e?|imag|cimg|pict|_?dsc[fn]?|_mg|mvi|mov|mah|pxl|gopr|g[phx]\d{2}|sam_|win_|wp_|dji(?:_(?:fly|mimo|export))?|djig)[ _-]?\d{4,}"#,
+            // 整个名字就是相机的编号：索尼 C0001，松下、奥林巴斯 P1012345 / PA150123，徕卡 L1000123，理光 R0010001，柯达 100_0001，宾得 IMGP1234，电影机 A001C001_…
+            #"^(?:(?:\d{8}_)?c\d{4}|p[\dabc]\d{6}|[lr]\d{7}|1\d{2}[_-]\d{4}|imgp\d{4}|cam\d{5}|video\d{4}|a\d{3}_\d{8}_c\d{3}|a\d{3}_?c\d{3}_[0-9a-z]{4,8}(?:_[0-9a-z]{1,8}){0,2})(?:[ _~]?\(?\d{1,2}\)?)?$"#,
+            // 序号打头是 0 才算录音笔、摄像机的 REC_0001：「Rec 2007」是片子
+            #"^(?:file|clip|sany|m2u\d?)[ _-]?\d{4}$|^rec[ _-]?0\d{2,}|^rec[ms]\d{2}_\d{8}|^(?:gmt|no)\d{8}-\d{6}|^zoom_\d{1,3}$|^movie on \d|^trim\.[0-9a-f]{8}-|^fullsizerender"#,
+            #"^(?:rpreplay(?:[ _-]?final)?|x?recorder(?:_edited)?|record|replay|obs|screen(?:[ _-]?record(?:ing|er))?|录屏|屏幕录制|屏幕录像|螢幕錄製|螢幕錄影|画面収録|画面録画|화면 ?기록)[ _-]*"# + day,
+            #"^(?:whatsapp video|video|signal|wechat|inshot|mmexport|wx_camera|v|pro_vid|line(?:_movie)?|kakaotalk(?:_video)?|snapchat|az_recorder|received|fb_vid|document|lv(?:_\d{1,20}(?=_))?|(?:微信|qq)(?:短?视频|录屏)|视频)[ _-]?"# + day,
         ].joined(separator: "|"), options: .caseInsensitive)
     }()
-    /// 只有一个时间的：20240101_120000、2024-01-01 12.00.00。后面还写着别的（「…_CCTV8_狂飙」）的不是；综艺按日期起的（20230506）也不是
-    private static let stamp = try! NSRegularExpression(pattern: #"^(?:\d{8}[ _-]?\d{6}|\d{4}[-_.]\d{2}[-_.]\d{2}[ _t-]+(?:at )?(?:\d{2}[.:_-]\d{2}(?:[.:_-]\d{2})?|\d{6}))(?:[ _.-]?\(?\d+\)?)*$"#, options: .caseInsensitive)
-    /// 只有一串编号的：下载工具、聊天软件改的名
-    private static let code = try! NSRegularExpression(pattern: #"^(?:\d{10}|\d{13}|[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:[ _-]?\(?\d{1,3}\)?)?$"#, options: .caseInsensitive)
+    /// 只有一个时间的：20240101_120000、2024-01-01 12.00.00、2024年1月1日 12时00分，后面最多跟着毫秒、副本号、行车记录仪的前后左右。
+    /// 后面还写着别的（「…_CCTV8_狂飙」）的不是；综艺按日期起的（20230506）也不是。每一截前面都得有分隔的，不然一长串数字要试几十亿种切法
+    private static let stamp = try! NSRegularExpression(pattern: "^(?:" + [
+        #"\d{8}[ _-]?\d{6}\d*"#, #"\d{4}_\d{4}_\d{6}"#, #"\d{4}[-_.]\d{2}[-_.]\d{2}[ _t-]+(?:at )?(?:\d{2}[.:_-]\d{2}(?:[.:_-]\d{2})?|\d{6})\d*"#,
+        #"\d{4}年\d{1,2}月\d{1,2}日[ _-]?(?:凌晨|早上|上午|中午|下午|晚上)?[ _-]?\d{1,2}[.:：_时時点點-]\d{1,2}分?(?:[.:：_-]?\d{1,2}秒?)?"#,
+    ].joined(separator: "|") + #")(?:[ _.~-]\(?\d+[a-z]?\)?|\(\d+\)|[ _-]{0,3}(?:copy|副本|拷贝)|_[a-z]{1,2}|[_-](?:front|back|rear|(?:left|right)(?:_repeater|_pillar)?))*$"#, options: .caseInsensitive)
+    /// 只有一串编号的：下载工具、聊天软件改的名。还没起名的也算：Untitled、未命名
+    private static let code = try! NSRegularExpression(pattern: #"^(?:(?:\d_)?\d{9,}|[0-9a-f]{16,}|(?:\d{4}-\d{2}-\d{2}_)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:-main|-overlay)?|untitled|my movie|未命名|无标题|無標題|我的影片)(?:[ _~-]?\(?\d{1,3}\)?)?$"#, options: .caseInsensitive)
+    /// 日期和时间都写着的
+    private static let moment = try! NSRegularExpression(pattern: #"\d{8}[ _-]?\d{6}|\d{4}([-.])\d{2}\1\d{2}[ _-]+(?:at )?\d{2}[.:_-]\d{2}"#, options: .caseInsensitive)
+    /// 手机自己也会写在名字里的规格：VID_20240101_120000_4K
+    private static let shot: Set<String> = ["720p", "1080p", "2160p", "4320p", "4K", "8K", "HDR", "HDR10", "HDR10PLUS", "HDR10+", "SDR", "HEVC", "H265", "H264", "AVC", "60FPS", "120FPS"]
 
     private static func fits(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
 
@@ -133,9 +144,34 @@ enum ExternalNaming {
         let s = stem(name), e = ext(name)
         // 摄像机的 AVCHD：00001.MTS（蓝光里的是 m2ts）
         if e == "mts", s.count == 5, s.allSatisfy(\.isNumber) { return true }
-        // 手机、相机不存成这几种：「Sam_2017.mkv」是片子
-        return !["mkv", "iso", "ts", "m2ts", "vob", "rm", "rmvb"].contains(e) && fits(camera, s)
+        guard fits(camera, s) else { return false }
+        // 手机、相机不存成这几种：「Sam_2017.mkv」是片子。录屏软件存成 mkv 的，时间写得清清楚楚
+        return !["mkv", "iso", "ts", "m2ts", "vob", "rm", "rmvb"].contains(e) || e == "mkv" && fits(moment, s)
     }
+
+    /// 名字不是人起的，是哪一种：设备起的；只有一个时间；只有一串编号；别的字后面跟着日期和时间（游戏录像、会议录像，也可能是录下来的节目）。人起的是 nil
+    enum Auto: Sendable { case camera, time, code, dated }
+    /// specs：名字里写着的规格。写着「BluRay」「x265」的是片子；手机自己也会写「4K」「HDR」
+    static func auto(_ name: String, _ specs: [String]) -> Auto? {
+        let phone = specs.allSatisfy { shot.contains($0.uppercased()) || shot.contains($0) }
+        if phone, isCamera(name) { return .camera }
+        let s = stem(name)
+        if phone, fits(stamp, s) { return .time }
+        guard specs.isEmpty else { return nil }
+        if fits(code, s) { return .code }
+        return !broadcast.contains(ext(name)) && fits(moment, s) ? .dated : nil
+    }
+    /// 录电视的存成这几种
+    private static let broadcast: Set<String> = ["ts", "tp", "trp", "m2t", "wtv"]
+
+    /// 家里的：1 是「家庭」「宝宝」「旅行」这种，放在电影、剧集分类里就是题材；2 是「家庭录像」「相册」「DCIM」这种，放在哪儿都是自己拍的
+    private static let homely: [String: Int] = {
+        var t: [String: Int] = [:]
+        for w in "家庭 家人 我家 宝宝 寶寶 孩子 亲子 親子 私人 个人 個人 旅行 旅游 旅遊 出游 生活 日常 纪念 family private personal travel trips trip vacation vacations".split(separator: " ") { t[String(w)] = 1 }
+        for w in ("家庭录像 家庭錄像 家庭录影 家庭錄影 家庭视频 家庭影像 家庭影片 家庭电影 家庭電影 家庭相册 录屏 錄屏 自拍 手机 手機 相机 相機 相册 相簿 照片 微信 手机备份 手机视频 手机录像 手机相册 相机备份 "
+            + "homemovies homemovie homevideos homevideo familyvideos familyvideo photos photo photolibrary pictures camera cameraroll camerauploads dcim iphone phone screenrecordings screenrecording screenrecords wechat whatsapp").split(separator: " ") { t[String(w)] = 2 }
+        return t
+    }()
 
     private static let systemNames: Set<String> = ["@eadir", "@recycle", "@recently-snapshot", "@tmp", "@sharebin", "#recycle", "#snapshot", "$recycle.bin",
                                                    "recycler", "system volume information", "lost+found", "__macosx", "found.000", "thumbs.db"]
@@ -1628,6 +1664,8 @@ extension ExternalNaming {
         var seasonYear: Int?
         /// 下面有「Season 1」这样的文件夹
         var hasSeasons = false
+        /// 家里的（见 homely）：自己是，或者在它下面
+        var home = 0
         /// 下面带季号的文件夹各叫什么：「The.Last.of.Us.S01」「The.Last.of.Us.S02」
         var kids: [String: Int] = [:]
         var videos: [Int] = []
@@ -1658,6 +1696,8 @@ extension ExternalNaming {
         var fixed = false
         /// title 是拿文件名顶上的（20240101.mp4），不是片名
         var filler = false
+        /// 名字不是人起的
+        var auto: Auto?
         var part: String?
     }
 
@@ -1669,6 +1709,8 @@ extension ExternalNaming {
         var items: [Item] = []
         private var index: [String: Int] = [:]
         private var drafts: [Draft] = []
+        /// 每个片名文件夹下面一共几个影片、几个的名字不是人起的
+        private var crowd: [Int: (all: Int, raw: Int)] = [:]
 
         /// 一部剧
         private struct Draft {
@@ -1708,7 +1750,7 @@ extension ExternalNaming {
                 let at = folder(String(e.path[..<cut]))
                 if folders[at].skip { continue }
                 folders[at].videos.append(items.count)
-                items.append(Item(entry: e, at: at, reading: r, names: r.names, part: r.part))
+                items.append(Item(entry: e, at: at, reading: r, names: r.names, auto: ExternalNaming.auto(e.name, r.specs), part: r.part))
             }
         }
 
@@ -1768,6 +1810,7 @@ extension ExternalNaming {
                 let u = folders[i].up
                 let above = u >= 0 ? folders[u] : nil
                 if folders[i].hint == 0 { folders[i].hint = above?.hint ?? 0 }
+                folders[i].home = max(above?.home ?? 0, ExternalNaming.homely[ExternalNaming.bare(folders[i].name)] ?? 0)
                 let r = folders[i].reading
                 switch folders[i].kind {
                 case .plain:
@@ -2018,7 +2061,12 @@ extension ExternalNaming {
                     drafts.append(x)
                     add(i, drafts.count - 1)
                 }
-                if !home.isEmpty { drafts.append(t >= 0 ? draft(home, t) : nameless(home)) }
+                if t >= 0 { if !home.isEmpty { drafts.append(draft(home, t)) } } else {
+                    // 连片名都没有的：各在哪个文件夹里就算哪一部，「24/S01E01」「1883/S01E01」不混在一起
+                    var by: [Int: [Int]] = [:], tops: [Int] = []
+                    for i in home { let k = top(items[i].at).at; if by[k] == nil { tops.append(k) }; by[k, default: []].append(i) }
+                    for k in tops { drafts.append(nameless(by[k] ?? [])) }
+                }
             }
         }
 
@@ -2031,13 +2079,21 @@ extension ExternalNaming {
             if drafts[k].original == nil, items[i].title == nil { drafts[k].original = r.original }
         }
 
+        /// 从「Season 1」往上走到装着它的那个文件夹；climbed：真的走过
+        private func top(_ d: Int) -> (at: Int, climbed: Bool) {
+            var at = d
+            while folders[at].kind == .season, folders[at].up >= 0 { at = folders[at].up }
+            return (at, at != d)
+        }
+
         /// 「S01E05.mkv」直接扔在分类里：连片名都没有，拿文件夹的名字顶上，至少放得出
         private func nameless(_ l: [Int]) -> Draft {
-            var at = items[l[0]].at
-            while folders[at].kind == .season, folders[at].up >= 0 { at = folders[at].up }
-            var x = Draft(title: folders[at].name.isEmpty ? "WebDAV" : folders[at].name, names: [])
-            // 在「文件」里直接挑中的那个文件夹，里面就是一集一集的：它的名字就是剧名（「电视剧」这种分类不算）
-            x.bare = !(picked && roots.contains(folders[at].path) && ExternalNaming.shelf(folders[at].name) == nil)
+            let (at, climbed) = top(items[l[0]].at), name = folders[at].name, shelf = ExternalNaming.shelf(name)
+            var x = Draft(title: name.isEmpty ? "WebDAV" : name, names: [])
+            // 名字照认的三种，别的不拿去认：剧名就是几个数字的（24、1883、9-1-1）；像分类、下面却按季分好了的（Family/Season 1）；
+            // 在「文件」里直接挑中的那个文件夹，里面就是一集一集的（「电视剧」这种分类不算）
+            let digits = !name.isEmpty && name.count <= 6 && name.allSatisfy { $0.isNumber || $0 == "-" }
+            x.bare = !(digits || climbed && shelf == 0 && !ours(at) || picked && roots.contains(folders[at].path) && shelf == nil)
             x.homes = [at]
             x.items = l
             x.seasons = Set(l.map { items[$0].season })
@@ -2144,6 +2200,11 @@ extension ExternalNaming {
         mutating func shows() -> [ExternalShow] {
             merge()
             attach()
+            for i in items.indices where items[i].role != .skip {
+                let t = shelfTitle(items[i].at) ?? -1
+                crowd[t, default: (0, 0)].all += 1
+                if unnamed(i, t) { crowd[t, default: (0, 0)].raw += 1 }
+            }
             var out: [ExternalShow] = [], used: Set<String> = []
             for d in drafts {
                 // 单单一份「名字 特别篇」：当电影
@@ -2161,9 +2222,25 @@ extension ExternalNaming {
                 if d.homes.count == 1, !d.loose, let h = d.homes.first { key = ExternalPath.hash(folders[h].path) }
                 while !used.insert(key).inserted { key = ExternalPath.hash(key + "+") }
                 out.append(ExternalShow(key: key, title: d.title, original: d.original == d.title ? nil : d.original, year: d.year, tmdb: d.tmdb, imdb: d.imdb,
-                                        added: seasons.compactMap(\.added).max(), seasons: seasons, bare: d.bare || d.items.filter { unnamed($0, d.homes.min() ?? -1) }.count * 2 > d.items.count ? true : nil))
+                                        added: seasons.compactMap(\.added).max(), seasons: seasons, bare: d.bare || homemade(d) ? true : nil))
             }
             return out
+        }
+
+        /// 家里拍的，碰巧认成了剧
+        private func homemade(_ d: Draft) -> Bool {
+            let home = d.homes.min() ?? -1
+            // 有一个文件自己就写着同一个名字：是人起的
+            if home >= 0, d.items.contains(where: { items[$0].auto == nil && !items[$0].reading.blank && Self.alike(items[$0].reading.names, folders[home].names) }) { return false }
+            // 过半的名字不是人起的
+            if d.items.filter({ unnamed($0, home) }).count * 2 > d.items.count { return true }
+            // 剧名听的是文件夹
+            guard home >= 0, !d.loose else { return false }
+            let film = styled(home), c = crowd[home] ?? (0, 0)
+            // 「家庭/张三婚礼/01.mp4」「家庭/宝宝成长/2024-05-01.mp4」：只有几个，或者只写着日期
+            if ours(home), !film, d.items.count < 8 || d.items.allSatisfy({ items[$0].reading.date != nil }) { return true }
+            // 文件夹里混着不少设备起的
+            return c.raw * (film ? 2 : 4) > c.all
         }
 
         private func season(_ n: Int, _ l: [Int], _ d: Draft) -> ExternalSeason {
@@ -2227,18 +2304,38 @@ extension ExternalNaming {
             var items: [Int] = []
         }
 
-        /// 文件名不是片名的：设备自己起的；只有一个时间、一串编号的。t：片名听的是哪个文件夹，-1 是听文件名自己的
+        /// 文件夹的名字写得像一部片：有编号、规格、第几季，年份写成「(2021)」「.2021」，或者放在电影、剧集的分类里。
+        /// 「张三婚礼 2024」是人自己记的年份；「家庭/张三婚礼 (2024)」是家里的
+        private func styled(_ t: Int) -> Bool {
+            let f = folders[t], p = f.reading.parsed
+            if p.tmdb != nil || p.imdb != nil || !f.reading.specs.isEmpty { return true }
+            if ours(t) { return false }
+            return f.hint != 0 || p.season ?? 0 > 0 || p.year != nil && f.name.range(of: #"[(（\[【.]\d{4}(?:[)）\]】.]|$)"#, options: .regularExpression) != nil
+        }
+
+        /// 自己家里的，不是电影、剧集分类里叫「家庭」的题材
+        private func ours(_ t: Int) -> Bool { folders[t].home == 2 || folders[t].home == 1 && folders[t].hint == 0 }
+
+        /// 文件名不是人起的，文件夹的名字也不能当它的片名。t：片名听的是哪个文件夹，-1 是没有文件夹可听
         private func unnamed(_ i: Int, _ t: Int) -> Bool {
-            let r = items[i].reading, name = items[i].entry.name, s = ExternalNaming.stem(name)
-            guard r.specs.isEmpty else { return false }
-            if ExternalNaming.isCamera(name) { return true }
-            let time = ExternalNaming.fits(ExternalNaming.stamp, s)
-            guard time || ExternalNaming.fits(ExternalNaming.code, s) else { return false }
-            // 听文件夹的：录下来的电视（ts）、下载工具改了名的（mkv）还是那部片；mp4、mov 多半是手机里存下来的，
-            // 文件夹上写着年份、编号、季、规格的才算片子
-            guard t >= 0 else { return true }
-            guard ["mp4", "mov", "m4v", "3gp", "3g2", "avi", "mts", "m2ts", "webm"].contains(ExternalNaming.ext(name)) else { return false }
-            return time || !folders[t].reading.evidence && folders[t].reading.specs.isEmpty
+            guard let auto = items[i].auto else { return false }
+            guard t >= 0 else { return auto != .dated }
+            let e = ExternalNaming.ext(items[i].entry.name)
+            // 听文件夹的：录下来的电视（ts，或者放在剧集分类里的）；下载工具改了名的（一串编号）。
+            // 编号的 mov、3gp 是手机里存下来的；mp4 两样都有，文件夹写得像一部片才算
+            switch auto {
+            case .camera: return true
+            case .time: return ours(t) || !ExternalNaming.broadcast.contains(e) && (["mov", "3gp", "3g2", "mts"].contains(e) || folders[t].hint == 0)
+            case .code: return ["mov", "3gp", "3g2", "mts"].contains(e) || ["mp4", "m4v", "avi", "webm"].contains(e) && !styled(t)
+            case .dated: return !styled(t)
+            }
+        }
+
+        /// 片名听的是这个文件夹、文件自己又没写着同一个名字：是家里的，或者混着设备起名的（写得像一部片的，要过半），就不拿去认
+        private func doubtful(_ i: Int, _ t: Int) -> Bool {
+            guard t >= 0, items[i].reading.blank || !Self.alike(items[i].names, folders[t].names) else { return false }
+            let c = crowd[t] ?? (0, 0), film = styled(t)
+            return ours(t) && !film || c.raw * (film ? 2 : c.all + 1) > c.all
         }
 
         mutating func movies() -> [ExternalMovie] {
@@ -2261,7 +2358,7 @@ extension ExternalNaming {
                 }
                 for i in l {
                     var (film, own) = film(i, t, count <= 1)
-                    if unnamed(i, own ? -1 : t) { film.bare = true }
+                    if unnamed(i, own ? -1 : t) || !own && doubtful(i, t) { film.bare = true }
                     let part = items[i].part ?? folders[items[i].at].reading.part ?? ""
                     // 年份知道、一样的才跨文件夹并；不知道年份的只在同一个文件夹里并
                     var keys = film.names.map { "\($0)|\(film.year.map(String.init) ?? "@\(items[i].at)")|\(part)" }
@@ -2331,8 +2428,8 @@ extension ExternalNaming {
                 x.title = ExternalNaming.stem(items[i].entry.name)
                 x.names = [ExternalNaming.normal(x.title)]
             }
-            // 没说是什么片（movie、00001），也没有文件夹可听：标题就是文件名
-            x.bare = blank || items[i].filler
+            // 没说是什么片（movie、00001），也没有文件夹可听：标题就是文件名。写着年份的（Play.2011）是片名
+            x.bare = blank && r.parsed.year == nil || items[i].filler
             return (x, true)
         }
 

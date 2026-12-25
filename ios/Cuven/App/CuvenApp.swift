@@ -19,6 +19,8 @@ struct CuvenApp: App {
     @State private var dissolvePreview = DemoData.enabled && UserDefaults.standard.bool(forKey: "CuvenDissolvePreview")
 
     init() {
+        // 手机重启以后还没解过锁，系统先把 App 预热起来：这时照常启动，会当成没登录、换掉设备编号。先退出，真打开时重新来
+        if Keychain.sealed { exit(0) }
         // 运行时加固（防分析 / 防拆包，见 Core/Hardening.swift）：开机就设反调试、认出被注入 / 挂钩
         Hardening.activate()
         // 播放走系统的「影视」音频会话：静音键不影响声音，画中画 / 锁屏后继续放
@@ -461,6 +463,7 @@ struct RootView: View {
             // 探索：离开半小时以上回来换一轮
             model.exploreScene(active: phase == .active)
             if phase == .active {
+                account.resume()
                 Task { @MainActor in await account.refreshAvatar() }
                 NetworkAuto.shared.appBecameActive()
                 // 片库隔了一阵没取：在后台重取一遍（新片看得到，删掉、换了一份的不留在界面上）

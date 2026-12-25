@@ -16,8 +16,14 @@ import Observation
 enum Keychain {
     private static let service = "us.cuven.tv.account"
 
+    private static func query(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
+
     @discardableResult
     static func set(_ data: Data, account: String, biometric: Bool = false) -> Bool {
+        // 已经有的原地换掉：先删再加的话，中间那一下别处读到的是「没有」，App 恰好在这时被关掉就真没了
+        if !biometric, SecItemUpdate(query(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecSuccess { return true }
         delete(account: account)
         var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -49,12 +55,23 @@ enum Keychain {
     }
 
     static func delete(account: String) {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(q as CFDictionary)
+        SecItemDelete(query(account) as CFDictionary)
+    }
+
+    /// 有这一项，只是现在读不了：手机重启以后还没解过锁。和「没有」是两回事，不能当成没登录去清
+    static func locked(account: String) -> Bool {
+        var q = query(account)
+        q[kSecReturnData as String] = true
+        return SecItemCopyMatching(q as CFDictionary, nil) == errSecInteractionNotAllowed
+    }
+
+    /// 手机重启以后、第一次解锁以前，系统可能先把 App 预热起来（iOS 15 起）：钥匙串、设置、文件这时都读不了。
+    /// 只在预热时才看：App 自己的设置文件在，却读不出来
+    static var sealed: Bool {
+        guard ProcessInfo.processInfo.environment["ActivePrewarm"] == "1", let id = Bundle.main.bundleIdentifier,
+              let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else { return false }
+        let plist = library.appendingPathComponent("Preferences/\(id).plist")
+        return FileManager.default.fileExists(atPath: plist.path) && (try? Data(contentsOf: plist)) == nil
     }
 }
 
@@ -119,6 +136,8 @@ final class AccountStore {
     private(set) var faceIDUser: String? = UserDefaults.standard.string(forKey: "cuven_faceid_email")
     /// 被后端登出的原因：登录页第一行说一次
     var signOutNotice: String?
+    /// 启动时钥匙串有登录状态、却读不了（Keychain.locked）
+    @ObservationIgnored private var waiting = false
 
     /// 演示数据 / UI 测试不需要登录（-CuvenSkipLogin 只在 Debug 构建里认）
     let loginRequired: Bool
@@ -135,11 +154,11 @@ final class AccountStore {
         let skip = false
         #endif
         loginRequired = !(DemoData.enabled || skip)
-        Self.dropLegacy()
-        if let d = Keychain.get(account: "session"), let s = try? JSONDecoder().decode(AccountSession.self, from: d),
-           let r = TokenBroker.stored(), r.userId == s.userId {
+        waiting = Keychain.locked(account: "session") || Keychain.locked(account: TokenBroker.item)
+        if !waiting { Self.dropLegacy() }
+        if let s = Self.kept() {
             session = s
-        } else {
+        } else if !waiting {
             // 没有（或对不上）登录状态：钥匙串里剩下的刷新令牌也不留（不然同步会拿它替一个没登录的人干活）
             Keychain.delete(account: "session")
             TokenBroker.store(nil)
@@ -148,6 +167,20 @@ final class AccountStore {
             session = AccountSession(username: "演示账户", email: "", method: "demo", at: Date(), userId: "demo")
         }
         Self.current = self
+    }
+
+    /// 钥匙串里的登录状态：是谁、令牌是不是同一个人的
+    private static func kept() -> AccountSession? {
+        guard let d = Keychain.get(account: "session"), let s = try? JSONDecoder().decode(AccountSession.self, from: d),
+              let r = TokenBroker.stored(), r.userId == s.userId else { return nil }
+        return s
+    }
+
+    /// 回到前台：启动那一刻钥匙串还读不了的（waiting），这时接上
+    func resume() {
+        guard waiting, session == nil, let s = Self.kept() else { return }
+        waiting = false
+        session = s
     }
 
     /// 旧版（check.cuven.us）留下的：第一次打开新版时清掉一次

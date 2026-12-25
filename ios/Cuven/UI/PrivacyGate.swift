@@ -39,22 +39,25 @@ enum PrivacyGate {
     }
 
     /// 现在登录着的这个账户，在这台设备上同意过现在这一版没有。几个人共用一台设备的，各问各的
-    static var agreed: Bool {
-        guard let r = read(), r.v == version, let me = TokenBroker.stored()?.userId else { return false }
-        return r.users?.contains(me) == true
+    static var agreed: Bool { agreed(by: TokenBroker.stored()?.userId) }
+
+    static func agreed(by user: String?) -> Bool {
+        guard let user, let r = read(), r.v == version else { return false }
+        return r.users?.contains(user) == true
     }
 
     /// 打开 App / 登录以后要不要先问。-CuvenPrivacy YES：测试 / 截图强制显示；演示数据、跳过登录时不出（免得挡住别的测试）
     @MainActor static func shouldShow(_ account: AccountStore) -> Bool {
         if UserDefaults.standard.bool(forKey: "CuvenPrivacy") { return true }
         guard account.loginRequired, account.isLoggedIn else { return false }
-        return !agreed
+        return !agreed(by: account.session?.userId)
     }
 
-    static func record(privacy: Bool, crossBorder: Bool, age: Bool, notifications: Bool) -> String {
+    /// user：是谁点的同意
+    static func record(user me: String?, privacy: Bool, crossBorder: Bool, age: Bool, notifications: Bool) -> String {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let old = read(), before = old?.v == version ? old?.users ?? [] : [], me = TokenBroker.stored()?.userId
+        let old = read(), before = old?.v == version ? old?.users ?? [] : []
         let r = Record(v: version, at: f.string(from: Date()),
                        scopes: .init(privacy: privacy, crossBorder: crossBorder, age: age, notifications: notifications),
                        users: before.filter { $0 != me } + (me.map { [$0] } ?? []))
@@ -136,6 +139,8 @@ struct PrivacyGateView: View {
                       y: geo.size.height / 2 + (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
         }
         .environment(\.colorScheme, .dark)
+        // 盖着的时候这台设备被登出了（登录过期、改过密码、账户停用）：收起来，让登录页和上面说的原因露出来。登录以后再问
+        .onChange(of: account.isLoggedIn) { _, now in if !now { leave() } }
         .onAppear {
             withAnimation(reduceMotion ? .easeOut(duration: 0.01) : Self.present) { sheetIn = true }
             appeared = true
@@ -419,7 +424,7 @@ struct PrivacyGateView: View {
     private func agree() {
         guard missing == 0, !agreed else { return }
         // 通知不在这里问：scopes.notifications 记 false（键与 JSON 的样子不变）
-        consent = PrivacyGate.record(privacy: privacy, crossBorder: crossBorder, age: age, notifications: false)
+        consent = PrivacyGate.record(user: account.session?.userId, privacy: privacy, crossBorder: crossBorder, age: age, notifications: false)
         Haptics.success()
         withAnimation(.easeOut(duration: 0.2)) { agreed = true }
         // 按钮轻轻鼓一下（网页版 pgPulse）；减弱动态效果时不鼓
@@ -442,7 +447,7 @@ struct PrivacyGateView: View {
     private func decline() {
         guard !agreed else { return }
         account.signOut()
-        leave()
+        leave()       // 没有登录（测试时强制显示）的，上面那一下不会带着它收
     }
 
     private func leave() {

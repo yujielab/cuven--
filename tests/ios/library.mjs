@@ -7,16 +7,64 @@ export default ({ read, code, cut, ok, swift }) => {
   // ── 自己拍的、音乐视频 ──
   ok(/!m\.isClip else \{ continue \}/.test(cut(st, 'private func derive()')), '影片库里没有家庭视频、音乐视频');
   ok(/listed\(on: s\.id/.test(cut(xs, 'private func welcome()')) && /c\.movies\.filter \{ \$0\.clip != true \}/.test(cut(xs, 'func listed(on id')) && /for m in c\.movies where m\.clip != true/.test(cut(xs, 'private func wanted()')), '主页那一排没有它们，也不拿它们的名字去问资料');
-  ok(/if isClip\(path\) \|\| raw\.map\(ExternalNaming\.isCamera\) == true \{ return ExternalOnline\(\.init\(\), name: "", duration: nil\)/.test(cut(code('Cuven/External/ExternalStore+Online.swift'), 'func online(_ path: String, _ o: Opened)')), '在线字幕：自己拍的（媒体服务器标着的、文件名是手机相机起的）什么都不发');
+  const xo = code('Cuven/External/ExternalStore+Online.swift');
+  ok(/if isClip\(path\) \|\| raw\.map\(\{ isOurs\(path, \$0\) \}\) == true \{ return ExternalOnline\(\.init\(\), name: "", duration: nil\)/.test(cut(xo, 'func online(_ path: String, _ o: Opened)')), '在线字幕：自己拍的（媒体服务器标着的、文件名不是人起的）什么都不发');
   // ── 隐私说明（UI/PrivacyGate.swift）里答应了的几样 ──
   ok(/if tmdb == nil, marked, bare != true,/.test(cut(xs, 'private func wanted()')) && /if tmdb == nil, !marked \{ held\.insert\(/.test(cut(xs, 'private func wanted()')) && /\.union\(w\.held\)/.test(cut(xs, 'private func prune()')), '整理不出片名的，名称不发送');
   ok(/guard !sending, !DemoData\.enabled, loggedIn, PrivacyGate\.agreed else/.test(cut(code('Cuven/Core/Telemetry.swift'), 'private func send() async')) && /if PrivacyGate\.agreed \{ startRTTIfNeeded\(\) \}/.test(cut(code('Cuven/Core/Telemetry.swift'), 'func appActive()')), '点了同意以后才量网络、才报使用情况');
   ok(/PrivacyGate\.agreed else/.test(cut(code('Cuven/Core/Usage.swift'), 'private func send() async')), '点了同意以后才报流量');
   const pg = code('Cuven/UI/PrivacyGate.swift');
-  ok(/r\.v == version, let me = TokenBroker\.stored\(\)\?\.userId else \{ return false \}\s*return r\.users\?\.contains\(me\) == true/.test(cut(pg, 'static var agreed: Bool')) && /return !agreed/.test(cut(pg, 'static func shouldShow(')), '同意按账户记：同一台设备换一个人登录，重新问');
+  ok(/\.onChange\(of: account\.isLoggedIn\) \{ _, now in if !now \{ leave\(\) \} \}/.test(cut(pg, 'struct PrivacyGateView: View')) && /PrivacyGate\.record\(user: account\.session\?\.userId,/.test(cut(pg, 'private func agree()')), '说明盖着时被登出：收起来，不挡登录页；同意记在点的那个账户上');
   ok(/Telemetry\.shared\.forget\(\)\s*UsageReporter\.shared\.forget\(\)/.test(cut(code('Cuven/Core/Account.swift'), 'private func clearLocal()')) && /account\.signOut\(\)/.test(cut(pg, 'private func decline()')), '退出登录：没报出去的不留给下一个登录的人');
   ok(!/TMDB|OpenSubtitles/.test(pg) && !/TMDB|OpenSubtitles/.test(read('Shared/L10n/L10n.en.json')), '界面文案里不写影片资料从哪家来');
   ok(/ask: \{ body, seconds in\s*guard await ExternalCloud\.shared\.agreed else \{ return nil \}/.test(cut(code('Cuven/External/ExternalStore+Online.swift'), 'func gloss(')), '关掉 Cuven Max Cloud：正在放的那一部，字幕文字也不再发');
+
+  // 同意按账户记；自己拍的不去找字幕：真的编出来跑
+  swift.push([[], `await gate()`, `
+    struct Refresh { var userId: String }
+    enum TokenBroker { nonisolated(unsafe) static var me: String?; static func stored() -> Refresh? { me.map { Refresh(userId: $0) } } }
+    struct Session { var userId: String }
+    @MainActor final class AccountStore { var loginRequired = true; var session: Session?; var isLoggedIn: Bool { session != nil } }
+    ${cut(pg, 'enum PrivacyGate')}
+    @MainActor static func gate() {
+        let a = AccountStore(), d = UserDefaults.standard
+        d.removeObject(forKey: PrivacyGate.key)
+        func sign(_ u: String?) { a.session = u.map { Session(userId: $0) }; TokenBroker.me = u }
+        func agree() { d.set(PrivacyGate.record(user: a.session?.userId, privacy: true, crossBorder: true, age: true, notifications: false), forKey: PrivacyGate.key) }
+        ok(!PrivacyGate.shouldShow(a) && !PrivacyGate.agreed, "没登录：不问，也不算同意")
+        sign("a"); ok(PrivacyGate.shouldShow(a) && !PrivacyGate.agreed, "登录了、没同意过：要问")
+        agree(); ok(!PrivacyGate.shouldShow(a) && PrivacyGate.agreed, "同意以后不再问")
+        TokenBroker.me = nil; ok(!PrivacyGate.shouldShow(a), "令牌正在换、一时读不到：不会又弹出来"); TokenBroker.me = "a"
+        sign("b"); ok(PrivacyGate.shouldShow(a) && !PrivacyGate.agreed, "同一台设备换一个人登录：重新问")
+        agree(); sign("a"); ok(!PrivacyGate.shouldShow(a) && PrivacyGate.agreed, "第一个人回来：不用再问")
+        sign(nil); agree(); sign("b"); ok(!PrivacyGate.shouldShow(a), "没有账户时记的那一下，不把别人的冲掉")
+        d.set(#"{"v":"2026-07-18","at":"x","scopes":{"privacy":true,"crossBorder":true,"age":true,"notifications":false},"users":["a"]}"#, forKey: PrivacyGate.key)
+        sign("a"); ok(PrivacyGate.shouldShow(a) && !PrivacyGate.agreed, "说明换了一版：重新问")
+        d.removeObject(forKey: PrivacyGate.key)
+    }`]);
+  // 名字是哪一种（ExternalNaming.auto）在 tests/webdav 里真的跑过，这里给个简单的
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalKept.swift', 'Cuven/Core/TitleText.swift'], `await ours()`, `
+    enum ExternalNaming {
+        enum Auto { case camera, time, code, dated }
+        struct Reading { var specs: [String] = [] }
+        static func read(_ n: String) -> Reading { Reading() }
+        static func auto(_ n: String, _ specs: [String]) -> Auto? { n.hasPrefix("IMG_") || n.hasPrefix("VID_") ? .camera : n.hasPrefix("2024") ? .time : n.hasPrefix("3f2a") ? .code : nil }
+    }
+    @MainActor final class Store {
+        var c = ExternalCatalog()
+        func catalog(_ id: String) -> ExternalCatalog? { id == "nas00001" ? c : nil }
+        ${plain(cut(xo, 'private func isOurs(_ path'))}
+    }
+    @MainActor static func ours() {
+        let s = Store(), hex = "3f2a9c0d1e2b3a4c5d6e7f8091a2b3c4.mp4"
+        func film(_ k: String, _ bare: Bool?) -> ExternalMovie { ExternalMovie(key: k, title: k, files: [ExternalFile(key: k, name: k, size: 1, container: "mp4", modified: nil)], bare: bare) }
+        s.c = ExternalCatalog(movies: [film("a", true), film("b", nil)], shows: [ExternalShow(key: "t", title: "t", seasons: [ExternalSeason(number: 1, count: 1, episodes: [ExternalEpisode(number: 1, file: ExternalFile(key: "e", name: "e", size: 1, container: "mp4", modified: nil))])], bare: true)])
+        func p(_ k: String) -> String { ExternalPath.file("nas00001", k) }
+        ok(s.isOurs(p("b"), "IMG_0001.MOV") && s.isOurs(p("zz"), "VID_20240101_120000.mp4"), "手机、相机起的名字：不找字幕")
+        ok(s.isOurs(p("a"), "20240103_120000.mp4") && s.isOurs(p("a"), hex) && s.isOurs(p("e"), "20240103_120000(0).mp4"), "三星的时间名、一串编号，清单里也没有片名：不找")
+        ok(!s.isOurs(p("b"), hex) && !s.isOurs(p("b"), "20240103_120000.mp4") && !s.isOurs(p("zz"), hex), "清单里认得出是哪部片的：照样找")
+        ok(!s.isOurs(p("a"), "沙丘.2021.mkv") && !s.isOurs("/Movies/x.mkv", hex), "人起的名字、不在这几台服务器上的：照样找")
+    }`]);
 
   swift.push([['Cuven/Core/TitleText.swift'], `
     func raw(_ path: String, _ names: [String?], _ year: Int?, movie: Bool = true, season: Int? = nil) -> TitleIndex.Raw { .init(isMovie: movie, path: path, names: names, file: nil, year: year, season: season) }

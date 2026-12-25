@@ -412,7 +412,7 @@ struct ParkedLogin: Codable, Sendable {
 actor TokenBroker {
     static let shared = TokenBroker()
 
-    private static let item = "refresh"
+    static let item = "refresh"
     static let parkedItem = "faceid"
 
     private var access: String?

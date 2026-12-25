@@ -30,13 +30,21 @@ extension ExternalStore {
         return s
     }
 
+    /// 自己拍的：手机、相机起的文件名。只有一个时间、一串编号的，要清单里也没有片名才算（「沙丘 (2021)/<编号>.mkv」照样找字幕）
+    private func isOurs(_ path: String, _ name: String) -> Bool {
+        guard let auto = ExternalNaming.auto(name, ExternalNaming.read(name).specs) else { return false }
+        guard auto != .camera, let (id, key) = ExternalPath.split(path), let c = catalog(id) else { return auto == .camera }
+        if let m = c.movie(key) { return m.bare == true }
+        return c.shows.first { $0.seasons.contains { $0.episodes.contains { $0.file.key == key } } }?.bare == true
+    }
+
     /// 要放的这一份。下载了的没记文件名，清单里还有的用清单里的（只在本机看是蓝光还是网络版）
     func online(_ path: String, _ o: Opened) -> ExternalOnline {
         let name = o.file.name.isEmpty ? guests[path].flatMap(\.movie)?.files.first?.name ?? listed(path)?.name ?? "" : o.file.name
         // 自己拍的（手机、相机起的文件名）、音乐视频：没有字幕可找，什么都不发。下载在本机的那一份没记着地址，从清单里看
         let href = o.file.href ?? ExternalPath.split(path).flatMap { webdavFile($0.0, $0.1)?.href }
         let raw = href.map { (($0.removingPercentEncoding ?? $0) as NSString).lastPathComponent }
-        if isClip(path) || raw.map(ExternalNaming.isCamera) == true { return ExternalOnline(.init(), name: "", duration: nil) { _, _, _, _ in (404, Data()) } }
+        if isClip(path) || raw.map({ isOurs(path, $0) }) == true { return ExternalOnline(.init(), name: "", duration: nil) { _, _, _, _ in (404, Data()) } }
         return ExternalOnline(work(path), name: name, duration: o.stream.duration) { await APIClient.shared.onlineSubs($0, $1, $2, $3) }
     }
 
