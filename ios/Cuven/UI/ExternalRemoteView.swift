@@ -57,10 +57,10 @@ struct RemoteSeasonMenuItem: View {
     /// only：「继续观看」里一张卡就是一季，照它的来
     private static func upcoming(_ card: Series, only: Bool, _ model: AppModel) async -> (Series, EpisodeFile)? {
         let key = model.showKey(card), all = only ? [card] : model.series.filter { model.showKey($0) == key }.flatMap { model.sources(of: $0) }
-            .filter { DeviceLink.shared.offers(season: $0.path) }.sorted { $0.seasonSlot < $1.seasonSlot }
+            .filter { DeviceLink.shared.offers(season: $0.path) }.sorted { $0.seasonRank < $1.seasonRank }
         var s = all.compactMap { x in model.playback.lastEpisode(of: x.path).map { (season: x, at: $0.updated) } }.max { $0.at < $1.at }?.season ?? card
         var f = await SeriesDetailView.upcoming(s, model)
-        if let e = model.playback.lastEpisode(of: s.path), e.path == f?.path, e.fraction >= 0.9, let next = all.first(where: { $0.seasonSlot < .max && $0.seasonSlot > max(1, s.seasonSlot) }) {
+        if let e = model.playback.lastEpisode(of: s.path), e.path == f?.path, e.fraction >= 0.9, let next = all.first(where: { $0.seasonSlot < .max && $0.seasonRank > max(1, s.seasonRank) }) {
             (s, f) = (next, await SeriesDetailView.upcoming(next, model))
         }
         return f.map { (s, $0) }

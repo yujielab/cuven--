@@ -68,15 +68,19 @@ struct ExternalShelf: Codable, Equatable, Sendable {
                 out.videos += files
                 if id == nil { alike[m.year.map { "\(TitleText.bare(m.title))|\($0)" } ?? "\(server.id)/\(m.key)", default: []] += files }
             }
+            // 同名不同年的两部（「射雕英雄传」1983、2003）：没认出来的按剧名归一张卡，同一季只列一份。名字上带着年份，才两部都看得到
+            let twins = server.kind.isMediaServer ? [:] : Dictionary(grouping: catalog.shows.filter { $0.year != nil }) { TitleText.bare($0.title) }.filter { Set($0.value.map(\.year)).count > 1 }
             for s in catalog.shows {
                 let named = known(s.tmdb) == nil ? book.id(.tv, s.title, s.year) : nil
                 let id = known(s.tmdb) ?? (server.kind.isMediaServer ? nil : named) ?? same.id(.tv, s.title, s.original, s.year)
                 var meta = Self.meta(s, id: id, book: book, english: english, on: server.id)
                 if id == nil, let named { meta = Self.art(meta, book.meta(.tv, named, english: english)) }
+                let title = id == nil && twins[TitleText.bare(s.title)] != nil ? s.year.map { "\(s.title) (\($0))" } ?? s.title : s.title
+                if title != s.title { meta.title = title }
                 let seasons = s.seasons.filter { $0.count > 0 }
                 for n in seasons {
                     let path = ExternalPath.season(server.id, s.key, n.number)
-                    var one = Series(id: path, path: path, title: s.title, en: s.original, season: n.number,
+                    var one = Series(id: path, path: path, title: title, en: s.original, season: n.number,
                                      year: (n.year ?? s.year).map(String.init) ?? "", episodes: n.count, full: true, added: n.added ?? s.added ?? "")
                     // 界面按「第 N 季」认，英文界面再换（L10n.t）
                     one.seasonLabel = n.number == 0 ? "特别篇" : "第 \(n.number) 季"

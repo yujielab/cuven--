@@ -614,7 +614,7 @@ final class ExternalStore {
                 DiskCache.save(self.synced, Self.syncFile)
                 self.partly.remove(s.id)
                 if self.catalogs[s.id] != c {
-                    self.catalogs[s.id] = c
+                    await self.replace(s.id, c)
                     self.changed(s.id)
                     await self.shelve()
                 } else if previous == nil {
@@ -641,10 +641,43 @@ final class ExternalStore {
         func count(_ c: ExternalCatalog) -> Int { c.movies.count + c.shows.reduce(0) { $0 + $1.seasons.reduce(0) { $0 + $1.count } } }
         guard reading[id] == turn, count(c) > (catalogs[id].map(count) ?? 0) else { return }
         partly.insert(id)
-        catalogs[id] = c
+        await replace(id, c)
         files[id] = nil
         await shelve()
         ask()
+    }
+
+    /// 换上新的一份清单。文件夹、WebDAV 的：季号、第几集是照文件名认的，重收一遍可能变了——看到哪儿、想看、下载好的、追剧照文件跟过去
+    private func replace(_ id: String, _ c: ExternalCatalog) async {
+        if let old = catalogs[id], server(id)?.kind.isMediaServer == false, let model {
+            let wanted = remembered(id, model)
+            let shift = await Task.detached(priority: .userInitiated) { ExternalShift(from: old, to: c, on: id, wanted: wanted) }.value
+            // 这一会儿里把这台删了：下面记着的都不要了
+            guard server(id) != nil else { return }
+            model.playback.refile(shift.spots)
+            model.watchlist.refile(shift.moved)
+            Precache.shared.refile(shift.spots)
+            NewEpisodes.shared.refile(shift.flow)
+        }
+        catalogs[id] = c
+    }
+
+    /// 这台上记着的文件：看过的、下载了的
+    private func remembered(_ id: String, _ model: AppModel) -> Set<String> {
+        Set(model.playback.entries.keys.filter { ExternalPath.server(of: $0) == id } + Precache.shared.items.values.map(\.path).filter { ExternalPath.server(of: $0) == id })
+    }
+
+    /// 别的设备上看的合进来了：那边可能还是照旧版本的规矩分的季，照这台的清单归好
+    func refile() {
+        guard let model else { return }
+        for s in servers where !s.kind.isMediaServer {
+            guard let c = catalogs[s.id] else { continue }
+            let wanted = remembered(s.id, model)
+            guard !wanted.isEmpty else { continue }
+            var spots: [String: ExternalSpot] = [:]
+            c.places(on: s.id) { path, spot in if wanted.contains(path) { spots[path] = spot } }
+            model.playback.refile(spots)
+        }
     }
 
     static func plain(_ e: Error) -> ExternalError {
@@ -699,8 +732,9 @@ final class ExternalStore {
         all += c.shows.map { ($0.added ?? "", ExternalPath.show(id, $0.key), false) }
         all.sort { $0.at > $1.at }
         var seen = Set<String>(), out: [HomeEntry] = []
+        let card = c.shows.isEmpty ? { _ in nil } : model.seasonsByShow()
         for x in all where out.count < most {
-            guard let e = x.isMovie ? model.video(path: x.path).map({ HomeEntry.movie(model.lead(of: $0)) }) : model.season(ofShow: x.path).map({ .series($0) }) else { continue }
+            guard let e = x.isMovie ? model.video(path: x.path).map({ HomeEntry.movie(model.lead(of: $0)) }) : card(x.path).map({ .series($0) }) else { continue }
             if seen.insert(e.id).inserted { out.append(e) }
         }
         return out

@@ -50,6 +50,13 @@ struct EpisodeBook: Codable, Equatable {
         steps = steps.mapValues { $0.filter { now - $0.at < Self.window } }.filter { !$0.value.isEmpty }
     }
 
+    /// 文件夹、WebDAV 的清单重收以后，原来就有的几集换了季（ExternalShift.flow）：算在新的那一季里早就有的
+    mutating func refile(_ flow: [String: Int]) {
+        guard var all = counts else { return }
+        for (path, n) in flow { let c = (all[path] ?? 0) + n; all[path] = c > 0 ? c : nil }
+        counts = all
+    }
+
     /// 这一季里排在第 index 的那一集，是不是看完 e 以后才到的。
     /// skips：和看完的那一集之间缺着几集。一起传的几集后面的常常先到，说早了、排早了就把前面那集跳过去：等一阵再算
     func isNew(_ season: String, index: Int, after e: WatchEntry, skips: Bool = false, now: Double) -> Bool {
@@ -86,7 +93,11 @@ struct EpisodeBook: Codable, Equatable {
         return l.filter(isNew).sorted { today[$0.path] ?? 0 > today[$1.path] ?? 0 } + l.filter { !isNew($0) }
     }
 
-    static func text(_ title: String, season: Int, episode: Int) -> String { L("《\(title)》第 \(season) 季第 \(episode) 集可以看了") }
+    /// 按年份、按月份放的，不写「第 2023 季」
+    static func text(_ title: String, season: Int, episode: Int) -> String {
+        if let when = Series.yearText(season) { return L("《\(title)》\(when)第 \(episode) 集可以看了") }
+        return L("《\(title)》第 \(season) 季第 \(episode) 集可以看了")
+    }
 }
 
 @MainActor
@@ -133,6 +144,8 @@ final class NewEpisodes {
         if today != b.today { today = b.today }
         return true
     }
+
+    func refile(_ flow: [String: Int]) { if !flow.isEmpty { _ = change { $0.refile(flow) } } }
 
     nonisolated static func key(_ show: String, _ season: Int, _ episode: Int) -> String { "\(show)|\(season)|\(episode)" }
     /// 上次在后台问这台服务器是什么时候

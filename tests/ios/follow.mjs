@@ -51,6 +51,18 @@ export default ({ read, code, cut, ok, swift }) => {
     b.arrive("E6", now: t0 + 0.9 * day)
     same(b.today["E6"], t0, "又看到一次：不从头算一天")
 
+    // 清单重收以后（认名字的规矩改了），原来就有的几集换了季：不是新到的
+    var m = EpisodeBook()
+    m.note([("鬼灭/1", 3, t0)], now: t0)
+    m.refile(["鬼灭/1": -3, "鬼灭/202301": 3])
+    m.note([("鬼灭/202301", 3, t0 + day), ("鬼灭/202304", 2, t0 + day)], now: t0 + day)
+    ok(m.counts?["鬼灭/1"] == nil && m.steps["鬼灭/202301"] == nil && m.steps["鬼灭/202304"] == [.init(from: 0, at: t0 + day)], "换了季的照旧算有的，头一回看到的那一季才是新的")
+    m.note([("鬼灭/202301", 4, t0 + 2 * day)], now: t0 + 2 * day)
+    same(m.steps["鬼灭/202301"] ?? [], [.init(from: 3, at: t0 + 2 * day)], "以后真的多了一集：照样说")
+    var none = EpisodeBook(); none.refile(["鬼灭/1": -3]); ok(none.counts == nil, "还没记过的：不管")
+    same([EpisodeBook.text("狂飙", season: 2, episode: 3), EpisodeBook.text("脱口秀大会", season: 2023, episode: 4), EpisodeBook.text("鬼灭之刃", season: 202304, episode: 3)],
+         ["《狂飙》第 2 季第 3 集可以看了", "《脱口秀大会》2023 年第 4 集可以看了", "《鬼灭之刃》2023 年 4 月第 3 集可以看了"], "通知里：按年份、按月份放的不写第几季")
+
     // 下一集哪天播
     func eps(_ l: [Int: String?]) -> [Int: SeasonEpisode] { l.mapValues { SeasonEpisode(airDate: $0) } }
     let cal = Calendar.current, now = cal.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 21))!
@@ -71,6 +83,8 @@ struct WatchEntry: Equatable {
 ${/ *static let seen = .*/.exec(st)[0]}
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 }
 }
+enum L10n { static func yearMonth(_ y: Int, _ m: Int) -> String { "\\(y) 年 \\(m) 月" } }
+enum Series { ${cut(read('Cuven/Core/Models.swift'), 'static func yearText(_ n: Int)')} }
 ${cut(read('Cuven/Core/NewEpisodes.swift'), 'struct EpisodeBook:')}
 ${cut(read('Cuven/UI/NextAirCard.swift'), 'struct NextAir:')}`]);
 };

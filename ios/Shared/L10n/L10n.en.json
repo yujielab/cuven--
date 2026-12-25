@@ -179,6 +179,7 @@
   "。##sep": ". ",
   "《%@》": "“%@”",
   "《%@》##title": "%@",
+  "《%@》%@第 %@ 集可以看了": "“%@” %@, Episode %@ is ready to watch",
   "《%@》、《%@》、《%@》等剧集更新了": "New episodes of “%@”, “%@”, “%@”, and more are ready to watch",
   "《%@》已看完。删除后可释放 %@ 空间，再看时会在线播放。": "You’ve finished “%@”. Delete the download to free up %@. You can still stream it later.",
   "《%@》现已可供观看": "“%@” Is Ready to Watch",

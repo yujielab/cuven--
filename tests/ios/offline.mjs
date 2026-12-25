@@ -1685,6 +1685,10 @@ ${step('func offlineSource(')}
     ok(asks.count == 2 && asks.contains(path("第 1 集") + ExternalPath.season("nas", "剧", 1)) && Precache.shared.orphans.count == 2, "说不准的照原来的")
     Precache.shared.review(servers: ["nas"]) { _, _ in false }
     ok(Precache.shared.orphans.isEmpty && phase(a) == .done, "加回来了：不再列")
+    // 清单重收以后换了季：下载好的跟过去，别的不动
+    Precache.shared.refile([path("第 1 集"): ExternalSpot(season: ExternalPath.season("nas", "剧", 202301), episode: 1, label: "2023-01-08"), path("没下过"): ExternalSpot(film: path("没下过"))])
+    let moved = Precache.shared.item(path: path("第 1 集"))
+    ok(moved?.series == ExternalPath.season("nas", "剧", 202301) && moved?.episode == 1 && moved?.label == "2023-01-08" && moved?.isWhole == true && Precache.shared.items.count == 2, "换了季：下好的那一集跟过去，还是下好的")
     Precache.shared.review(servers: ["nas"]) { p, _ in p == path("第 1 集") }
     World.relaunch()
     ok(Precache.shared.orphans.map(\\.id) == [a] && Precache.shared.item(path: path("第 1 集"))?.episode == 1 && Precache.shared.orphans[0].isWhole, "服务器上没有了：重开 App 也还列着，还是下好的")

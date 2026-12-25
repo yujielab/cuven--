@@ -331,6 +331,25 @@ final class PlaybackStore {
         }
     }
 
+    /// 文件夹、WebDAV 的清单重收以后，文件归到了别的季、别的集号（ExternalShift）：看到哪儿、什么时候看的都不动，只改归在哪儿
+    func refile(_ spots: [String: ExternalSpot]) {
+        var next = entries
+        for (path, s) in spots {
+            guard var e = next[path] else { continue }
+            if let season = s.season {
+                e.seriesPath = season
+                e.episode = s.episode
+                e.subtitle = EpisodeFile(ep: s.episode, path: path, name: e.name, last: s.last, label: s.label).text
+            } else if e.seriesPath != nil {
+                (e.seriesPath, e.episode, e.subtitle, e.queued) = (nil, nil, nil, nil)
+            }
+            next[path] = e
+        }
+        guard next != entries else { return }
+        entries = next
+        persist(upload: false)
+    }
+
     /// upload：要不要让云同步传上去（刚从云端来的、外接影片的不用）
     private func persist(upload: Bool = true) {
         // 小组件（继续观看）跟着变：WidgetExport 自己防抖，内容没变不写
@@ -457,6 +476,17 @@ final class WatchlistStore {
             saveRemoved()
             save()
         }
+    }
+
+    /// 和 PlaybackStore.refile 一样：加过「想看」的那一季、那一部现在在哪儿（ExternalShift.moved）
+    func refile(_ moved: [String: String]) {
+        guard items.contains(where: { moved[$0.key] != nil }) else { return }
+        var seen = Set<String>()
+        items = items.map { it in
+            guard let to = moved[it.key] else { return it }
+            return WatchItem(key: to, kind: ExternalPath.tv(to) == nil ? .movie : .series, added: it.added)
+        }.filter { seen.insert($0.key).inserted }
+        save(upload: false)
     }
 
     private func save(upload: Bool = true) {
@@ -942,11 +972,17 @@ final class AppModel {
     }
 
     /// 媒体服务器上的一部剧（ext:…/tv/编号）在片库里是哪一张卡：同一部剧别处也有的，就是别处那张
-    func season(ofShow path: String) -> Series? {
-        let mine = shelf.series.filter { $0.path == path || $0.path.hasPrefix(path + "/") }
+    func season(ofShow path: String) -> Series? { Self.card(shelf.series.filter { $0.path == path || $0.path.hasPrefix(path + "/") }) { s in let key = showKey(s); return uniqueSeries.first { showKey($0) == key } } }
+    /// 一次问很多部（一台服务器的整页，ExternalStore.listed）：先排成表再查，不用每一部都把片库过一遍
+    func seasonsByShow() -> (String) -> Series? {
+        var mine: [String: [Series]] = [:], cards: [String: Series] = [:]
+        for s in shelf.series { if let t = ExternalPath.tv(s.path) { mine[ExternalPath.show(t.server, t.show), default: []].append(s) } }
+        for s in uniqueSeries { let k = showKey(s); if cards[k] == nil { cards[k] = s } }
+        return { path in Self.card(mine[path] ?? []) { cards[self.showKey($0)] } }
+    }
+    private static func card(_ mine: [Series], _ found: (Series) -> Series?) -> Series? {
         guard let first = mine.first else { return nil }
-        let key = showKey(first)
-        return uniqueSeries.first { showKey($0) == key } ?? mine.dropFirst().reduce(first) { Self.preferredSeason($1, over: $0) ? $1 : $0 }
+        return found(first) ?? mine.dropFirst().reduce(first) { preferredSeason($1, over: $0) ? $1 : $0 }
     }
 
     /// 同一季的几处来源：片库自己的、几台服务器上的。只有一处的就是它自己
@@ -2122,13 +2158,13 @@ final class AppModel {
         DiskCache.save(TrailerIndex(known: trailerKnown, stamps: trailerStamps), "trailer-index.json")
     }
 
-    /// 剧集：同样按英文名找，类型要是 Show
+    /// 剧集：同样按英文名找，类型要是 Show。那边写的是首播那一年，自己服务器上的一季写的是这一季的
     func atv(for s: Series) async -> AtvLookup? {
         if DemoData.enabled { return nil }
         if let hit = atvCache[s.path] { return hit }
         let m = seriesMetas[s.path]
         if s.isExternal, (m?.id ?? 0) <= 0 { return nil }
-        let (r, transient) = await atvFetch(names: [s.isExternal ? nil : s.en, m?.en, m?.originalTitle], year: Int(s.year ?? "") ?? m?.year.flatMap { Int($0.prefix(4)) }, type: "Show")
+        let (r, transient) = await atvFetch(names: [s.isExternal ? nil : s.en, m?.en, m?.originalTitle], year: (s.isExternal ? m?.year.flatMap { Int($0.prefix(4)) } : nil) ?? Int(s.year ?? "") ?? m?.year.flatMap { Int($0.prefix(4)) }, type: "Show")
         // 和电影一样：网络断了 / 后端出错只算这次没有，不记下来（以前也记成「没有」，这回打开 App 这部剧就再也没有预告片）
         if !transient { atvCache[s.path] = .some(r) }
         return r
@@ -2652,7 +2688,7 @@ final class AppModel {
     /// 同一部剧几张卡留哪一张（用户要求）：季新的；同一季留 /auto 外面的、集数多的、最新入库的；
     /// 再都一样按路径（留哪张不随剧集表的先后变）
     nonisolated static func preferredSeason(_ a: Series, over b: Series) -> Bool {
-        let sa = a.season ?? 0, sb = b.season ?? 0
+        let sa = Series.rank(a.season ?? 0), sb = Series.rank(b.season ?? 0)
         if sa != sb { return sa > sb }
         let aa = Self.inAutoFolder(a), ab = Self.inAutoFolder(b)
         if aa != ab { return ab }

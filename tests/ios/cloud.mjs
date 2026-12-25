@@ -538,6 +538,8 @@ struct EmbyClient {
     /// 换设备恢复：叫谁登录过、哪几台好了、同时最多几台；连不上的（一直等着）、一次登录多久
     var tries: [String] = [], entered: [String] = [], most = 0, at = 0, dead: Set<String> = [], pause: UInt64 = 0
     func refresh(_ id: String) { refreshed.append(id) }
+    var filed = 0
+    func refile() { filed += 1 }
     func pullStates(least: Double, only: String) { pulledStates.append(only) }
     func look(_ id: String) async -> ExternalError? { looks.append(id); return answer }
     func place(_ s: ExternalServer, secret: ExternalSecret) { ExternalVault.save(secret, user!, s.id); servers.append(s); status[s.id] = .syncing; save() }

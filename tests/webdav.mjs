@@ -85,10 +85,12 @@ if (!RECORD) {
     n++;
     // 「钢铁侠1.2008.mkv」：片名去掉了 1，文件名照旧
     const got = [p.zh, p.en, p.alt].filter(Boolean).map(flat).map(g => want.includes(g.replace(/1$/, '')) ? g.replace(/1$/, '') : g);
-    ok(got.some(g => want.includes(g)) && got.every(g => want.includes(g)) || both(p), `片库接口读得出片名：${e.name}`, { want: [e.title, e.original], got: [p.zh, p.en, p.alt] });
+    // 一部的第二份可能是另一个译名（盗梦空间 / 全面启动.Inception）：对得上一个就行
+    ok(got.some(g => want.includes(g)) && (!e.first || got.every(g => want.includes(g))) || both(p), `片库接口读得出片名：${e.name}`, { want: [e.title, e.original], got: [p.zh, p.en, p.alt] });
     ok(p.year === e.year, `片库接口读得出年份：${e.name}`, { want: e.year, got: p.year });
     // 《预告犯》：接口见了「预告」就当花絮，它自己的规矩
-    ok(!p.tv && (!p.extra || /预告犯/.test(e.name)), `片库接口不当成剧集、花絮：${e.name}`);
+    // 自己拍的「婚礼花絮」不拿去问
+    ok(!p.tv && (!p.extra || e.bare || /预告犯/.test(e.name)), `片库接口不当成剧集、花絮：${e.name}`);
   }
   ok(n > 200, '有两百多个名字给片库接口读过', n);
   take(run(build('speed', ['-O', '-wmo']), ['speed']), 'speed');

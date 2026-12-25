@@ -775,6 +775,20 @@ final class Precache {
         if items != before { save() }
     }
 
+    /// 文件夹、WebDAV 的清单重收以后，下载好的那一集归到了别的季、别的集号（ExternalShift）
+    func refile(_ spots: [String: ExternalSpot]) {
+        guard !DemoData.enabled else { return }
+        let before = items
+        for it in before.values {
+            guard let s = spots[it.path] else { continue }
+            items[it.id]?.series = s.season
+            items[it.id]?.episode = s.episode
+            items[it.id]?.last = s.last
+            items[it.id]?.label = s.label
+        }
+        if items != before { save() }
+    }
+
     /// 改从片库里的这个文件下（编号不变）：签名重新要、列表重新读。内容不一样的，prepare 认出目录编号变了，旧的分段作废
     private func follow(_ id: String, _ v: Video) {
         guard var it = items[id] else { return }

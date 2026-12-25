@@ -30,6 +30,8 @@ enum DemoData { static let enabled = false }
 struct Video { var path: String; var name: String { path.split(separator: "/").last.map(String.init) ?? path } }
 struct Series { var path: String, season: Int? = nil }
 struct EpisodeFile { var path: String; var ep: Int?; var last: Int? = nil, label: String? = nil, state: ExternalState? = nil, runtime: Int? = nil
+    init(path: String, ep: Int?, last: Int? = nil, label: String? = nil, state: ExternalState? = nil, runtime: Int? = nil) { (self.path, self.ep, self.last, self.label, self.state, self.runtime) = (path, ep, last, label, state, runtime) }
+    init(ep: Int?, path: String, name: String, last: Int?, label: String?) { self.init(path: path, ep: ep, last: last, label: label) }
     var name: String { path }
     var text: String? { nil }
     var isExternal: Bool { ExternalPath.isExternal(path) } }

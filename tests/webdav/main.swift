@@ -91,7 +91,7 @@ func lines(_ m: [ExternalMovie], _ s: [ExternalShow]) -> [String] {
 /// 写给片库接口的文件名：交给 webdav.mjs，拿 Worker 真的那段代码读一遍
 func dump(_ movies: [ExternalMovie], _ shows: [ExternalShow]) {
     func line(_ o: [String: Any]) { if let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) { print("NAME\t" + String(decoding: d, as: UTF8.self)) } }
-    for m in movies { for f in m.files { line(["name": f.name, "title": m.title, "original": m.original ?? "", "year": m.year.map(String.init) ?? "", "tv": false]) } }
+    for m in movies { for (n, f) in m.files.enumerated() { line(["name": f.name, "title": m.title, "original": m.original ?? "", "year": m.year.map(String.init) ?? "", "tv": false, "first": n == 0, "bare": m.bare == true]) } }
     // 看不出是片子的（bare）不拿去问
     for s in shows where s.bare != true { for n in s.seasons { for e in n.episodes.prefix(3) { line(["name": e.file.name, "title": s.title, "original": s.original ?? "", "year": s.year.map(String.init) ?? "", "tv": true]) } } }
 }
@@ -702,6 +702,23 @@ func rules() {
         same(asked(l), [], "名字不拿去认：" + n)
     }
     same(asked(["备份/张三婚礼/Desktop 2024-01-01 12-00-00.mp4", "备份/张三婚礼/Desktop 2024-01-02 12-00-00.mp4"]).filter { $0.contains("张三") }, [], "游戏录像：文件夹的名字不发")
+    // 中文后面常常跟着人名：撞了集号、分成两份的，外文那半截不能跟着出去
+    func each(_ names: [String], _ files: ClosedRange<Int>, _ path: (String, String) -> String) -> [String] { names.flatMap { n in files.map { path(n, $0 < 10 ? "0\($0)" : "\($0)") } } }
+    let people: [([String], String)] = [
+        (each(["John Smith", "Emma Brown"], 1...5) { "视频/婚礼 \($0)/\($1).mp4" }, "文件夹里写着人名的两份"),
+        (each(["Zhang San", "Li Si"], 1...5) { "录像/手术 \($0)/\($1).mp4" }, "拼音的人名"),
+        (["视频/生日 Emma.mp4", "视频/生日 Lucas.mp4"], "人名写在文件名里的"),
+        (each(["豆豆/2022", "豆豆/2023", "小宝/2022", "小宝/2023"], 1...3) { "\($0)/生日/\($1).mp4" }, "两个孩子、两年的生日"),
+        (["监控/客厅/2023-05-06/10-30-15.mp4", "监控/客厅/2023-05-06/10-40-15.mp4", "监控/客厅/2023-05-07/10-30-15.mp4"], "监控：只写着几点几分几秒"),
+        (["张三婚礼/10-30-15.mp4", "张三婚礼/10-40-15.mp4"], "文件只写着几点几分几秒"),
+        (["影片/三亚旅行 2022/20220506_191015.mp4", "影片/三亚旅行 2022/20220506_191115.mp4"], "放在「影片」里、手机起的名"),
+        (["家庭录像/2012 三亚/00001.MTS", "家庭录像/2012 三亚/00002.MTS"], "摄像机编的号"),
+        (["旅行/三亚/其他/IMG_0007.MOV", "旅行/三亚/IMG_0001.MOV"], "「其他」里手机拍的"),
+        (["张三婚礼/婚礼花絮.mp4"], "自己拍的花絮"),
+    ]
+    for (l, n) in people { same(asked(l), [], "名字不拿去认：" + n) }
+    same(asked(each(["阿里云盘", "夸克网盘"], 1...39) { "\($0)/狂飙/\($1).mp4" }), ["狂飙"], "两个网盘各存一份：还是那一部")
+    same(asked(each(["1983", "2003"], 1...5) { "资源/射雕英雄传 \($0)/\($1).mp4" }), ["射雕英雄传", "射雕英雄传"], "同名不同年的两版：各认各的")
     // 片子照旧认
     for (l, want, n) in [(["电影/流浪地球.mp4", "电影/沙丘 (2021)/movie.mkv", "电影/1917.mkv", "剧/庆余年/01.mp4", "剧/庆余年/02.mp4"], ["1917", "庆余年", "沙丘", "流浪地球"], "有片名的"),
                          (["电影/沙丘 (2021)/沙丘.2021.2160p.mkv", "电影/沙丘 (2021)/IMG_0001.MOV"], ["沙丘"], "旁边混着一段手机拍的"),
@@ -830,6 +847,41 @@ func rules() {
 
 // MARK: - 快慢（-O 编）
 
+// MARK: - 清单重收以后
+
+/// 季号、第几集是照文件名认的：重收一遍变了的，记着的进度、想看照文件跟过去
+func moves() {
+    func f(_ k: String) -> ExternalFile { ExternalFile(key: k, name: k + ".mkv", size: 1, container: "mkv", modified: nil) }
+    func show(_ k: String, _ seasons: [Int: [String]]) -> ExternalShow {
+        ExternalShow(key: k, title: k, seasons: seasons.sorted { $0.key < $1.key }.map { n, l in ExternalSeason(number: n, count: l.count, episodes: l.enumerated().map { ExternalEpisode(number: $0 + 1, file: f($1)) }) })
+    }
+    func film(_ l: [String]) -> ExternalMovie { ExternalMovie(key: l[0], title: l[0], files: l.map(f)) }
+    func p(_ k: String) -> String { ExternalPath.file("nas", k) }
+    func s(_ k: String, _ n: Int) -> String { ExternalPath.season("nas", k, n) }
+    // 鬼灭：四月那几集原来看不到；火线：两张碟的先后换了；老友记：换成了更好的一份，剧的编号也变了；录下来的节目原来是一部电影的三份；沙丘一直没变
+    let old = ExternalCatalog(movies: [film(["沙丘", "沙丘4K"]), film(["说法1", "说法2", "说法3"])],
+                              shows: [show("鬼灭", [1: ["一月1", "一月2", "一月3"]]), show("火线", [1: ["二碟1", "二碟2", "一碟1", "一碟2"]]), show("老友记", [1: ["旧1", "旧2", "旧3"]]), show("庆余年", [1: ["庆1", "庆2"], 2: ["庆二1"]]), show("片段", [2023: ["霸王"]])])
+    let new = ExternalCatalog(movies: [film(["沙丘", "沙丘4K"]), film(["霸王"])],
+                              shows: [show("鬼灭", [202301: ["一月1", "一月2", "一月3"], 202304: ["四月1", "四月2"]]), show("火线", [1: ["一碟1", "一碟2", "二碟1", "二碟2"]]), show("老友记2", [1: ["新1", "旧2", "旧3"]]),
+                                      show("说法", [2023: ["说法1", "说法2", "说法3"]]), show("庆余年", [1: ["庆1", "庆2"], 2: ["庆二1"]])])
+    let shift = ExternalShift(from: old, to: new, on: "nas", wanted: Set(["一月2", "二碟1", "旧1", "旧2", "说法2", "沙丘4K", "霸王", "庆二1", "别处的"].map(p)))
+    func at(_ k: String) -> String { shift.spots[p(k)].map { "\($0.home) \($0.episode ?? 0)" } ?? "没有" }
+    same(at("一月2"), s("鬼灭", 202301) + " 2", "按月份分了季：看到一月那季的第 2 集")
+    same(at("二碟1"), s("火线", 1) + " 3", "同一季里先后换了：照文件走，不留在原来的集号上")
+    same([at("旧1"), at("旧2")], [s("老友记2", 1) + " 1", s("老友记2", 1) + " 2"], "换成了更好的一份：那一季搬了家，集号没动的跟着走")
+    same(at("说法2"), s("说法", 2023) + " 2", "原来当成一部电影的，现在是一集")
+    same(at("霸王"), p("霸王") + " 0", "原来当成一集的，现在是电影")
+    same([at("沙丘4K"), at("庆二1"), at("别处的")], [p("沙丘") + " 0", s("庆余年", 2) + " 1", "没有"], "没变的还在原处，清单里没有的不管")
+    same(shift.moved, [s("鬼灭", 1): s("鬼灭", 202301), s("老友记", 1): s("老友记2", 1), p("说法1"): s("说法", 2023), s("片段", 2023): p("霸王")], "想看的那几部各去了哪儿")
+    same(shift.flow, [s("鬼灭", 1): -3, s("鬼灭", 202301): 3, s("老友记", 1): -2, s("老友记2", 1): 2, s("说法", 2023): 3, s("片段", 2023): -1], "原来就有的几集换了季：四月那两集是头一回看到的，不算在里面")
+    same(ExternalShift(from: new, to: new, on: "nas", wanted: []), ExternalShift(from: ExternalCatalog(), to: ExternalCatalog(), on: "nas", wanted: []), "一样的清单：什么都不用动")
+
+    // 收不下的先丢没有片名的，再丢旧的
+    let l = [("自拍新", false, "2026"), ("老剧", true, "2020"), ("自拍旧", false, "2019"), ("新剧", true, "2024")]
+    same(WebDAVClient.newest(l, 3) { (named: $0.1, added: $0.2) }.map(\.0), ["自拍新", "老剧", "新剧"], "超了上限：有片名的先留")
+    same(WebDAVClient.newest(l, 1) { (named: $0.1, added: $0.2) }.map(\.0), ["新剧"], "都有片名的留新放进来的")
+}
+
 func speed() {
     var l: [Entry] = []
     func two(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
@@ -957,7 +1009,7 @@ setvbuf(stdout, nil, _IOLBF, 0)
 let args = CommandLine.arguments
 switch args.count > 1 ? args[1] : "" {
 case "offline" where args.count > 2:
-    names(args[2]); layouts(args[2]); rules(); addresses(); fixtures(args[2])
+    names(args[2]); layouts(args[2]); rules(); moves(); addresses(); fixtures(args[2])
     await requests(); await catalogs()
 case "speed": speed()
 case "live" where args.count > 5: await live(args[2], args[3], args[4], args[5])

@@ -14,7 +14,7 @@ export default ({ read, code, cut, ok, swift }) => {
 
   // ── 链接 ──
   const links = ['func openLink(_ url: URL)', 'private func dropLink()', 'func retryPendingLink()', 'private func isLoading(_ t', 'private func usedPath(', 'private func resolveSeriesLink(', 'private func resolveLink(',
-    'func season(path: String)', 'func season(ofShow path: String)'];
+    'func season(path: String)', 'func season(ofShow path: String)', 'private static func card('];
   swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift'], `
     let store = ExternalStore.shared
     func settle(_ c: () -> Bool) async { for _ in 0..<2000 where !c() { try? await Task.sleep(for: .milliseconds(2)) } }

@@ -366,8 +366,8 @@ struct WebDAVClient: Sendable {
         /// 收了这么多的一份
         func build(_ files: [Entry]) -> ExternalCatalog {
             var (movies, shows) = ExternalNaming.build(files, roots: tops.map(\.path), picked: lister != nil), over = false
-            if movies.count > ExternalLimits.movies { over = true; movies = Self.newest(movies, ExternalLimits.movies) { $0.added } }
-            if shows.count > ExternalLimits.shows { over = true; shows = Self.newest(shows, ExternalLimits.shows) { $0.added } }
+            if movies.count > ExternalLimits.movies { over = true; movies = Self.newest(movies, ExternalLimits.movies) { ($0.bare != true && $0.clip != true, $0.added) } }
+            if shows.count > ExternalLimits.shows { over = true; shows = Self.newest(shows, ExternalLimits.shows) { ($0.bare != true, $0.added) } }
             return ExternalCatalog(movies: movies, shows: shows, truncated: over, naming: ExternalNaming.version)
         }
         while !level.isEmpty {
@@ -525,9 +525,10 @@ struct WebDAVClient: Sendable {
         return ExternalPath.hash(s)
     }
 
-    /// 超了上限：留最近收进来的，次序不变
-    private static func newest<T>(_ l: [T], _ n: Int, _ added: (T) -> String?) -> [T] {
-        let keep = Set(l.indices.sorted { (added(l[$0]) ?? "", l.count - $0) > (added(l[$1]) ?? "", l.count - $1) }.prefix(n))
+    /// 超了上限：先留有片名的，再留最近收进来的，次序不变。自己拍的几千段不把片子挤出去
+    static func newest<T>(_ l: [T], _ n: Int, _ rank: (T) -> (named: Bool, added: String?)) -> [T] {
+        let marks = l.map(rank)
+        let keep = Set(l.indices.sorted { a, b in (marks[a].named ? 1 : 0, marks[a].added ?? "", b) > (marks[b].named ? 1 : 0, marks[b].added ?? "", a) }.prefix(n))
         return l.indices.filter { keep.contains($0) }.map { l[$0] }
     }
 

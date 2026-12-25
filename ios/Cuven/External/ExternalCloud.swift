@@ -1102,6 +1102,7 @@ final class ExternalCloud {
         (entries, items) = (next, list)
         m.playback.applyExternal(next)
         m.watchlist.applyExternal(Array(list.values))
+        store.refile()
         // 清单里还没有它们的：那几台各重读一轮，「继续观看」才列得出来
         for s in store.reachable where fresh.contains(s.id) { store.refresh(s.id) }
     }

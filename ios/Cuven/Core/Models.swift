@@ -374,6 +374,13 @@ struct Series: Codable, Hashable, Identifiable, Sendable {
         return L10n.t(label)
     }
 
+    /// 几季排先后：「2024 年」和「2023 年 4 月」混着的，只写了年份的当那一年的年初
+    static func rank(_ season: Int) -> Int { (1900...2100).contains(season) ? season * 100 : season }
+    var seasonRank: Int { Self.rank(seasonSlot) }
+
+    /// 季标签写的就是哪一年：旁边不用再写一遍年份
+    var isYearly: Bool { season.flatMap(Self.yearText) != nil }
+
     /// 按日期播的、按年份放的，季号就是哪一年（2023），或者哪一年几月（202304）：写成「2023 年」「2023 年 4 月」，不写「第 2023 季」
     static func yearText(_ n: Int) -> String? {
         if (1900...2100).contains(n) { return L("\(n) 年") }

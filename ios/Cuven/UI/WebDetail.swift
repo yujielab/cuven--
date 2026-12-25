@@ -552,7 +552,7 @@ struct SeriesDetailView: View {
             if have.path == current.path { continue }
             if s.path == current.path || AppModel.preferredSeason(s, over: have) { bySeason[n] = s }
         }
-        return bySeason.values.sorted { $0.seasonSlot < $1.seasonSlot }
+        return bySeason.values.sorted { $0.seasonRank < $1.seasonRank }
     }
 
     var body: some View {
@@ -799,7 +799,7 @@ struct SeriesDetailView: View {
 
     /// 头部那一行：「剧情 · 2026 · 第 1 季 · ★ 8.0」
     private func metaLine(_ m: Meta?) -> String {
-        DetailText.line([m?.genres?.first, year(m), current.seasonText, DetailText.rating(m?.rating)])
+        DetailText.line([m?.genres?.first, current.isYearly ? nil : year(m), current.seasonText, DetailText.rating(m?.rating)])
     }
 
     private func year(_ m: Meta?) -> String? {
@@ -1080,7 +1080,7 @@ struct SeriesDetailView: View {
         let store = ExternalStore.shared
         if let last, store.state(last.path)?.played != true { return last }
         // 在别处看过一部分的：第一个没看完的季（特别篇不算）
-        let known = all.filter { $0.seasonSlot > 0 }.sorted { $0.seasonSlot < $1.seasonSlot }.compactMap { s in store.state(s.path).map { (season: s, state: $0) } }
+        let known = all.filter { $0.seasonSlot > 0 }.sorted { $0.seasonRank < $1.seasonRank }.compactMap { s in store.state(s.path).map { (season: s, state: $0) } }
         if known.contains(where: { $0.state.played == true || ($0.state.unplayed ?? .max) < ($0.season.episodes ?? 0) }), let s = known.first(where: { $0.state.played != true }) { return s.season }
         return last ?? all.dropFirst().reduce(all.first) { a, b in a.map { AppModel.preferredSeason(b, over: $0) ? b : $0 } ?? b }
     }

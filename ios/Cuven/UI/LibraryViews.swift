@@ -713,7 +713,7 @@ struct SearchResultRow: View {
             return DetailText.line([L("电影", "kind"), model.meta(v)?.genres?.first, model.year(v).map { L("\($0) 年") }])
         case .series(let s):
             let m = model.seriesMetas[s.path]
-            return DetailText.line([L("剧集", "kind"), m?.genres?.first, (s.year ?? m?.year).map { L("\(String($0.prefix(4))) 年") }, s.seasonText])
+            return DetailText.line([L("剧集", "kind"), m?.genres?.first, s.isYearly ? nil : (s.year ?? m?.year).map { L("\(String($0.prefix(4))) 年") }, s.seasonText])
         }
     }
 
