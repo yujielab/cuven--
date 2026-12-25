@@ -7,7 +7,12 @@ export default ({ code, cut, ok, swift }) => {
   // ── 自己拍的、音乐视频 ──
   ok(/!m\.isClip else \{ continue \}/.test(cut(st, 'private func derive()')), '影片库里没有家庭视频、音乐视频');
   ok(/listed\(on: s\.id/.test(cut(xs, 'private func welcome()')) && /c\.movies\.filter \{ \$0\.clip != true \}/.test(cut(xs, 'func listed(on id')) && /for m in c\.movies where m\.clip != true/.test(cut(xs, 'private func wanted()')), '主页那一排没有它们，也不拿它们的名字去问资料');
-  ok(/if isClip\(path\) \{ return ExternalOnline\(\.init\(\), name: "", duration: nil\)/.test(cut(code('Cuven/External/ExternalStore+Online.swift'), 'func online(_ path: String, _ o: Opened)')), '在线字幕：自己拍的什么都不发');
+  ok(/if isClip\(path\) \|\| raw\.map\(ExternalNaming\.isCamera\) == true \{ return ExternalOnline\(\.init\(\), name: "", duration: nil\)/.test(cut(code('Cuven/External/ExternalStore+Online.swift'), 'func online(_ path: String, _ o: Opened)')), '在线字幕：自己拍的（媒体服务器标着的、文件名是手机相机起的）什么都不发');
+  // ── 隐私说明（UI/PrivacyGate.swift）里答应了的几样 ──
+  ok(/if tmdb == nil, marked, bare != true,/.test(cut(xs, 'private func wanted()')), '整理不出片名的，名称不发送');
+  ok(/guard !sending, !DemoData\.enabled, loggedIn, PrivacyGate\.agreed else/.test(cut(code('Cuven/Core/Telemetry.swift'), 'private func send() async')) && /if PrivacyGate\.agreed \{ startRTTIfNeeded\(\) \}/.test(cut(code('Cuven/Core/Telemetry.swift'), 'func appActive()')), '点了同意以后才量网络、才报使用情况');
+  ok(/PrivacyGate\.agreed else/.test(cut(code('Cuven/Core/Usage.swift'), 'private func send() async')), '点了同意以后才报流量');
+  ok(/ask: \{ body, seconds in\s*guard await ExternalCloud\.shared\.agreed else \{ return nil \}/.test(cut(code('Cuven/External/ExternalStore+Online.swift'), 'func gloss(')), '关掉 Cuven Max Cloud：正在放的那一部，字幕文字也不再发');
 
   swift.push([['Cuven/Core/TitleText.swift'], `
     func raw(_ path: String, _ names: [String?], _ year: Int?, movie: Bool = true, season: Int? = nil) -> TitleIndex.Raw { .init(isMovie: movie, path: path, names: names, file: nil, year: year, season: season) }

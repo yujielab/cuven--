@@ -287,6 +287,9 @@ struct ExternalMovie: Codable, Hashable, Sendable {
     var opened: Double?
     /// 自己拍的、音乐视频：不是电影，不进影片库，也不拿名字去认是哪一部
     var clip: Bool?
+    /// WebDAV、文件夹里的：没有片名，标题是拿文件名、文件夹名顶上的，或者文件是手机、相机自己起的名字（IMG_1234）。
+    /// 只在这台设备上显示，不拿去认是哪一部（ExternalStore.wanted）
+    var bare: Bool?
     /// 分成几个文件的（cd1、cd2）一共几段；没分的没有
     var parts: Int?
     /// 服务器上有几条预告片、花絮
@@ -341,6 +344,8 @@ struct ExternalShow: Codable, Hashable, Sendable {
     var added: String?
     /// 媒体服务器上的是空的：点开才问有哪几季
     var seasons: [ExternalSeason]
+    /// 没有片名的（见 ExternalMovie.bare）
+    var bare: Bool?
     var brief: Bool?
     var opened: Double?
     var trailers: Int?
@@ -422,6 +427,8 @@ struct ExternalCatalog: Codable, Equatable, Sendable {
     var gone: [String]?
     /// 媒体服务器：用过的那几部上次核对是什么时候
     var checked: Double?
+    /// WebDAV、文件夹：按第几版规矩认的名字（ExternalNaming.version）
+    var naming: Int?
 
     var isEmpty: Bool { movies.isEmpty && shows.isEmpty }
 }

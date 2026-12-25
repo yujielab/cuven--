@@ -378,7 +378,8 @@ final class UsageReporter {
     }
 
     private func send() async {
-        guard !sending, pending > 0, !DemoData.enabled else { return }
+        // 「数据与隐私」里还没点同意：先攒着
+        guard !sending, pending > 0, !DemoData.enabled, PrivacyGate.agreed else { return }
         sending = true
         defer { sending = false }
         while pending > 0 {

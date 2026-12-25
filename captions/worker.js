@@ -162,12 +162,14 @@ export class CaptionBatch {
   }
 
   async ask({ uid, input, want }) {
+    // 用量算在正在要的这个人头上：只在内存里记着，不和字幕存在一起
+    if (!this.working) this.payer = uid;
     if (!this.b) {
       // 几个人同时要同一批的，只算头一个的
       const leave = await (this.opening ??= meter(this.env, 'take', { uid, lines: input.lines.length }).finally(() => { this.opening = null; }));
       if (!leave.ok) return { state: 'none', why: 'too_many', wait: leave.wait, last: true };
       if (!this.b) {
-        this.b = { ...input, uid, draft: null, final: null, tries: 0, used: Date.now() };
+        this.b = { ...input, draft: null, final: null, tries: 0, used: Date.now() };
         await this.ctx.storage.put('b', this.b);
         await this.ctx.storage.setAlarm(Date.now() + KEEP);
       }
@@ -241,8 +243,8 @@ export class CaptionBatch {
   }
 
   async finish() {
-    const b = this.b, chars = b.lines.join('').length, est = estNeurons(chars);
-    const leave = await meter(this.env, 'plan', { uid: b.uid, est });
+    const b = this.b, payer = this.payer, chars = b.lines.join('').length, est = estNeurons(chars);
+    const leave = await meter(this.env, 'plan', { uid: payer, est });
     if (!leave.ok) { this.resting = leave.wait; await this.drafting; return; }
     this.resting = 0;
     let used = 0;
@@ -263,7 +265,7 @@ export class CaptionBatch {
       const names = read.terms.filter(([a]) => !/^[a-z]/.test(a));
       if (b.show && names.length) await showOf(this.env, b.show, 'learn', { terms: names }).catch(() => {});
     } finally {
-      await meter(this.env, 'spent', { uid: b.uid, held: est, neurons: used }).catch(() => {});
+      await meter(this.env, 'spent', { uid: payer, held: est, neurons: used }).catch(() => {});
     }
   }
 

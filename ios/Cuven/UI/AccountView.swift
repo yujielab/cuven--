@@ -775,6 +775,12 @@ struct AccountView: View {
                             .tint(.green)
                     }
                 }
+                AccountDivider()
+                Button { profileSheet = .privacy } label: {
+                    AccountRow(icon: "hand.raised", title: L("隐私说明")) { AccountChevron() }
+                }
+                .buttonStyle(AccountRowPress())
+                .accessibilityIdentifier("account-privacy")
             }
         }
     }

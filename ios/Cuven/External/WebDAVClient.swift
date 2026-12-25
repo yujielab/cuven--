@@ -368,7 +368,7 @@ struct WebDAVClient: Sendable {
             var (movies, shows) = ExternalNaming.build(files, roots: tops.map(\.path)), over = false
             if movies.count > ExternalLimits.movies { over = true; movies = Self.newest(movies, ExternalLimits.movies) { $0.added } }
             if shows.count > ExternalLimits.shows { over = true; shows = Self.newest(shows, ExternalLimits.shows) { $0.added } }
-            return ExternalCatalog(movies: movies, shows: shows, truncated: over)
+            return ExternalCatalog(movies: movies, shows: shows, truncated: over, naming: ExternalNaming.version)
         }
         while !level.isEmpty {
             if listed + level.count > ExternalLimits.folders {

@@ -52,7 +52,9 @@ function make(over = {}) {
     }
     return J({ error: 'no such host ' + u.hostname }, 599);
   }
-  const script = quick(source, { DRAFT_WAIT: 2000, FINAL_WAIT: 4000, RETRY: 60, ...over.quick }).replace('await sleep(1500)', 'await sleep(5)');
+  const script = quick(source, { DRAFT_WAIT: 2000, FINAL_WAIT: 4000, RETRY: 60, ...over.quick }).replace('await sleep(1500)', 'await sleep(5)')
+    // 看看存着的那一份里到底有什么
+    .replace("if (op === 'look')", "if (op === 'saved') return json(await this.ctx.storage.get('b'));\n    if (op === 'look')");
   const mf = new Miniflare({
     workers: [
       { name: 'captions', modules: true, script, compatibilityDate: '2026-08-01',
@@ -63,13 +65,14 @@ function make(over = {}) {
     ],
   });
   const post = async (b, who = 'ann', raw) => { const r = await mf.dispatchFetch('https://captions.cuven.us/v1/captions', { method: 'POST', headers: { ...(who ? { Authorization: 'Bearer ' + who } : {}), 'User-Agent': 'Cuven/1 iPhone' }, body: raw ?? JSON.stringify(b) }); return { code: r.status, ...(await r.json()) }; };
-  return { w, mf, post, done: () => mf.dispose() };
+  const saved = async key => { const ns = await mf.getDurableObjectNamespace('BATCH', 'captions'); return await (await ns.get(ns.idFromName(key)).fetch('http://do/saved', { method: 'POST', body: '{}' })).json(); };
+  return { w, mf, post, saved, done: () => mf.dispose() };
 }
 const EN = ["CALLUM: Um, that's a scone.", 'Forty-one minutes left, 41!', '', 'Subsidence, darling.'];
 
 console.log('— 一批从直译到定稿');
 {
-  const { w, post, done } = make({ world: { card: { title: '面糊另一半', original_title: 'Batter Half', genres: ['真人秀'], overview: '烘焙加相亲。', origin_country: ['GB'], original_language: 'en', cast: [{ name: 'Maureen' }] } } });
+  const { w, post, saved, done } = make({ world: { card: { title: '面糊另一半', original_title: 'Batter Half', genres: ['真人秀'], overview: '烘焙加相亲。', origin_country: ['GB'], original_language: 'en', cast: [{ name: 'Maureen' }] } } });
   w.translate = (x, i) => ['卡勒姆：呃，那是司康', '还剩41分钟，41！', '', '沉降，亲爱的'][i];
   w.write = r => r.map(([i]) => `${i}|${['呃，这是司康', '还剩41分钟！', '', '亲爱的，你这叫地基下沉'][i]}`).join('\n');
   const ask = { lang: 'en', show: 77, lines: EN };
@@ -87,6 +90,9 @@ console.log('— 一批从直译到定稿');
   ok(wr.input.chat_template_kwargs.enable_thinking === false && wr.model === '@cf/google/gemma-4-26b-a4b-it', '模型和参数');
   const again = await post({ ...ask, want: 'draft' }, 'bob');
   ok(again.state === 'final' && w.ai.length === 2 && w.deepl.length === 1, '别人再要同一批：直接给，不再翻');
+  // 隐私说明里写着「译文不与您的账户关联」
+  const kept = await saved(f.key);
+  ok(kept.final?.length === 4 && kept.lines[1].startsWith('Forty') && !/uid|"ann"|"bob"/.test(JSON.stringify(kept)), '存着的只有原文、译文和节目编号，不记是谁要的', kept);
   // 叫法记住了，下一批用得上；接上文
   await post({ lang: 'en', show: 77, lines: ['Next line.'], prev: f.key, want: 'final' });
   ok(w.ai[2].sys.includes('Batter Half＝面糊另一半') && w.deepl[1].b.custom_instructions.some(x => x.includes('Batter Half=面糊另一半')), '定过的叫法带给下一批');

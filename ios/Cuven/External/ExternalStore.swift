@@ -726,14 +726,17 @@ final class ExternalStore {
     private func wanted() -> (ids: [(kind: ExternalBook.Kind, id: Int)], names: [Title]) {
         var ids: [(kind: ExternalBook.Kind, id: Int, at: String)] = [], names: [Title: String] = [:]
         for (s, c) in servers.compactMap({ s in catalogs[s.id].map { (s, $0) } }) + given.map({ ($0.server, $0.catalog) }) {
-            func note(_ k: ExternalBook.Kind, _ given: Int?, _ title: String, _ year: Int?, _ added: String?) {
+            // 旧版本收的清单没记下哪些没有片名：重新收过一遍才拿去认（朋友分享来的不是自己收的，照旧）
+            let marked = s.kind.isMediaServer || c.naming == ExternalNaming.version || given.contains { $0.server.id == s.id }
+            func note(_ k: ExternalBook.Kind, _ given: Int?, _ title: String, _ year: Int?, _ added: String?, _ bare: Bool?) {
                 let tmdb = ExternalShelf.known(given)
                 if let id = tmdb ?? book.id(k, title, year) { ids.append((k, id, added ?? "")) }
-                // 媒体服务器自己有资料：没编号的，同意过 Cuven Max Cloud 才拿片名、年份去认，只为补画面和字标（ExternalShelf.art）
-                if tmdb == nil, !s.kind.isMediaServer || year != nil && ExternalCloud.shared.agreed { names[Title(kind: k, title: title, year: year)] = added ?? "" }
+                // 媒体服务器自己有资料：没编号的，同意过 Cuven Max Cloud 才拿片名、年份去认，只为补画面和字标（ExternalShelf.art）。
+                // WebDAV、文件夹里没有片名的（手机拍的、拿文件名顶上的）不拿去认：文件名、文件夹名不出这台设备（隐私说明里这样写着）
+                if tmdb == nil, marked, bare != true, !s.kind.isMediaServer || year != nil && ExternalCloud.shared.agreed { names[Title(kind: k, title: title, year: year)] = added ?? "" }
             }
-            for m in c.movies where m.clip != true { note(.movie, m.tmdb, m.title, m.year, m.added) }
-            for t in c.shows { note(.tv, t.tmdb, t.title, t.year, t.added) }
+            for m in c.movies where m.clip != true { note(.movie, m.tmdb, m.title, m.year, m.added, m.bare) }
+            for t in c.shows { note(.tv, t.tmdb, t.title, t.year, t.added, t.bare) }
         }
         var seen = Set<String>()
         let sorted = ids.sorted { $0.at > $1.at }.filter { seen.insert(ExternalBook.key($0.kind, $0.id)).inserted }

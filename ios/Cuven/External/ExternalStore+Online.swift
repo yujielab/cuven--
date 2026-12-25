@@ -33,8 +33,9 @@ extension ExternalStore {
     /// 要放的这一份。下载了的没记文件名，清单里还有的用清单里的（只在本机看是蓝光还是网络版）
     func online(_ path: String, _ o: Opened) -> ExternalOnline {
         let name = o.file.name.isEmpty ? guests[path].flatMap(\.movie)?.files.first?.name ?? listed(path)?.name ?? "" : o.file.name
-        // 自己拍的、音乐视频：没有字幕可找，什么都不发
-        if isClip(path) { return ExternalOnline(.init(), name: "", duration: nil) { _, _, _, _ in (404, Data()) } }
+        // 自己拍的（手机、相机起的文件名）、音乐视频：没有字幕可找，什么都不发
+        let raw = o.file.href.map { (($0.removingPercentEncoding ?? $0) as NSString).lastPathComponent }
+        if isClip(path) || raw.map(ExternalNaming.isCamera) == true { return ExternalOnline(.init(), name: "", duration: nil) { _, _, _, _ in (404, Data()) } }
         return ExternalOnline(work(path), name: name, duration: o.stream.duration) { await APIClient.shared.onlineSubs($0, $1, $2, $3) }
     }
 
@@ -74,6 +75,8 @@ extension ExternalStore {
         if let spoken { ear = await GlossEars.offer(spoken, metered: net?.metered != false || net?.constrained != false) }
         #endif
         var out = ExternalGloss.Setup(show: .init(tmdb: tmdb, spoken: spoken), ask: { body, seconds in
+            // 放到一半关掉了 Cuven Max Cloud：从这一句起就不再发
+            guard await ExternalCloud.shared.agreed else { return nil }
             let r = await ExternalCloudAPI.reach(Backend.captionsBase, uid, "POST", "/v1/captions", body, seconds: seconds)
             return r.0 == 0 ? nil : (r.0, r.1)
         }, early: early, online: up) {
