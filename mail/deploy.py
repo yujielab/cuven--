@@ -3,7 +3,7 @@
 
   python3 -I mail/deploy.py check     只看线上：Worker 在不在、这个地址的信现在直接转走还是先到 Worker
   python3 -I mail/deploy.py up        传上去（第一次会带上 Durable Object）。这时信还是照旧直接转，什么都没变
-  python3 -I mail/deploy.py try       在真域名上试一封：临时开两个试的地址，自己寄一封，看转了没有、回了没有，试完就拆
+  python3 -I mail/deploy.py try       在真域名上试一封（要十来分钟）：临时开两个试的地址，自己寄一封，看转了没有、回了没有，试完就拆
   python3 -I mail/deploy.py on        这个地址的信改成先到 Worker
   python3 -I mail/deploy.py off       改回直接转，和以前一样
 
@@ -70,7 +70,9 @@ def upload(owner=None, probe=''):
                          *([{'type': 'secret_text', 'name': 'OWNER', 'text': owner}] if owner else []), *([{'type': 'plain_text', 'name': 'PROBE', 'text': probe}] if probe else [])],
             # 每封信的来往地址不记进日志：只留程序自己写的那一行（回了、为什么不回）
             'observability': {'enabled': True, 'logs': {'enabled': True, 'invocation_logs': False}}}
-    if not s or s.get('migration_tag') != TAG: meta['migrations'] = {'new_tag': TAG, 'new_sqlite_classes': ['Once']}
+    # 建过 Once 没有：设置里不回这个记号，要看脚本的列表。建过了还带着，会被拒
+    tag = next((x.get('migration_tag') for x in need(call('GET', f'/accounts/{ACCOUNT}/workers/scripts'), '看脚本') if x['id'] == SCRIPT), None)
+    if tag != TAG: meta['migrations'] = {'new_tag': TAG, 'new_sqlite_classes': ['Once']}
     b = uuid.uuid4().hex; o = b''.join(f'--{b}\r\nContent-Disposition: form-data; name="{n}"; filename="{f}"\r\nContent-Type: {ct}\r\n\r\n'.encode() + c + b'\r\n' for n, f, ct, c in (('metadata', 'metadata.json', 'application/json', json.dumps(meta).encode()), ('worker.js', 'worker.js', 'application/javascript+module', open(os.path.join(here, 'worker.js'), 'rb').read()))) + f'--{b}--\r\n'.encode()
     need(call('PUT', f'/accounts/{ACCOUNT}/workers/scripts/{SCRIPT}', o, f'multipart/form-data; boundary={b}'), '传上去')
     names = {x['name'] for x in (settings() or {}).get('bindings', [])}
@@ -105,9 +107,9 @@ def main():
         try:
             upload(probe=a)
             for to, act in ((a, {'type': 'drop'}), (b, {'type': 'worker', 'value': [SCRIPT]})): made.append(need(call('POST', f'/zones/{ZONE}/email/routing/rules', {'actions': [act], 'matchers': [{'type': 'literal', 'field': 'to', 'value': to}], 'enabled': True, 'name': 'cuven-mail 自测，用完就删', 'priority': 0}), '开试的地址')['id'])
-            time.sleep(12)
+            print('等十分钟：新地址要过几分钟才在各处生效，寄早了会退回来（550 routing_unknown_address）', flush=True); time.sleep(600)
             r = need(call('POST', f'/accounts/{ACCOUNT}/email/sending/send', {'from': a, 'to': b, 'subject': '自动回信自测（不用理会）', 'text': '这是上线以前自己寄的一封，看看自动回信通不通。不用理会。'}), '寄出去'); print('寄了', {k: len(v) if isinstance(v, list) else v for k, v in (r or {}).items() if k != 'message_id'})
-            for _ in range(8):
+            for _ in range(22):     # 最多等三分钟：信可能在路上排队，记录也出得慢
                 time.sleep(8); l = logs(since)
                 if l: break
             print('Worker 说：', l)

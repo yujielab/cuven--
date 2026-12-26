@@ -104,6 +104,8 @@ const fresh = (o = {}, q = {}) => { const a = `p${++n}@example.com`; return send
   const r = await send(eml({ from: 'news@shop.example' }), { from: 'x+1@mailer.example' }); ok(r.order.length === 1, '信封和信里写的不是同一个人：不回', r);
   for (const a of ['newton@example.com', 'system.li@example.org'.replace('system', 'sys'), 'alerta@example.com', 'root66fan@example.com']) { const x = await send(eml({ from: a }), { from: a }); ok(x.order.length === 2, `名字碰巧像机器的，照回：${a}`, x); }
   const x = await fresh({ more: 'Auto-Submitted: no\r\n' }); ok(x.order.length === 2, '写着 Auto-Submitted: no 的是人写的，照回', x);
+  // 私人信箱自己加的：不是群发
+  for (const id of ['12345678:user:proton', 'i8a9b4c2d:Fastmail', 'rr0801122700000000000000000000000000:zu08011227:ZohoMail']) { const y = await fresh({ more: `Feedback-ID: ${id}\r\n` }); ok(y.order.length === 2, `私人信箱带的 Feedback-ID，照回：${id.slice(0, 24)}`, y); }
 }
 // ── 一天一封
 {

@@ -8,6 +8,7 @@
 2. **回**一封。用 TA 写信的那种话（简体、繁体、英文、日文、韩文，看不出来的用英文）。这一步出什么错都不碍着转发。
 
 不回的：自动信、退信、群发的、订阅的、我们自己发出去的、信封和信里写的不是同一个人的、验不明身份的（`reply()` 要来信过了 DMARC）。
+带着 Feedback-ID 的照回：Proton、Fastmail、Zoho 的私人信都有它，不是群发的记号。
 同一个人一天只回一封；接着上一封往下聊的，两个星期只回一封；全站一天最多 300 封。
 
 存下来的只有加了盐的指纹和时间（认不回是谁），两个星期删掉。日志里只有「回了：zh」「不回：群发的」这样一行，没有地址、标题、正文。
@@ -18,9 +19,11 @@
 cd <装了 miniflare 或 wrangler 的目录> && node <这个仓库>/mail/test.mjs    # 本机测试，出不了本机
 python3 -I mail/deploy.py check      # 只看线上
 python3 -I mail/deploy.py up         # 传上去；这时信还是照旧直接转
-python3 -I mail/deploy.py try        # 在真域名上自己寄一封试试（收信的人会收到一封「自测」）
+python3 -I mail/deploy.py try        # 在真域名上自己寄一封试试，要十来分钟（收信的人会收到一封「自测」）
 python3 -I mail/deploy.py on         # 改成先到 Worker
 python3 -I mail/deploy.py off        # 改回直接转
 ```
+
+转发规则改了以后，要过几分钟才在各处生效（刚建的地址寄早了会退 550），`on`、`off` 也一样。
 
 转给谁是私人地址，只在 Cloudflare 的机密里（`OWNER`），不进这个仓库，脚本也不打印。
