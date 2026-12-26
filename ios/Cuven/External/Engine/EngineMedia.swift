@@ -79,6 +79,8 @@ final class EngineMedia {
 
     /// 换一件活儿：停止键跟着换
     func work(for stop: EngineStop) { tap.stop = stop }
+    /// 手上这件叫停了、读不到了
+    var isStopped: Bool { tap.stop.isSet }
 
     /// 顺着往下读（先多取一些），还是东看一眼西看一眼
     var sequential: Bool {

@@ -1,0 +1,46 @@
+# 临时的，合并前删掉：双层的杜比视界在 Mac 上合一遍，用真的 VideoToolbox（解码、编码）和真的显卡（EngineFusion.metal）。没有截图
+name: 两层合成（Mac，临时）
+
+on:
+  push:
+    branches: ['cuven/funny-mccarthy-eardbt']
+    paths: ['.github/workflows/fusion-mac.yml', 'tests/external.mjs', 'tests/external/**', 'ios/Cuven/External/Engine/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fusion-mac
+  cancel-in-progress: true
+
+jobs:
+  fuse:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: 选 Xcode（装着的最新正式版）
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | grep -E 'Xcode_[0-9]+\.[0-9]+(\.[0-9]+)?\.app$' | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          swiftc --version
+          sw_vers
+          sysctl -n hw.ncpu
+      - name: ffmpeg、mkvmerge
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          command -v ffmpeg || brew install --quiet ffmpeg
+          command -v mkvmerge || brew install --quiet mkvtoolnix
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/libs
+          key: external-mac-${{ hashFiles('ios/Vendor/CuvenVx/build.sh', 'ios/Vendor/CuvenVx/include/**', 'ios/Vendor/CuvenVx/vx.c', 'ios/Vendor/CuvenTx/build.sh', 'audio-tx/tx.c') }}
+      - name: 两个库（Mac 的那份）
+        run: |
+          (CUVENTX_SLICES=macosx CUVENTX_OUT="$RUNNER_TEMP/libs/tx" bash ios/Vendor/CuvenTx/build.sh > tx.log 2>&1 || cat tx.log) &
+          CUVENVX_SLICES=macosx CUVENVX_OUT="$RUNNER_TEMP/libs/vx" bash ios/Vendor/CuvenVx/build.sh
+          wait
+      - name: 编、合、对
+        env:
+          EXTERNAL_ONLY: fusion
+        run: CUVENTX_LIB="$RUNNER_TEMP/libs/tx/CuvenTx.xcframework/macos-arm64" CUVENVX_LIB="$RUNNER_TEMP/libs/vx/CuvenVx.xcframework/macos-arm64" node tests/external.mjs

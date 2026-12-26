@@ -41,6 +41,8 @@ struct EnginePlan {
     var flags: Int32 = 0
     /// 重新编码用的；nil = 原样拷
     var encoder: EngineEncoder?
+    /// 双层的杜比：两层合成一幅，再交给 encoder；nil = 不合
+    var fusion: EngineFusion?
     /// 打开时认出来的流，后来再打开的要和它一样
     private let streams: [String]
 
@@ -57,8 +59,8 @@ struct EnginePlan {
     private static let seconds: Int64 = 1_000_000
     private static let texts: Set<String> = ["subrip", "text", "ass", "ssa", "webvtt", "mov_text"]
 
-    /// source 只用来告诉它码率多高。disc：光盘镜像里的正片，多长、几段、什么语言都写在播放列表里了
-    init(_ media: EngineMedia, source: EngineSource, disc: ExternalDisc? = nil, encoder make: ((EngineCanvas) throws -> EngineEncoder)?) throws {
+    /// source 只用来告诉它码率多高。disc：光盘镜像里的正片，多长、几段、什么语言都写在播放列表里了。fuse：双层的杜比，合得了就合
+    init(_ media: EngineMedia, source: EngineSource, disc: ExternalDisc? = nil, fuse: Bool = false, encoder make: ((EngineCanvas) throws -> EngineEncoder)?) throws {
         var all = media.streams
         if let disc {
             for i in all.indices {
@@ -188,6 +190,9 @@ struct EnginePlan {
                 if all[i].extra.first == 1 { t.priv = RemuxBytes(all[i].extra) }
                 return t
             })
+            if fuse, let v = video, let f = Self.fused(v, s, fps, first: RemuxBytes(frames[0].data), layer: v.layer.map { (all[$0.number].extra, (probe.layers[$0.number] ?? []).map(\.data)) }, make) {
+                (video, fusion, encoder) = (f.video, f.fusion, f.encoder)
+            }
         }
         if video == nil {
             guard let make else { throw ExternalError.unsupported(s.codec) }
@@ -270,6 +275,21 @@ struct EnginePlan {
                            durations: zip(ends, cuts).map { max(0.001, Double($0 - $1) / 1e6) },
                            peakBandwidth: Int(min(4e8, bits * 1.5)), averageBandwidth: Int(min(4e8, bits)),
                            scale: 1_000_000, segmentStart: 0, firstCluster: 0, clustersEnd: Int(source.size), cuts: cuts.flatMap { [0, -1, Int($0 / 1000)] })
+    }
+
+    /// 双层的杜比（FEL）：两层在手机上合成一幅，编成单层的 8.1。配置盒换成编码器的，杜比那几样照旧。备不齐的回 nil，照旧只换封装
+    private static func fused(_ v: RemuxIndex.Video, _ s: EngineMedia.Stream, _ fps: Double, first: RemuxBytes, layer: (extra: Data, frames: [RemuxBytes])?,
+                              _ make: ((EngineCanvas) throws -> EngineEncoder)?) -> (video: RemuxIndex.Video, fusion: EngineFusion, encoder: EngineEncoder)? {
+        guard v.fullLayer == true, v.rewrite == .convert, let make, let stage = EngineFusion.stage, let sets = EngineFusion.sets(v, first: first, layer: layer) else { return nil }
+        // 合出来的比哪一层都细，码率给足：一个像素三分之一个比特，4K 的电影 66 Mbps
+        var canvas = EngineCanvas(s, fps: fps, bytesPerSecond: 0)
+        canvas.bitrate = Int(min(max(Double(canvas.width * canvas.height) * min(fps, 60) / 3, 8e6), 80e6))
+        canvas.colour = [9, 16, 9]
+        guard canvas.width == v.width, canvas.height == v.height, let e = try? make(canvas), e.isHEVC, let c = RemuxHEVC.Config(RemuxBytes(e.config)),
+              let hands = try? stage(FusionSetup(width: canvas.width, height: canvas.height, base: sets.base, extra: sets.extra, encoder: e)) else { return nil }
+        var out = v
+        (out.config, out.codecs, out.nalLength, out.annexB, out.strip, out.reorder) = (e.config, c.codecs, 4, false, nil, 0)
+        return (out, EngineFusion(hands, v), e)
     }
 
     /// 「keyint=250」：编码器自己写在第一帧里的

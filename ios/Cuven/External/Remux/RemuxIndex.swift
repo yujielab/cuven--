@@ -3,7 +3,7 @@ import Foundation
 /// 一份 MKV 的索引：有哪些轨、怎么分段、每段在文件的哪儿。只读三四小截就能建出来，按 JSON 存在本机
 struct RemuxIndex: Codable, Equatable, Sendable {
     /// 结构或者输出变了就加一，存着的旧索引作废
-    static let current = 3
+    static let current = 4
 
     /// 时间轴整体后移这么多秒（苹果的分段器也从 10 秒起）：B 帧的解码时刻永远不会是负的
     static let shift = 10
@@ -32,6 +32,8 @@ struct RemuxIndex: Codable, Equatable, Sendable {
         var dvProfile: Int?
         /// 第二代（Dolby Vision 2）写 2，别的没有
         var dvVersion: Int?
+        /// 7 档的增强层里有画面（FEL）、不只是元数据：能和基础层合起来（EngineFusion）。别的没有
+        var fullLayer: Bool?
 
         var number: Int
         var codec = Codec.hevc

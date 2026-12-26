@@ -273,6 +273,9 @@ struct RemuxRPU {
         }
     }
 
+    /// 增强层带着画面（FEL）
+    var isFull: Bool { profile == 7 && mapping.map { !$0.residual.isEmpty } == true && !isMinimal }
+
     mutating func to81() {
         let full = mapping.map { !$0.residual.isEmpty } == true && !isMinimal
         enhancementResampling = 0

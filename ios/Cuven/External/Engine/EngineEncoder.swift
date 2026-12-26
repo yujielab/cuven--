@@ -1,6 +1,9 @@
 #if canImport(CuvenVx)
 import CuvenVx
 import Foundation
+#if canImport(VideoToolbox)
+import CoreVideo
+#endif
 
 /// 重新编码出来的一帧（NAL 前面是四个字节的长度）
 struct EngineCoded {
@@ -8,6 +11,8 @@ struct EngineCoded {
     var t: Int64
     var key: Bool
     var data: Data
+    /// 两层合成的：这一帧的 RPU（还没改写成 8.1）
+    var rpu: [UInt8]?
 }
 
 /// 解出来的画面 → 系统认得的编码。不重排，出来的先后就是进去的先后。
@@ -18,6 +23,10 @@ protocol EngineEncoder: AnyObject {
     var config: Data { get }
     var bitrate: Int { get }
     func encode(_ p: VXPicture, at t: Int64, key: Bool) throws
+    #if canImport(VideoToolbox)
+    /// 已经在显存里的一幅（两层合成出来的）
+    func encode(_ buffer: CVPixelBuffer, at t: Int64, key: Bool) throws
+    #endif
     /// 这一段一幅画面都没有：把上一幅再放一遍（没有上一幅就是黑的）
     func again(at t: Int64) throws
     /// 编好了的
@@ -55,7 +64,6 @@ struct EngineCanvas: Sendable {
 
 #if canImport(VideoToolbox)
 import CoreMedia
-import CoreVideo
 import VideoToolbox
 
 /// 手机的硬件编码器。和它打交道都在它自己的一条线上，这边最多等十秒：系统那头卡住了就报错、扔掉它，下次另开一个，
@@ -156,6 +164,8 @@ final class EngineHardware: EngineEncoder {
             (kVTCompressionPropertyKey_YCbCrMatrix, matrix),
             (kVTCompressionPropertyKey_PixelAspectRatio, [kCMFormatDescriptionKey_PixelAspectRatioHorizontalSpacing: canvas.sar.0,
                                                           kCMFormatDescriptionKey_PixelAspectRatioVerticalSpacing: canvas.sar.1] as CFDictionary),
+            // HDR 的那几样由封装写，不要它自己往码流里添
+            (kVTCompressionPropertyKey_HDRMetadataInsertionMode, kVTHDRMetadataInsertionMode_None),
         ]
         // 有的机型不认其中一两样：不认就按它自己的来
         for (key, value) in wanted { VTSessionSetProperty(s, key: key, value: value as CFTypeRef) }
@@ -215,6 +225,10 @@ final class EngineHardware: EngineEncoder {
         CVPixelBufferLockBaseAddress(buffer, [])
         fill(buffer)
         CVPixelBufferUnlockBaseAddress(buffer, [])
+        try encode(buffer, at: t, key: key)
+    }
+
+    func encode(_ buffer: CVPixelBuffer, at t: Int64, key: Bool) throws {
         let (primaries, transfer, matrix) = colours
         CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, primaries, .shouldPropagate)
         CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, transfer, .shouldPropagate)

@@ -4,7 +4,7 @@
 // 查的是：TS、AVI、WMV… 由引擎拆的那条路，登录（Basic、Digest）、口令不外泄、跳到网盘直链、传一半断掉、原文件和放出来的一帧不差、外挂字幕、拖动进度、服务器转码那条路的字幕。
 // 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书、几种音轨、大文件读得慢时按不按得住：这些 Linux 上没有。
 // 各家服务器的目录、认名字、Emby / Jellyfin 的接口、MKV 和 MP4 的细节各有自己的测试。没有 swiftc 或 ffmpeg 就跳过。
-//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / discs / layers / copies / tracks / online / refused / heads / ahead：只查引擎、光盘镜像、双层的杜比视界、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
+//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / discs / layers / fusion / copies / tracks / online / refused / heads / ahead：只查引擎、光盘镜像、双层的杜比视界、两层合起来、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
 //   CUVENTX_LIB：libCuvenTx.a 在哪个目录（ios/Vendor/CuvenTx/build.sh 编的，Mac 上 CUVENTX_SLICES=macosx），有就连本机转音轨一起查
 //   CUVENVX_LIB：libCuvenVx.a 在哪个目录（ios/Vendor/CuvenVx/build.sh，同上），有就连 TS、AVI、WMV… 一起查
 import crypto from 'node:crypto';
@@ -19,6 +19,7 @@ import { Dav } from './external/dav.mjs';
 import { WORDS, sup } from './external/caption.mjs';
 import * as Disc from './external/disc.mjs';
 import { ahead } from './external/ahead.mjs';
+import { fusion } from './external/fusion.mjs';
 import { HDR, dolby } from './remux/samples.mjs';
 import { frames as units } from './remux/worker.mjs';
 
@@ -40,9 +41,12 @@ async function build() {
   const list = d => fs.readdirSync(d).filter(f => f.endsWith('.swift')).map(f => path.join(d, f));
   // 只有 App 里才有的那几个不编：界面、存储、系统的播放器。写回应的那个（ExternalRoute）要 Network 框架，Mac 上才有
   const sources = [...list(EXT).filter(f => !(MAC ? /(External(Playback|Parts|More|Share|Gift|Shelf|Store(\+\w+)?|Browse|Cloud\w*|Pages|Pool\w*)|EmbyClient\+(State|Share))\.swift$/ : /(External(Playback|Parts|More|Share|Gift|Route|Shelf|Store(\+\w+)?|Browse|Cloud\w*|Pages|Pool\w*)|EmbyClient\+(State|Share))\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')), ...list(path.join(HERE, 'external')), path.join(EXT, '../Core/TitleText.swift')];
+  // 两层合成要的：着色器当 C++ 编一遍（Linux 上没有显卡），和无损的编码器
+  const soft = VX && await sh(['c++', path.join(path.dirname(swiftc), 'clang++')].find(c => spawnSync(c, ['--version']).status === 0), ['-std=c++17', '-O2', '-w', '-x', 'c++', '-I', path.join(HERE, 'external/soft'), '-c', path.join(HERE, 'external/soft/fusion.cpp'), '-o', at('fusion.o')]);
+  if (soft) ok(soft.code === 0, '两层合成：着色器当 C++ 编得过', soft.err.split('\n').filter(l => /error/.test(l)).slice(0, 6));
   const r = await sh(swiftc, ['-swift-version', '5', '-Onone', '-module-name', 'external', '-module-cache-path', at('mc'), '-o', bin, ...sources,
     ...LIB ? ['-I', path.join(HERE, '../ios/Vendor/CuvenTx/include'), '-L', LIB, '-lCuvenTx', '-lm'] : [],
-    ...VX ? ['-I', path.join(HERE, '../ios/Vendor/CuvenVx/include'), '-L', VX, '-lCuvenVx', '-lm', ...MAC ? [] : ['-lpthread']] : []], 300_000);
+    ...VX ? ['-I', path.join(HERE, '../ios/Vendor/CuvenVx/include'), '-L', VX, '-lCuvenVx', '-lm', at('fusion.o'), ...MAC ? ['-lc++'] : ['-lpthread', '-lstdc++']] : []], 300_000);
   ok(r.code === 0, '编得过', r.err.split('\n').filter(l => /error:/.test(l)).slice(0, 6));
   if (r.code !== 0) finish();
 }
@@ -1365,7 +1369,7 @@ async function duet() {
   app.end(); dav.close();
 }
 
-const reading = () => ahead({ App, ok, sh, at, get, VX });
+const reading = () => ahead({ App, ok, sh, at, get, VX }), joined = () => fusion({ App, Dav, ok, sh, at, get, steps });
 if (process.env.EXTERNAL_ONLY === 'ahead') { await part(reading); finish(); }
 if (process.env.EXTERNAL_ONLY === 'duet') { await part(duet); finish(); }
 if (process.env.EXTERNAL_ONLY === 'heads') { await part(heads); finish(); }
@@ -1374,6 +1378,7 @@ if (process.env.EXTERNAL_ONLY === 'online') { await part(online); finish(); }
 if (process.env.EXTERNAL_ONLY === 'refused') { await part(refused); finish(); }
 if (process.env.EXTERNAL_ONLY === 'discs') { if (VX) await part(discs); finish(); }
 if (process.env.EXTERNAL_ONLY === 'layers') { if (VX) await part(layers); finish(); }
+if (process.env.EXTERNAL_ONLY === 'fusion') { if (VX) await part(joined); finish(); }
 if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await Promise.all([basic, digest, redirect].map(part));
   await Promise.all([rough, odd, post, relay, online, refused].map(part));
@@ -1384,7 +1389,7 @@ if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await part(reading);
   if (LIB) await part(sound);
 }
-if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') { await part(engine); await part(discs); await part(layers); } await part(engineKept); }
+if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') { await part(engine); await part(discs); await part(layers); await part(joined); } await part(engineKept); }
 if (MAC) await Promise.all([certificate, rich].map(part));
 if (MAC) await part(slow);
 finish();

@@ -219,13 +219,14 @@ final class RemuxPicture {
 /// 双轨式杜比：基础层的一帧等增强层同一时刻的那一帧，拿它的 RPU。两条轨的解码顺序一样，在文件里却可能错开几帧
 /// （封装器按时间排，B 帧一多就一串一串地走；原盘的 TS 里也是各走各的）。增强层里少了的，拿旁边那帧的顶上
 struct RemuxLayerSync {
-    struct Frame { var time: Int; var key: Bool; var data: [UInt8]; var rpu: [UInt8]? }
+    /// layer：增强层的那一整帧。要合成两层的（EngineFusion）才带着，别的只要 RPU
+    struct Frame { var time: Int; var key: Bool; var data: [UInt8]; var rpu: [UInt8]?; var layer: [UInt8]? }
 
     /// 一帧最多等后面多少帧：增强层断了、少了的，不能一直等下去
     private static let patience = 32
     private var hold: [Frame] = []
     /// 增强层先到了的
-    private var early: [(time: Int, rpu: [UInt8])] = []
+    private var early: [(time: Int, rpu: [UInt8]?, layer: [UInt8]?)] = []
     /// 刚交出去的那一帧用的
     private var last: [UInt8]?
 
@@ -237,23 +238,24 @@ struct RemuxLayerSync {
         // 时刻差 1 个单位的也算同一帧：两条轨各自取整，可能差一点
         for t in [f.time, f.time - 1, f.time + 1] {
             guard let i = early.firstIndex(where: { $0.time == t }) else { continue }
-            f.rpu = early.remove(at: i).rpu
+            let e = early.remove(at: i)
+            (f.rpu, f.layer) = (e.rpu, e.layer)
             break
         }
         hold.append(f)
         // 它的增强层已经到了，排在前面还没等到的不会再来了
-        if f.rpu != nil { return rest() }
+        if f.rpu != nil || f.layer != nil { return rest() }
         return hold.count > Self.patience ? settle(1) : []
     }
 
     /// 增强层来了一帧
-    mutating func layer(_ time: Int, _ rpu: [UInt8]) -> [Frame] {
+    mutating func layer(_ time: Int, _ rpu: [UInt8]?, data: [UInt8]? = nil) -> [Frame] {
         guard let i = hold.firstIndex(where: { abs($0.time - time) <= 1 }) else {
-            if let j = early.firstIndex(where: { $0.time == time }) { early[j].rpu = rpu } else { early.append((time, rpu)) }
+            if let j = early.firstIndex(where: { $0.time == time }) { early[j] = (time, rpu, data) } else { early.append((time, rpu, data)) }
             if early.count > 512 { early.removeFirst() }
             return []
         }
-        hold[i].rpu = rpu
+        (hold[i].rpu, hold[i].layer) = (rpu, data)
         return settle(i + 1)
     }
 

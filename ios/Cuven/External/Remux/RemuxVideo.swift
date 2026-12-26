@@ -561,7 +561,7 @@ enum RemuxVideoTrack {
         return Parameters(config: config, nalLength: out, annexB: annexB, sps: list(spsType).first)
     }
 
-    private static func parameterID(hevc: Bool, _ type: Int, _ d: RemuxBytes) -> Int {
+    static func parameterID(hevc: Bool, _ type: Int, _ d: RemuxBytes) -> Int {
         if hevc, type == 32 { return d[2] >> 4 }
         if hevc, type == 33 { return (try? RemuxHEVC.sps(d).id) ?? -1 }
         var b = RemuxBitReader(RemuxNal.unescape(d), from: hevc ? 2 : type == 7 ? 4 : 1)
@@ -735,6 +735,7 @@ enum RemuxVideoTrack {
             guard let rpu, (try? RemuxDolby.convert(rpu)) != nil else { v.rewrite = .drop; return }
             v.rewrite = .convert
             v.layer = other
+            v.fullLayer = (try? RemuxRPU(nal: rpu))?.isFull == true ? true : nil
             c.compatibility = 1
         }
         c.profile = 8

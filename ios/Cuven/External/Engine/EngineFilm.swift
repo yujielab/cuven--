@@ -12,10 +12,10 @@ enum Engine {
         #endif
     }
 
-    /// disc：光盘镜像里的正片（file 已经是接好的那一份）
-    static func open(_ file: ExternalFileReader, name: String, disc: ExternalDisc? = nil) async throws -> ReelEngine {
+    /// disc：光盘镜像里的正片（file 已经是接好的那一份）。fuse：双层的杜比把两层合起来（EngineFusion），合不了的照旧
+    static func open(_ file: ExternalFileReader, name: String, disc: ExternalDisc? = nil, fuse: Bool = false) async throws -> ReelEngine {
         #if canImport(CuvenVx)
-        return try await EngineFilm.open(file, name: name, disc: disc)
+        return try await EngineFilm.open(file, name: name, disc: disc, fuse: fuse)
         #else
         throw ExternalError.unsupported("no engine")
         #endif
@@ -36,35 +36,50 @@ final class EngineFilm: ReelEngine, @unchecked Sendable {
 
     let index: RemuxIndex
     let speed: Double
+    let fusion: FusionWatch?
     private let source: EngineSource
     private let pictures: EnginePictures
     private let sounds: EngineSounds
     private let pictureLane: EngineLane, soundLane: EngineLane
 
-    private init(_ plan: EnginePlan, _ media: EngineMedia, _ source: EngineSource, _ lane: EngineLane, name: String) {
+    private init(_ plan: EnginePlan, _ pictures: EnginePictures, _ source: EngineSource, _ lane: EngineLane, name: String, fusion: FusionWatch?) {
         index = plan.index
         speed = plan.speed
+        self.fusion = fusion
         self.source = source
-        pictures = EnginePictures(plan, media)
+        self.pictures = pictures
         sounds = EngineSounds(plan, source, name: name)
         pictureLane = lane
         soundLane = EngineLane("cuven.engine.sound", source)
     }
 
-    static func open(_ file: ExternalFileReader, name: String, disc: ExternalDisc? = nil) async throws -> EngineFilm {
+    static func open(_ file: ExternalFileReader, name: String, disc: ExternalDisc? = nil, fuse: Bool = false) async throws -> EngineFilm {
         let source = EngineSource(file), lane = EngineLane("cuven.engine.picture", source)
         do {
             return try await lane.run { stop in
-                let media = try EngineMedia(source, name: name, stop)
-                let plan: EnginePlan
-                do { plan = try EnginePlan(media, source: source, disc: disc, encoder: encoder) } catch {
-                    // 播放列表写的和文件对不上：不照它的，当普通的 TS 自己看
-                    guard var plain = disc, !plain.joints.isEmpty, !stop.isSet else { throw error }
-                    plain.joints = []
-                    try media.seek(byte: 0)
-                    plan = try EnginePlan(media, source: source, disc: plain, encoder: encoder)
+                var media = try EngineMedia(source, name: name, stop)
+                func made(_ fuse: Bool) throws -> EnginePlan {
+                    do { return try EnginePlan(media, source: source, disc: disc, fuse: fuse, encoder: encoder) } catch {
+                        // 播放列表写的和文件对不上：不照它的，当普通的 TS 自己看
+                        guard var plain = disc, !plain.joints.isEmpty, !stop.isSet else { throw error }
+                        plain.joints = []
+                        try media.seek(byte: 0)
+                        return try EnginePlan(media, source: source, disc: plain, fuse: fuse, encoder: encoder)
+                    }
                 }
-                return EngineFilm(plan, media, source, lane, name: name)
+                var plan = try made(fuse), pictures = EnginePictures(plan, media)
+                let watch = pictures.watch
+                // 两层一起解、合、再编：跟不上的不合，照旧只换封装
+                if let watch {
+                    do { try pictures.rehearse(stop) } catch {
+                        if stop.isSet { throw error }
+                        watch.fail("\(error)")
+                        media = try EngineMedia(source, name: name, stop)
+                        plan = try made(false)
+                        pictures = EnginePictures(plan, media)
+                    }
+                }
+                return EngineFilm(plan, pictures, source, lane, name: name, fusion: watch)
             }
         } catch {
             source.close()
@@ -189,7 +204,7 @@ private struct EnginePack {
         if writer.readySeconds >= 1 || bytes >= RemuxSegment.fragmentBytes { try flush(final: false) }
     }
 
-    mutating func add(_ c: EngineCoded) throws { try c.data.withUnsafeBytes { try add($0, c.t, key: c.key) } }
+    mutating func add(_ c: EngineCoded) throws { try c.data.withUnsafeBytes { try add($0, c.t, key: c.key, rpu: c.rpu) } }
     mutating func add(_ f: RemuxLayerSync.Frame) throws { try f.data.withUnsafeBytes { try add($0, Int64(f.time), key: f.key, rpu: f.rpu) } }
 
     mutating func flush(final: Bool) throws {
@@ -229,12 +244,19 @@ private final class EnginePictures {
     private var carry: EngineCoded?
     private var draining = false
 
+    /// 两层合成：交给编码器了、还没编好的那几帧的 RPU；刚用过的那一份
+    private var rpus: [Int64: [UInt8]] = [:]
+    private var lastRPU: [UInt8]?
+    /// 合成跟不跟得上；不合的是 nil
+    let watch: FusionWatch?
+
     init(_ plan: EnginePlan, _ media: EngineMedia) {
         self.plan = plan
         self.media = media
         reader = EngineReader(media, video: plan.picture, clock: plan.clock, origin: plan.origin)
         step = Int64(1e6 / (plan.index.video.fps ?? 25))
         layer = plan.index.video.layer
+        watch = plan.fusion == nil ? nil : FusionWatch()
     }
 
     deinit { if let decoder { vx_video_close(decoder) } }
@@ -244,14 +266,18 @@ private final class EnginePictures {
         media.sequential = true
         let fresh = next != k
         next = nil
-        if fresh {
-            media.select([plan.picture] + (layer.map { [$0.number] } ?? []))
-            (head, last, held, ready, carry, draining) = (nil, nil, [], [], nil, false)
-        }
+        if fresh { restart() }
         var pack = EnginePack(plan.index, k, out)
-        if let encoder = plan.encoder { try convert(k, fresh, encoder, &pack) } else { try copy(k, fresh, &pack) }
+        if let encoder = plan.encoder, let fusion = plan.fusion { try fuse(k, fresh, fusion, encoder, &pack) }
+        else if let encoder = plan.encoder { try convert(k, fresh, encoder, &pack) } else { try copy(k, fresh, &pack) }
         try pack.flush(final: true)
         next = k + 1
+    }
+
+    /// 换个地方从头读：手上的都不要了
+    private func restart() {
+        media.select([plan.picture] + (layer.map { [$0.number] } ?? []))
+        (head, last, held, ready, carry, draining) = (nil, nil, [], [], nil, false)
     }
 
     private func read() throws -> EngineReader.Packet? {
@@ -330,10 +356,12 @@ private final class EnginePictures {
         return ready.isEmpty ? nil : ready.removeFirst()
     }
 
-    /// 增强层那一路的一帧：只要它的 RPU
+    /// 增强层那一路的一帧：只要它的 RPU；要合成的，整帧都要
     private func pair(_ p: EngineReader.Packet) {
-        guard let layer, p.stream == layer.number, let t = p.t ?? p.d, let rpu = RemuxLayerSync.rpu(p.bytes, layer) else { return }
-        ready += sync.layer(Int(t), rpu)
+        guard let layer, p.stream == layer.number, let t = p.t ?? p.d else { return }
+        let rpu = RemuxLayerSync.rpu(p.bytes, layer), isWhole = plan.fusion != nil
+        guard rpu != nil || isWhole else { return }
+        ready += sync.layer(Int(t), rpu, data: isWhole ? [UInt8](p.bytes) : nil)
     }
 
     /// 这一段什么都没有（片长写长了，或者中间断了一大截）：停在前面的画面上，别让播放器卡住
@@ -408,6 +436,131 @@ private final class EnginePictures {
             try encoder.finish()
             for c in try encoder.take() { try pack.add(c) }
         }
+    }
+
+    // MARK: 两层合成
+
+    /// 和 convert 一样从关键帧解起、正好切在分界上；一幅画面从两层合出来，RPU 还跟着它
+    private func fuse(_ k: Int, _ fresh: Bool, _ fusion: EngineFusion, _ encoder: EngineEncoder, _ pack: inout EnginePack) throws {
+        let a = max(0, plan.edge(k)), b = plan.edge(k + 1)
+        var spent = 0.0, from = a, losses = 0, misses = 0
+        func timed<T>(_ f: () throws -> T) rethrows -> T {
+            let t = DispatchTime.now().uptimeNanoseconds
+            defer { spent += Double(DispatchTime.now().uptimeNanoseconds - t) / 1e9 }
+            return try f()
+        }
+        func collect() throws {
+            for var c in try encoder.take() {
+                c.rpu = rpus.removeValue(forKey: c.t)
+                if c.t < b { try pack.add(c) } else { carry = c }
+            }
+        }
+        do {
+            if fresh {
+                // 上次半路停下的，编码器里还压着几幅
+                try? encoder.finish()
+                _ = try? encoder.take()
+                rpus = [:]
+                try enter(a, fusion)
+            }
+            if let c = carry { try pack.add(c) }
+            carry = nil
+            var begun = !pack.isEmpty
+            while true {
+                do {
+                    guard let s = try shot(fusion, timed) else { break }
+                    guard s.t >= from else { try fusion.drop(s); continue }
+                    // 下一段的第一幅顺手编了，留着
+                    let isNext = s.t >= b
+                    rpus[s.t] = s.rpu
+                    guard try timed({ try fusion.compose(s, at: s.t, key: isNext || !begun) }) else {
+                        // 坏了的一两帧跳过；一连好些帧都解不出来的，是解码器不行了
+                        (rpus[s.t], misses) = (nil, misses + 1)
+                        if misses > 12 { throw EngineFusion.Unfit() }
+                        continue
+                    }
+                    (begun, from, lastRPU, misses) = (true, s.t + 1, s.rpu, 0)
+                    if isNext { try timed { try encoder.finish() } }
+                    try collect()
+                    if isNext { break }
+                } catch let e as EngineFusion.Lost {
+                    losses += 1
+                    if losses > 3 { throw e }
+                    Thread.sleep(forTimeInterval: 0.2 * Double(losses))
+                    try enter(from, fusion)
+                }
+            }
+            if carry == nil {
+                try timed { try encoder.finish() }
+                try collect()
+            }
+            if pack.isEmpty {
+                rpus[a] = lastRPU
+                try encoder.again(at: a)
+                try encoder.finish()
+                try collect()
+            }
+        } catch {
+            if !media.isStopped { watch?.fail("\(error)") }
+            throw error
+        }
+        if b < .max { watch?.note(length: Double(b - a) / 1e6, spent: spent) }
+        #if canImport(Darwin)
+        // 再烫下去系统就要降频、调暗屏幕了：不为这个
+        if ProcessInfo.processInfo.thermalState == .critical { watch?.fail("hot") }
+        #endif
+    }
+
+    /// 该合的下一幅；nil = 后面没有了
+    private func shot(_ fusion: EngineFusion, _ timed: (() throws -> Void) throws -> Void) throws -> EngineFusion.Shot? {
+        while true {
+            if let s = fusion.next(final: draining) { return s }
+            if draining { return nil }
+            if let f = try frame() { try timed { try fusion.push(f) } } else { draining = true }
+        }
+    }
+
+    /// 从 t 前面的关键帧解起，两层都要有：双轨的，增强层的那一帧可能排在文件里更前面，读到的头一个关键帧就缺它，再往前找一个
+    private func enter(_ t: Int64, _ fusion: EngineFusion) throws {
+        var from = t
+        for attempt in 0..<3 {
+            restart()
+            fusion.reset()
+            try jump(from, key: true)
+            guard layer != nil, attempt < 2, let first = try frame() else { return }
+            if first.layer != nil || first.time <= 0 { held = [first]; return }
+            from = Int64(first.time) - 1
+        }
+    }
+
+    /// 两层合成跟不跟得上：从头合一小会儿。跟不上、合不成的抛。读文件花的不算，头一幅（解码器、编码器都刚开起来）也不算
+    func rehearse(_ stop: EngineStop) throws {
+        guard let fusion = plan.fusion, let encoder = plan.encoder, let watch else { return }
+        media.work(for: stop)
+        media.sequential = true
+        defer {
+            fusion.reset()
+            try? encoder.finish()
+            _ = try? encoder.take()
+        }
+        try enter(0, fusion)
+        var frames: [Frame] = []
+        while frames.count < 48, let f = try frame() { frames.append(f) }
+        var began: UInt64 = 0, count = 0
+        func passed() -> Double { began == 0 ? 0 : Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9 }
+        for f in frames where passed() < 0.6 {
+            try fusion.push(f)
+            while let s = fusion.next(final: false) {
+                guard try fusion.compose(s, at: s.t, key: count == 0) else { throw EngineFusion.Unfit() }
+                if count == 0 { began = DispatchTime.now().uptimeNanoseconds }
+                count += 1
+            }
+        }
+        try encoder.finish()
+        guard count > 0, try !encoder.take().isEmpty else { throw EngineFusion.Unfit() }
+        let seconds = Double(count - 1) * Double(step) / 1e6
+        if count > 8 { watch.note(length: seconds, spent: passed()) }
+        guard count <= 8 || watch.speed >= EngineFusion.least else { throw EngineFusion.Slow() }
     }
 }
 

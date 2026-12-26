@@ -228,6 +228,8 @@ protocol ReelEngine: AnyObject, Sendable {
     var index: RemuxIndex { get }
     /// 这台设备解得比放快几倍；不用解的是无穷大
     var speed: Double { get }
+    /// 双层的杜比，两层合起来放的（EngineFusion）。叫了合、没合成的也有，failure 写着为什么
+    var fusion: FusionWatch? { get }
     /// 视频边出边推给 pass，音轨、字幕最后一起回
     func run(_ pass: SegmentPass) async throws -> SegmentPass.Output
     func close()

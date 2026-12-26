@@ -1,0 +1,40 @@
+// 把 ios/Cuven/External/Engine/EngineFusion.metal 当 C++ 编要的那几样：Linux 上没有显卡，也能逐点核对着色器算得对不对。
+// 只有它用到的：读写 16 位的纹理、几种短向量、clamp / min / max
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+typedef unsigned char uchar;
+typedef unsigned short ushort;
+typedef unsigned int uint;
+#define constant const
+#define kernel static
+
+namespace metal {
+enum class access { read, write };
+
+struct uint2 { uint x, y; uint2(uint a, uint b) : x(a), y(b) {} };
+struct float4 { float x, y, z, w; float4(float a, float b, float c, float d) : x(a), y(b), z(c), w(d) {} };
+
+template <class T> T clamp(T v, T lo, T hi) { return v < lo ? lo : v > hi ? hi : v; }
+using std::max;
+using std::min;
+
+/// 一个平面：每点 n 个 16 位的值，存的是 0…1（unorm）
+template <class T, access A> struct texture2d {
+    ushort *data;
+    uint width, height, n;
+    uint get_width() const { return width; }
+    uint get_height() const { return height; }
+    float4 read(uint2 p) const {
+        const ushort *v = data + (size_t(p.y) * width + p.x) * n;
+        return float4(v[0] / 65535.0f, n > 1 ? v[1] / 65535.0f : 0.0f, 0.0f, 1.0f);
+    }
+    void write(float4 c, uint2 p) const {
+        ushort *v = data + (size_t(p.y) * width + p.x) * n;
+        v[0] = ushort(std::lrint(clamp(c.x, 0.0f, 1.0f) * 65535.0f));
+        if (n > 1) v[1] = ushort(std::lrint(clamp(c.y, 0.0f, 1.0f) * 65535.0f));
+    }
+};
+}

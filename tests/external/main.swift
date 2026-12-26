@@ -130,7 +130,8 @@ actor Driver {
             if c["list"] as? Bool == true { stream.container = "hls" }
             if let p = c["pauses"] as? [Double] { SidecarTexts.pauses = p }
             stream.size = (c["size"] as? Int).map(Int64.init)
-            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration), notes: c["notes"] as? Bool ?? false)
+            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration), notes: c["notes"] as? Bool ?? false,
+                                  fuse: c["fuse"] as? Bool ?? false)
         case "keep":
             guard let d = draft else { throw Bad(what: "sign in first") }
             var stream = try await original(c, d)
@@ -181,6 +182,24 @@ actor Driver {
             return ["busy": server.busy]
         case "busy":
             return ["busy": server.busy]
+        #if canImport(CuvenVx)
+        case "fusion":
+            // 两层合成（fusion.mjs）：编码器换成无损的（real：真的硬件编码器），后面几样是故意弄坏的
+            FusionWatcher.shared.set(c)
+            #if canImport(VideoToolbox)
+            let real = c["real"] as? Bool ?? false, shader = s("shader")
+            EngineFilm.encoder = { c in WatchedEncoder(try real || c.depth <= 8 ? EngineHardware(c) : ExactEncoder(c)) }
+            FusionHardware.library = { try $0.makeLibrary(source: String(contentsOfFile: shader, encoding: .utf8), options: nil) }
+            EngineFusion.stage = { x in try MeddledStage { try FusionHardware(x) } }
+            #else
+            EngineFilm.encoder = { c in WatchedEncoder(try c.depth > 8 ? ExactEncoder(c) : PlainEncoder(c)) }
+            EngineFusion.stage = { x in try MeddledStage { try SoftStage(x) } }
+            #endif
+            EngineFusion.least = (c["least"] as? NSNumber)?.doubleValue ?? 1.25
+            return [:]
+        case "fused":
+            return FusionWatcher.shared.report
+        #endif
         case "ahead":
             // 往前多读的那一截（ahead.mjs）：换规矩、开始放、不放了、网回来了；回手上有什么
             if let r = c["rules"] as? [String: Double] {
@@ -310,7 +329,7 @@ actor Driver {
     }
     private let kept = Kept()
 
-    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool, online: ExternalOnline? = nil, notes: Bool = false) async throws -> [String: Any] {
+    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool, online: ExternalOnline? = nil, notes: Bool = false, fuse: Bool = false) async throws -> [String: Any] {
         count += 1
         let token = "t\(count)"
         var out: [String: Any] = ["token": token, "container": stream.container]
@@ -341,12 +360,16 @@ actor Driver {
             return out
         }
         let kept = kept, name = stream.url?.path ?? ""
-        let film = try await ExternalFilm.open("x", stream, files: files, http: http, transcoding: transcoding && RemuxAudio.isAvailable, online: online,
+        let film = try await ExternalFilm.open("x", stream, files: files, http: http, transcoding: transcoding && RemuxAudio.isAvailable, online: online, fuse: fuse,
                                                heads: notes ? RemuxHeads(find: { kept.get(name, $0) }, save: { kept.put(name, $0) }) : nil, changed: { kept.drop(name, $0) }) {
             try await RemuxIndex.build(from: $0)
         } decodes: { _, _ in }
         let reel = film.reel
         if case .engine = reel.film { out["engine"] = true }
+        #if canImport(CuvenVx)
+        FusionWatcher.shared.watch = film.fusion
+        #endif
+        if let w = film.fusion { out["fused"] = w.failure == nil; if let why = w.failure { out["refused"] = why } }
         switch reel.film {
         case .remux, .engine:
             guard let index = reel.film.index else { break }

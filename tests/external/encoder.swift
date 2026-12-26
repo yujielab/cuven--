@@ -94,6 +94,9 @@ final class PlainEncoder: EngineEncoder {
 #if canImport(CuvenVx)
 import CuvenVx
 import Foundation
+#if canImport(VideoToolbox)
+import CoreVideo
+#endif
 
 /// 编码器外面套一层：正等着它的记下来
 final class WatchedEncoder: EngineEncoder {
@@ -103,6 +106,9 @@ final class WatchedEncoder: EngineEncoder {
     var config: Data { real.config }
     var bitrate: Int { real.bitrate }
     func encode(_ p: VXPicture, at t: Int64, key: Bool) throws { try doing.during("编码") { try real.encode(p, at: t, key: key) } }
+    #if canImport(VideoToolbox)
+    func encode(_ buffer: CVPixelBuffer, at t: Int64, key: Bool) throws { try doing.during("编码") { try real.encode(buffer, at: t, key: key) } }
+    #endif
     func again(at t: Int64) throws { try doing.during("编码") { try real.again(at: t) } }
     func take() throws -> [EngineCoded] { try real.take() }
     func finish() throws { try doing.during("等编完") { try real.finish() } }
