@@ -170,6 +170,8 @@ final class CuvenPlayerViewModel {
             let v = Double(s.outputVolume)
             Task { @MainActor [weak self] in
                 guard let self, abs(self.volume - v) > 0.001 else { return }
+                // 静音着又按了音量加：是想听见，和系统的播放器一样取消静音
+                if v > self.volume, self.muted { self.setMuted(false) }
                 self.volume = v
             }
         }

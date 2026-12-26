@@ -255,7 +255,13 @@ enum TrackPrefs {
         if known == nil, audio == .natural, let refresh, let fresh = await value(of: refresh, within: 2.5) { o = fresh }
         let plain = plainAudio(g, origin: o, current: known == nil ? item.currentMediaSelection.selectedMediaOption(in: g) : nil, server: server)
         picks.plainAudio = plain
-        guard let chosen = known ?? plain else { return }
+        guard var chosen = known ?? plain else { return }
+        // 直接放的 MP4 里可能混着 DTS、TrueHD：选得中，可是没有声音。换成同一种语言里放得出来的，没有就换第一条放得出来的
+        let usable = AVMediaSelectionGroup.playableMediaSelectionOptions(from: g.options)
+        if !usable.isEmpty, !usable.contains(chosen) {
+            let main = usable.filter { !isSideTrack($0) }
+            chosen = main.first { tag($0) == tag(chosen) } ?? main.first ?? usable[0]
+        }
         if item.currentMediaSelection.selectedMediaOption(in: g) != chosen { item.select(chosen, in: g) }
         picks.audible = (g, chosen)
     }

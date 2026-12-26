@@ -241,7 +241,7 @@
       "text": [
        [
         {
-         "t": "只接受 USDT，只使用 Arbitrum One 网络，只在 www.cuven.us/pay。每张订单有一个专属的收款地址，只用这一次。请按付款页所示的地址与金额转账，网络为 Arbitrum One。转账手续费由网络或交易所另行收取。"
+         "t": "只接受 USDT，只使用 Arbitrum One 网络，只在 www.cuven.us/pay。请按付款页所示的地址与金额转账，网络为 Arbitrum One。转账手续费由网络或交易所另行收取。"
         }
        ]
       ]
@@ -1020,7 +1020,7 @@
       "text": [
        [
         {
-         "t": "2026 年 12 月 28 日：第三版。付款改为每张订单一个专属的收款地址；写明活动价与差价；各项退款改写为您所付金额的全部或一半；赔偿上限改写为您所付的金额；依中国大陆的豁免购买、超过 72 小时仍未签好的，同样全额退还；改变主意的退款，改为所有地区付款 7 天以内、无须理由、退还 50%，并写明其余 50% 的构成；依中国大陆的豁免购买的，同样适用。"
+         "t": "2026 年 12 月 28 日：第三版。写明活动价与差价；各项退款改写为您所付金额的全部或一半；赔偿上限改写为您所付的金额；依中国大陆的豁免购买、超过 72 小时仍未签好的，同样全额退还；改变主意的退款，改为所有地区付款 7 天以内、无须理由、退还 50%，并写明其余 50% 的构成；依中国大陆的豁免购买的，同样适用。"
         }
        ],
        [
@@ -1280,7 +1280,7 @@
       "text": [
        [
         {
-         "t": "We accept USDT only, on the Arbitrum One network only, and at www.cuven.us/pay only. Each order has its own payment address, used only once. Please send to the address and in the amount shown on the payment page, over the Arbitrum One network. Transfer fees are charged separately by the network or the exchange."
+         "t": "We accept USDT only, on the Arbitrum One network only, and at www.cuven.us/pay only. Please send to the address and in the amount shown on the payment page, over the Arbitrum One network. Transfer fees are charged separately by the network or the exchange."
         }
        ]
       ]
@@ -2059,7 +2059,7 @@
       "text": [
        [
         {
-         "t": "December 28, 2026: Third version. Each order now has its own payment address. Promotional prices and differences in price are covered. Refunds are now stated as all or half of what you paid, and the limit on our liability as the amount you paid. Purchases under the exemption for mainland China that are not signed within 72 hours are also refunded in full. Refunds for a change of mind are now 50% within 7 days of paying, in every region, no reason needed, and what the other 50% consists of is set out. The same applies to purchases under the exemption for mainland China."
+         "t": "December 28, 2026: Third version. Promotional prices and differences in price are covered. Refunds are now stated as all or half of what you paid, and the limit on our liability as the amount you paid. Purchases under the exemption for mainland China that are not signed within 72 hours are also refunded in full. Refunds for a change of mind are now 50% within 7 days of paying, in every region, no reason needed, and what the other 50% consists of is set out. The same applies to purchases under the exemption for mainland China."
         }
        ],
        [

@@ -118,9 +118,10 @@ const bare = t => { const e = entry(t); e.kids = e.kids.filter(x => x.type !== '
 const cases = [];
 /**
  * file：样片；want：结果里要对上的几项；fixed：该不该修；same = false：和 Worker 有意不一样（为什么写在 why）；
- * alone：修好的 hvcC 单独够不够用（把码流里的参数集去掉再解一遍）；check：虚拟文件里还要看什么
+ * alone：修好的 hvcC 单独够不够用（把码流里的参数集去掉再解一遍）；check：虚拟文件里还要看什么；lost：藏起来的是第几条音轨（苹果解不了的）
  */
 const add = (file, want = {}, o = {}) => cases.push({ file, want, fixed: false, same: true, ...o });
+const HIDE = n => ({ fixed: true, same: false, why: '苹果解不了的音轨藏起来', lost: n });
 
 function samples() {
   const aac = ['-c:a', 'aac', '-ac', '2'];
@@ -214,13 +215,19 @@ function samples() {
     '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=chi', '-t', '2', ...FAST]), {
     playable: true, audioPlayable: true, tracks: [{ format: 'hvc1' }, { format: 'mp4a', channels: 6, lang: 'eng', enabled: true, decodable: true }, { format: 'ac-3', channels: 6, lang: 'chi', enabled: false, decodable: true },
       { format: 'ec-3', channels: 6, decodable: true }, { format: 'fLaC', channels: 6, decodable: true }, { format: 'alac', channels: 6, decodable: true }, { format: 'Opus', channels: 6, decodable: true },
-      { format: 'mp4a', codec: 'mp4a.6B', decodable: true }, { format: 'mp4a', codec: 'mp4a.40.2', channels: 8, decodable: true }, { kind: 'soun', codec: 'mp4a.A9', decodable: false }] }, { fixed: true });
+      { format: 'mp4a', codec: 'mp4a.6B', decodable: true }, { format: 'mp4a', codec: 'mp4a.40.2', channels: 8, decodable: true }], silent: false }, HIDE(8));
   // E-AC-3 的 7.1（5.1 加一路附属流）：ffmpeg 编不出来，把配置盒换成真片子里的写法
   add(edit(at('audio.mp4'), 'ec3-71.mp4', top => {
     const e = entry(traks(top, 'soun')[2]), i = e.data.indexOf('dec3') - 4;
     e.data = Buffer.concat([e.data.subarray(0, i), Buffer.from('0000000e6465633314 00200f0202'.replace(' ', ''), 'hex'), e.data.subarray(i + e.data.readUInt32BE(i))]);
-  }), { tracks: t => t[3].format === 'ec-3' && t[3].channels === 8 }, { fixed: true });
-  add(ff('dts.mp4', [...pic(1), ...one, '-c:v', 'libx264', '-preset', 'ultrafast', '-strict', '-2', '-c:a', 'dca', '-t', '1']), { playable: true, audioPlayable: false });
+  }), { tracks: t => t[3].format === 'ec-3' && t[3].channels === 8 }, HIDE(8));
+  add(ff('dts.mp4', [...pic(1), ...one, '-c:v', 'libx264', '-preset', 'ultrafast', '-strict', '-2', '-c:a', 'dca', '-t', '1']), { playable: true, audioPlayable: false, silent: true, tracks: [{}, { codec: 'mp4a.A9', decodable: false }] });
+  // 默认那条是 DTS，后面跟着一条 AAC（关着的）：DTS 藏起来，AAC 打开。moov 在前在后都一样；分片的两条都不动
+  const both = [...pic(1), ...one, ...tone(660), '-map', '0:v', '-map', '1:a', '-map', '2:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-strict', '-2', '-c:a:0', 'dca', '-c:a:1', 'aac', '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=chi', '-t', '1'];
+  const rest = { playable: true, audioPlayable: true, silent: true, tracks: [{ format: 'avc1' }, { codec: 'mp4a.40.2', lang: 'chi', enabled: true, decodable: true }] };
+  add(ff('dts-aac.mp4', both), rest, HIDE(0));
+  add(ff('dts-aac-fast.mp4', [...both, ...FAST]), rest, HIDE(0));
+  add(ff('dts-aac-frag.mp4', [...both, '-movflags', '+frag_keyframe+empty_moov+default_base_moof']), { fragmented: true, silent: true, tracks: [{}, { decodable: false, enabled: true }, { decodable: true, enabled: false }] });
   // MOV：时间码轨、PCM、Macintosh 的语言编号
   add(ff('tc.mov', [...pic(2), ...one, ...x265(), '-tag:v', 'hev1', '-c:a', 'pcm_s24le', '-timecode', '01:00:00:00', '-metadata:s:a:0', 'language=jpn', '-shortest']),
     { playable: true, audioPlayable: true, tracks: [{ format: 'hvc1', lang: undefined }, { lang: 'jpn', decodable: true, channels: 6 }, { kind: 'tmcd', format: 'tmcd' }] }, { fixed: true });
@@ -335,6 +342,8 @@ const hash = async (f, map = ['-map', '0:v', '-map', '0:a?'], more = []) => {
   const r = await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-threads', '2', '-i', f, ...map, ...more, '-f', 'framehash', '-hash', 'md5', '-']);
   return { frames: r.stdout.split('\n').filter(l => l && l[0] !== '#'), err: r.stderr.trim() };
 };
+/** 原来的画面和声音，藏起来的那条不算 */
+const kept = c => ['-map', '0:v', '-map', '0:a?', ...c?.lost === undefined ? [] : ['-map', `-0:a:${c.lost}`]];
 const match = (want, got) => typeof want === 'function' ? want(got)
   : typeof want === 'number' && !Number.isInteger(want) ? Math.abs(want - got) < 1e-6
     : want && typeof want === 'object' ? !!got && Object.keys(want).every(k => match(want[k], got[k])) && (!Array.isArray(want) || want.length === got.length) : want === got;
@@ -364,7 +373,7 @@ if (part('worker')) await pool(cases, async (c, i) => {
   if (c.check) ok(c.check(fs.readFileSync(v)), `${n}：虚拟文件里的写法对`);
   if (!c.fixed) return;
   // 画面、声音一帧不变；补好的 hvcC 单独就够用（苹果只看它，码流里的那份不认）
-  const a = await hash(c.file), b = await hash(v);
+  const a = await hash(c.file, kept(c)), b = await hash(v);
   ok(a.frames.length > 0 && a.frames.join() === b.frames.join() && !b.err, `${n}：解出来一帧不变`, { frames: [a.frames.length, b.frames.length], err: b.err });
   decoded += b.frames.length;
   if (c.alone) {
@@ -401,7 +410,10 @@ if (part('texts')) {
     const g = out[i], v = at('texts-' + f);
     ok(g && !g.error && !g.ranges && g.tail > 0, `${f}：加上了字幕，随便取一段都对得上`, g && { ...g, pieces: undefined });
     if (!g || g.error) return;
-    const a = await probe(at(f)), b = await probe(v), subs = b.streams.filter(s => s.codec_name === 'mov_text'), own = a.streams.filter(s => s.codec_name === 'mov_text').length, mine = subs.slice(own);
+    const a = await probe(at(f)), b = await probe(v);
+    // 藏起来的那条（苹果解不了的音轨）不算
+    a.streams = a.streams.filter(s => s.codec_name !== 'dts');
+    const subs = b.streams.filter(s => s.codec_name === 'mov_text'), own = a.streams.filter(s => s.codec_name === 'mov_text').length, mine = subs.slice(own);
     const len = +a.format.duration, few = len < 1.01;        // 一秒的样片里没有第三条
     ok(mine.length === (few ? 2 : 3) && b.streams.length === a.streams.length + mine.length && new Set(mine.map(s => s.id)).size === mine.length && !b.streams.slice(0, -mine.length).some(s => mine.some(m => m.id === s.id)), `${f}：多了三条，编号不重`, b.streams.map(s => [s.codec_name, s.id]));
     ok(mine.map(s => s.tags?.language).join() === (few ? 'zho,eng' : 'zho,eng,und') && mine.map(s => s.disposition.default).join() === (few ? '1,0' : '1,0,0'), `${f}：语言、默认对`, mine.map(s => [s.tags, s.disposition.default]));
@@ -418,7 +430,7 @@ if (part('texts')) {
       ok(got.length === cut.length && got.every((c, j) => Math.abs(c[0] - cut[j][0]) < 0.02 && Math.abs(c[1] - cut[j][1]) < 0.06 && c[2] === cut[j][2]), `${f}：第 ${k + 1} 条字幕对`, { got, cut, err: t.stderr.slice(0, 200) });
     }
     if (own) ok(/Own track/.test((await srt(v, 0)).stdout), `${f}：自己的字幕还在`);
-    const x = await hash(at(f)), y = await hash(v);
+    const x = await hash(at(f), kept(cases.find(c => c.file === at(f)))), y = await hash(v);
     ok(x.frames.length > 0 && x.frames.join() === y.frames.join(), `${f}：加了字幕，画面声音一帧不变`, [x.frames.length, y.frames.length, y.err.slice(0, 200)]);
   });
   not.forEach((f, i) => { const g = out[files.length + i], c = got[cases.findIndex(c => path.basename(c.file) === f)]; ok(g && !g.tail && !g.error && g.virtualSize === c?.virtualSize, `${f}：加不了，照原样放`, g && { ...g, pieces: undefined }); });

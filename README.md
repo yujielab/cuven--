@@ -187,7 +187,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   | 文件 | 做法 |
   | --- | --- |
   | MKV | 在本机换封装成 fMP4 的 HLS（`Remux/`，和 Worker 的重封装同一套算法移植过来）：杜比视界、HDR10+、章节、字幕（SRT / ASS / PGS / 旁边的字幕文件）照旧 |
-  | MP4 / MOV | 原样转，只改文件头里播放器会拒播的几个标记；旁边的字幕文件做成文字轨接在后面（`RemuxMP4*.swift`） |
+  | MP4 / MOV | 原样转，只改文件头里播放器会拒播的几个标记；旁边的字幕文件做成文字轨接在后面（`RemuxMP4*.swift`）。默认的声音是 DTS、TrueHD 这类苹果解不了的（原样放就没有声音）：由引擎拆开，画面原样拷，声音照下一行转；几条里只有后面的解不了，就把那几条藏起来 |
   | DTS / TrueHD / Opus / Vorbis / MP2 / MP3 / PCM 音轨 | 在本机转成 AC-3 5.1（`RemuxAudio.swift` + `Vendor/CuvenTx`，和 `audio-tx/` 同一份 C 代码） |
   | TS / M2TS / FLV 里的 H.264、HEVC | 在本机换封装，画面原样拷，和 MKV 一样是 fMP4 的 HLS（`Engine/` + `Vendor/CuvenVx`）。没有索引，时间按位置推（`EngineClock.swift`） |
   | AVI / WMV / RMVB / VOB / 3GP，和 VC-1、MPEG-2、10 位 H.264 的画面 | 在本机解码（隔行的顺手去掉），再用手机的硬件编码器编一遍；转码库不认的声音（WMA、Cook……）先解成 PCM |

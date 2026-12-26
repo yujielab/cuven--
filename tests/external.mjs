@@ -48,7 +48,9 @@ async function build() {
 const srt = list => list.map(([a, b, t], i) => { const c = s => new Date(s * 1000).toISOString().slice(11, 23).replace('.', ','); return `${i + 1}\r\n${c(a)} --> ${c(b)}\r\n${t}\r\n`; }).join('\r\n');
 /** 系统的播放器打不开的：声音是哪几条；whole = 画面原样拷，一个像素都不差 */
 const ODD = { 'film.ts': { audio: ['zh', 'en'], how: 'ac-3 copy,aac copy', whole: true }, 'film.m2ts': { audio: ['en'], how: 'ec-3 copy', whole: true }, 'film.avi': { audio: [''], how: 'mp3 transcode' },
-  'film.wmv': { audio: ['en'], how: 'wmav2 transcode' }, 'film.vob': { audio: [''], how: 'ac-3 copy' } };
+  'film.wmv': { audio: ['en'], how: 'wmav2 transcode' }, 'film.vob': { audio: [''], how: 'ac-3 copy' },
+  // MP4 默认的声音是 DTS：苹果解不了，原样放就没有声音。引擎拆开，画面原样拷，声音在本机转
+  ...LIB ? { 'dts.mp4': { audio: ['en'], how: 'dts transcode', whole: true }, 'pair.mp4': { audio: ['en', 'zh'], how: 'dts transcode,aac copy', whole: true } } : {} };
 /** 图形字幕：[从, 到, [[第几句, 从上往下多少], …]]。有跨着分段的、上下各一句的、隔了很久的、同一张图又来一次的 */
 const SCREENS = [[1, 2.5, [[0, 620]]], [4.5, 9.25, [[1, 610]]], [12, 14, [[2, 40], [3, 620]]], [31, 33, [[0, 620]]]];
 /** 认出来的标点可能是半角的 */
@@ -57,7 +59,7 @@ const plain = s => s.replace(/\s/g, '').replace(/,/g, '，');
 const PICTURES = { 'pictures.mkv': ['zh-Hans', 'en'], 'pictures.m2ts': ['und'], 'pictures.vob': ['und'] };
 const LINES = Array.from({ length: 18 }, (_, i) => [i * 2 + 0.5, i * 2 + 2, `第 ${i + 1} 句：这是说话的内容，我们来看看`]);
 async function media() {
-  if (fs.existsSync(at('done'))) return;
+  if (fs.existsSync(at('done')) && fs.existsSync(at('pair.mp4'))) return;
   fs.writeFileSync(at('own.srt'), srt(LINES.map(([a, b], i) => [a, b, `Line number ${i + 1}`])));
   fs.writeFileSync(at('zh.srt'), srt(LINES));
   fs.writeFileSync(at('en.srt'), srt(LINES.map(([a, b], i) => [a, b, `This is what they said <i>there</i> & then, number ${i + 1}`])));
@@ -67,6 +69,8 @@ async function media() {
   const base = ['-hide_banner', '-loglevel', 'error', '-y', ...pic, '-i', at('own.srt'), '-t', '36', '-threads', '2'];
   const x264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '48', '-b:v', '3M'];
   const all = await Promise.all([
+    ...[['dts.mp4', []], ['pair.mp4', ['-map', '2:a', '-c:a:1', 'aac', '-ac:a:1', '2', '-metadata:s:a:1', 'language=chi']]].map(([f, more]) =>
+      sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', ...x264, '-strict', '-2', '-c:a:0', 'dca', '-ac:a:0', '6', '-metadata:s:a:0', 'language=eng', ...more, at(f)])),
     sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:s', ...x264, '-c:a', 'ac3', '-ac', '6', '-c:s', 'srt', '-metadata:s:a:0', 'language=chi', '-metadata:s:a:1', 'language=eng', '-metadata:s:s:0', 'language=eng', at('film.mkv')]),
     sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error:pools=2', '-b:v', '2M', '-tag:v', 'hev1', '-c:a', 'aac', at('film.mp4')]),
     // 服务器转码出来的样子：Emby 的 TS 从第 10 秒起，Jellyfin 的 fMP4 从 0 起
@@ -754,6 +758,13 @@ async function engine() {
     const jumps = (l, step) => l.slice(1).map((x, i) => [l[i], x - l[i]]).filter(([, d]) => Math.abs(d - step) > 0.003);
     ok(v.length === src.length && !jumps(v, 1001 / 24000).length, `${t}：一帧不少，不快不慢`, [v.length, src.length, jumps(v, 1001 / 24000).slice(0, 5)]);
     ok(Math.abs(a.at(-1) - v.at(-1)) < 0.2 && !jumps(a, a[2] - a[1]).length, `${t}：声音一样长，中间没断`, [a[0], a.at(-1), v[0], v.at(-1), jumps(a, a[2] - a[1]).slice(0, 5)]);
+    if (f.endsWith('.mp4')) {
+      // 不是一段空白：和原来的一样响
+      const loud = async u => +(await sh('ffmpeg', ['-hide_banner', '-i', u, '-map', '0:a:0', '-af', 'volumedetect', '-f', 'null', '-'])).err.match(/mean_volume: (-?[\d.]+) dB/)?.[1];
+      const [x, y] = await Promise.all([loud(o.url), loud(at(f))]);
+      ok(y > -50 && Math.abs(x - y) < 1, `${t}：真的有声音，和原来一样响`, [x, y]);
+      if (process.env.EXTERNAL_LOUD) console.log(t, '响度', x, y, 'dB');
+    }
     step('对画面');
     if (want.whole) {
       const [x, y] = await Promise.all([frames(new URL('v.m3u8', o.url).href), frames(at(f))]);

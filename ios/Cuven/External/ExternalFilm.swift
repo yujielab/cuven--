@@ -75,6 +75,15 @@ struct ExternalFilm: Sendable {
             } else if isMP4(head), let first = try? await RemuxMP4.inspect(notes), first.playable {
                 var mp4 = first
                 try decodes(mp4.needsAV1, mp4.dvProfile == 5)
+                // 一打开就没有声音的（默认那条是 DTS、TrueHD…）：引擎拆开，画面原样拷，声音在本机转。
+                // 引擎也不行的，放别的那几条；一条都没有，再请服务器转
+                let copies = ["avc", "hvc", "dvh"].contains { mp4.video?.format.hasPrefix($0) == true }
+                if mp4.silent, copies, transcoding, Engine.isAvailable, let engine = try? await Engine.open(file, name: "film.mp4") {
+                    if engine.speed == .infinity, engine.index.audio.contains(where: { $0.mode == .transcode }),
+                       let film = try? await segmented(.engine(engine), engine.index, await subtitles, await found) { return film }
+                    engine.close()
+                    try Task.checkCancellation()
+                }
                 try await hears(mp4.audioPlayable)
                 let inside = mp4.tracks.filter { ["sbtl", "subt", "clcp"].contains($0.kind) }.map { $0.lang ?? "und" }
                 let beside = ExternalSubtitles.add(await found, from: online, to: await subtitles, inside: inside)
