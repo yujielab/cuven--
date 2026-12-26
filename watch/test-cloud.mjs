@@ -16,11 +16,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (f, ms = 8000) => { for (const end = Date.now() + ms; ;) { const v = await f(); if (v || Date.now() > end) return v; await sleep(40); } };
 const KEY = Buffer.alloc(32, 7).toString('base64'), ADMIN = 'test-admin-key-0123456789abcdef';
 
-/** 只给测试用的一扇窗：把存储里的东西全倒出来看；叫取影片的那头出几次错、慢一点。线上的代码里没有 */
+/** 只给测试用的一扇窗：把存储里的东西全倒出来看，封着的分享解开来看；叫取影片的那头出几次错、慢一点。线上的代码里没有 */
 function windowed(s) {
   const put = (a, more, before) => { if (s.split(a).length !== 2) throw new Error('没找到 ' + a); s = s.replace(a, () => (before ? more + a : a + more)); };
   const dump = "return json([...(await this.ctx.storage.list())].map(([k, v]) => [k, v instanceof Uint8Array ? 'bytes:' + btoa(String.fromCharCode(...v.subarray(0, 9000))) : v]));\n";
-  put('  async act(op, b) {\n', "    if (op === 'dump') " + dump + "    if (op === 'age') { await this.ctx.storage.put('quota', this.quota = { ...this.quota, day: 1 }); return json({}); }\n");
+  put('  async act(op, b) {\n', "    if (op === 'dump') " + dump + "    if (op === 'opened') return json(await this.shares(b.uid));\n    if (op === 'age') { await this.ctx.storage.put('quota', this.quota = { ...this.quota, day: 1 }); return json({}); }\n    if (op === 'share-leave' && this.trouble?.op === op && this.trouble.times-- > 0) throw new Error('trouble');\n");
   put("    if (path === '/create') {\n", "    if (path === '/dump') " + dump, true);
   put("    if (path === '/gift') {\n", "    if (path === '/dump') " + dump, true);
   put('  async alarm() {\n    const s = this.ctx.storage;\n    // 先记下', "\n    console.log('ring');\n    //");
@@ -110,6 +110,10 @@ const client = mf => ({
   async inside(ns, name, op, data = {}) { const n = await mf.getDurableObjectNamespace(ns); return await n.get(n.idFromName(name)).fetch('https://in/' + op, { method: 'POST', body: JSON.stringify(data) }); },
   trouble(who, op, times) { return this.inside('VAULT', 'vault:acc_' + who, 'film-trouble', { op, times }); },
   async dump(ns, name) { return (await this.inside(ns, name, 'dump')).json(); },
+  /** 这个人分享的，和它们的用量，都写着什么（封着的解开来看） */
+  async lent(who) { return JSON.stringify([await (await this.inside('VAULT', 'vault:acc_' + who, 'opened', { uid: 'acc_' + who })).json(), (await this.dump('VAULT', 'vault:acc_' + who)).filter(x => x[0].startsWith('u:'))]); },
+  /** 账户服务来叫：这个账户注销了 */
+  close(who) { return this.call('DELETE', '/v1/admin/servers/acc_' + who, null, null, { 'X-Watch-Admin-Key': ADMIN }); },
   /** 分享一部。sh 里没有令牌的：先来问问有没有现成的登录 */
   async lend(who, sh, days) { const r = await this.call('POST', '/v1/shares', who, { share: sh, days }); if (r.data?.share) { r.id = r.data.share.id; r.key = new URL(r.data.share.url).searchParams.get('key'); } return r; },
   /** 分享了再开一场一起看 */
@@ -132,9 +136,9 @@ const client = mf => ({
     };
     return hello ? await c.hello() : c;
   },
-  /** 收件箱。dev 是空的：老版本的 App，不认得别的设备 */
-  async box(who, dev) {
-    const r = await mf.dispatchFetch('https://watch.cuven.us/v1/inbox/ws?x=2' + (dev ? '&n=1&d=' + dev : ''), { headers: { Upgrade: 'websocket', Authorization: 'Bearer u-' + who } }), ws = r.webSocket, all = [];
+  /** 收件箱。dev 是空的：老版本的 App，不认得别的设备。name：能被别的设备叫去放片；e：它在 Emby 那里的设备编号 */
+  async box(who, dev, name, e) {
+    const r = await mf.dispatchFetch('https://watch.cuven.us/v1/inbox/ws?x=2' + (dev ? '&n=1&d=' + dev : '') + (name ? '&m=' + encodeURIComponent(name) : '') + (e ? '&e=' + e : ''), { headers: { Upgrade: 'websocket', Authorization: 'Bearer u-' + who } }), ws = r.webSocket, all = [];
     ws.addEventListener('message', e => all.push(JSON.parse(e.data)));
     ws.accept();
     return { ws, all, send: o => ws.send(typeof o === 'string' ? o : JSON.stringify(o)), of: t => all.filter(m => m.t === t), peers: n => until(() => all.filter(m => m.t === 'peers').at(-1)?.n === n, 2000),
@@ -259,6 +263,44 @@ const parts = {
     ok((await c.call('DELETE', '/v1/servers', 'eve')).data.ok && (await c.dump('VAULT', 'vault:acc_eve')).map(x => x[0]).join() === 'quota,withdrawn', '机密不见了：照样关得掉，删光');
     await c.mf.dispose();
     fs.rmSync(dir, { recursive: true });
+  },
+
+  async '一台叫另一台放片、当它的遥控器'() {
+    const who = 'rita', A = 'phone-aaaa-0001', B = 'tablet-bbbb-0002', C = 'other-cccc-0003', film = '/ram/沙丘：第二部 (2024)/Dune.Part.Two.mkv';
+    const a = await M.box(who, A, 'iPhone Duo', 'ab12cd34ab12cd34'), last = c => c.of('peers').at(-1), casts = c => c.of('cast');
+    ok(await a.peers(0) && last(a).list.length === 0, '只有一台：没有叫得到的');
+    const old = await M.box(who, C), b = await M.box(who, B, ' iPad\u202e Pro\n13 英寸' + '长'.repeat(60), 'https://nas');
+    ok(await a.peers(2) && last(a).list.length === 1 && last(a).list[0].id === B && last(a).list[0].name.startsWith('iPad Pro 13 英寸') && last(a).list[0].name.length === 40 && !('e' in last(a).list[0]), '来了一台：说得出名字；写得不对的编号不要；没报名字的（老版本）不列 ' + JSON.stringify(last(a)));
+    ok(await b.peers(2) && last(b).list[0].e === 'ab12cd34ab12cd34' && await old.peers(2) && !('list' in last(old)), '那一台也看得见这一台；老版本照旧只有几台');
+    a.send({ t: 'cast', to: B, do: 'play', k: 7, path: film, series: '', at: 1830.5, len: 9960, ep: 2.5, title: '沙丘', url: 'https://nas.example.com', on: 'https://x' });
+    ok(await until(() => casts(b).length === 1) && JSON.stringify(casts(b)[0]) === JSON.stringify({ t: 'cast', from: A, do: 'play', k: 7, path: film, at: 1830.5, len: 9960 }), '放哪一部、从第几秒：转过去，认不得的几样不带 ' + JSON.stringify(casts(b)[0]));
+    b.send({ t: 'cast', to: A, do: 'state', k: 7, on: 'playing', path: film, at: 1831, len: 9960 });
+    ok(await until(() => casts(a).length === 1) && casts(a)[0].from === B && casts(a)[0].on === 'playing' && casts(a)[0].at === 1831, '回话也转得回来');
+    await sleep(80);
+    ok(!casts(old).length && casts(b).length === 1, '只给那一台，别的听不到');
+    for (const x of [{ do: 'format' }, { do: 'play' }, { do: 'play', path: 'a\nb' }, { do: 'play', path: 'x'.repeat(1001) }, { do: 'play', path: ['/ram/a'] }]) a.send({ t: 'cast', to: B, ...x });
+    a.send({ t: 'cast', to: A, do: 'ask' }); a.send({ t: 'cast', to: ['x'], do: 'ask' }); a.send({ t: 'cast', do: 'ask' }); old.send({ t: 'cast', to: B, do: 'stop' });
+    a.send(JSON.stringify({ t: 'cast', to: B, do: 'ask', pad: 'x'.repeat(3000) }));
+    a.send({ t: 'cast', to: B, do: 'seek', at: -1, k: 8 }); a.send({ t: 'cast', to: B, do: 'seek', at: 'NaN', k: 9 }); a.send({ t: 'cast', to: B, do: 'seek', at: 60, k: 10 });
+    ok(await until(() => casts(b).some(m => m.k === 10)) && casts(b).slice(1).map(m => m.k + ':' + m.at).join() === '8:undefined,9:undefined,10:60', '写错的、对自己说的、没报名字的说的：不转 ' + JSON.stringify(casts(b).slice(1)));
+    a.send({ t: 'cast', to: C, do: 'play', path: film, k: 11 }); a.send({ t: 'cast', to: 'nobody-0009', do: 'ask', k: 12 }); a.send({ t: 'cast', to: 'nobody-0009', do: 'state', k: 13, on: 'idle' });
+    ok(await until(() => casts(a).filter(m => m.do === 'gone').length === 2) && casts(a).filter(m => m.do === 'gone').map(m => m.k).join() === '11,12', '叫不到的马上说（老版本的也叫不到）；回话的不用');
+    const stranger = await M.box('mallory', 'evil-dddd-0004', 'iPhone');
+    ok(await stranger.peers(0) && last(stranger).list.length === 0, '别的账户看不见');
+    stranger.send({ t: 'cast', to: B, do: 'stop' });
+    ok(await until(() => casts(stranger).some(m => m.do === 'gone')) && !casts(b).some(m => m.do === 'stop'), '也叫不动');
+    const b2 = await M.box(who, B, 'iPad');
+    ok(await until(() => last(a).list.length === 1 && last(a).list[0].name === 'iPad'), '同一台重连：只列一次，用新的 ' + JSON.stringify(last(a)));
+    const had = casts(b2).length;
+    for (let i = 0; i < 120; i++) a.send({ t: 'cast', to: B, do: 'ask', k: 100 + i });
+    await until(() => casts(b2).length >= 60); await sleep(250);
+    ok(casts(b2).length - had > 50 && casts(b2).length - had < 90, '一分钟最多转这么多句 ' + casts(b2).length);
+    a.send({ t: 'changed', what: ['progress'] });
+    ok(await until(() => b2.said() === 'progress'), '说多了一种，别的照说');
+    b2.ws.close(1000); b.ws.close(1000);
+    ok(await a.peers(1) && last(a).list.length === 0, '那台走了：叫不到了');
+    ok((await M.dump('INBOX', 'inbox:acc_' + who)).length === 0, '一个字都没存');
+    ok(!/沙丘|Dune/.test(logs.join('')), '日志里也没有');
   },
 
   async '几台设备互相叫一声'() {
@@ -1034,6 +1076,82 @@ const parts = {
     ok((await M.call('POST', '/v1/servers/events', who, { events: [e] })).status === 204 && JSON.stringify(Object.keys((await M.dump('VAULT', 'vault:acc_vic')).find(x => x[0] === 'events')[1][0]).sort()) === '["at","code","kind","ok","what"]', '遥测里写成数组的那几项：不留');
     const over = [[undefined, { serverId: [s.id] }], [undefined, { userId: [s.user] }], [undefined, { token: [s.token] }], [[item(1, { item: ['1'] })]], [[item(1, { source: ['a'] })]], [[item(1, { file: ['/Videos/1/stream?static=true'] })]], [[item(1, { path: ['ext:ab12cd34/1'] })]]];
     ok((await Promise.all(over.map(([i, v]) => M.lend(who, { ...share(s, undefined, v), ...(i ? { items: i } : {}) })))).every(x => x.err === 'share_invalid'), '分享的写成数组：不收');
+  },
+
+  async '注销的人：打开过谁的分享，对方那边不再写着'() {
+    const c = client(start(quick(base, { SMALL_TIMEOUT: 1500, GIFTS_MAX: 2 }))), key = { 'X-Watch-Admin-Key': ADMIN }, n = ['lena', 'luis', 'lars'], lent = [], tickets = [];
+    for (const [i, who] of n.entries()) { const s = emby(`https://lender${i}.example.com`); await c.consent(who); lent.push(await c.lend(who, share(s))); }
+    for (const l of lent) { tickets.push((await c.take('quit', l.key)).ticket); await c.take('stay', l.key); }
+    ok((await c.film(tickets[1], 0, { Range: 'bytes=0-9' })).status === 206, '（注销以前看得了）');
+    const room = await c.call('POST', '/v1/rooms', 'lena', { media: media(1), key: lent[0].key });
+    await c.call('POST', `/v1/rooms/${room.data.code}/invite`, 'lena', { to: 'quit' });
+    const people = async () => (await Promise.all(n.map(async w => (await c.call('GET', '/v1/shares', w)).data.shares[0].people.join('+')))).join(), box = async () => (await c.dump('INBOX', 'inbox:acc_quit')).map(x => x[0]).sort().join();
+    const vaults = async () => JSON.stringify(await Promise.all(n.map(w => c.dump('VAULT', 'vault:acc_' + w))));
+    ok(await people() === 'quit+stay,quit+stay,quit+stay' && await box() === 'gifts,invites,past' && (await vaults()).includes('acc_quit'), '列不下的那一份也记着，注销时找得到 ' + await box());
+    const close = () => c.call('DELETE', '/v1/admin/servers/acc_quit', null, null, key);
+    await c.trouble('luis', 'share-leave', 1);
+    const first = await close();
+    ok(first.status === 503 && await people() === 'stay,quit+stay,stay' && await box() !== '' && !(await box()).includes('invites'), '有一份没说成：回 503，没说成的那份还记着，邀请先清掉 ' + first.status);
+    ok((await close()).data.ok && await people() === 'stay,stay,stay' && await box() === 'shut' && !(await vaults()).includes('acc_quit'), '再叫一次：都拿掉了，收件箱只剩注销的时刻，用量里也没有 TA');
+    ok((await c.film(tickets[1], 0)).status === 410 && (await c.call('GET', '/v1/shares', 'luis')).data.shares.length === 1 && (await c.take('stay', lent[1].key)).status === 200, 'TA 手里的票没用了；别人的分享、别的朋友不受影响');
+    ok((await close()).data.ok && (await c.call('DELETE', '/v1/admin/servers/acc_nobody', null, null, key)).data.ok, '清完了再叫、从没来过的：一样回好');
+    await c.mf.dispose();
+  },
+
+  async '注销的人：早过期的、隔了一天的、说过不要了的、正看着的，一样拿干净'() {
+    // 一天缩成 1.5 秒；有效期的一天算 0.1 秒，过期 0.3 秒就算很久
+    const c = client(start(quick(base, { SMALL_TIMEOUT: 1500, TERM_DAY: 100, OVER_KEEP: 300, FILM_CHECK: 300, day: 'now => Math.floor(now / 1500)' }))), lent = {}, tickets = {}, hosts = {};
+    const box = async () => Object.fromEntries((await c.dump('INBOX', 'inbox:acc_quit')).map(([k, v]) => [k, Array.isArray(v) ? v.length : v]));
+    for (const [who, days] of [['old', 5], ['ended', 0], ['day', 0], ['left', 0], ['now', 0]]) {
+      hosts[who] = emby(`https://lend-${who}.example.com`); await c.consent(who);
+      lent[who] = await c.lend(who, share(hosts[who]), days); tickets[who] = (await c.take('quit', lent[who].key)).ticket;
+    }
+    for (const who of ['day', 'left']) { await c.film(tickets[who], 0, { Range: 'bytes=0-9' }); await until(async () => (await c.lent(who)).includes('"bytes":10')); }
+    // 说过不要了的：名字当时就拿掉，在哪个房间放过、用了多少还记着
+    await c.call('POST', '/v1/rooms', 'quit', { media: media(1), key: lent.left.key });
+    await c.call('DELETE', '/v1/share/' + lent.left.id, 'quit');
+    const left = JSON.parse(await c.lent('left'));
+    ok(!left[0][0].guests.acc_quit && left[0][0].rooms.some(r => r.who === 'acc_quit') && left[1][0][1].each.acc_quit, '（不要了的：名字没了，房间、用量还记着）');
+    // 停止分享了的、过期很久的：App 刷新一次就都不列了。过期的那一份对方那边还在，要记着；停止了的没有了，不用记
+    await c.call('DELETE', '/v1/shares/' + lent.ended.id, 'ended');
+    await sleep(1800);
+    const seen = (await c.call('GET', '/v1/share', 'quit')).data.shares;
+    ok(seen.filter(x => x.gone === 'stopped').length === 2 && !JSON.stringify(seen).includes('kept') && (await box()).gifts === 2 && (await box()).past === 2 && (await c.lent('old')).includes('acc_quit'), '（过期很久的不再列，对方那边还写着 TA）' + JSON.stringify(await box()));
+    ok(!('kept' in (await c.take('quit', lent.old.key)).data), '（点开早过期的链接：只说失效了）');
+    // 正看着的
+    hosts.now.over['/Videos/1/'] = () => new Response(new ReadableStream({ async pull(k) { await sleep(60); try { k.enqueue(film.subarray(0, 1000)); } catch {} } }), { headers: { 'Content-Length': '200000' } });
+    const r = await c.mf.dispatchFetch('https://watch.cuven.us/v1/share/film/0', { headers: { 'X-Watch-Token': tickets.now } }), reader = r.body.getReader();
+    await reader.read();
+    await until(async () => (await c.lent('now')).includes('"bytes":1000'), 3000);
+    const gone = await c.close('quit'), cut = await Promise.race([(async () => { try { for (;;) if ((await reader.read()).done) return 'end'; } catch { return 'cut'; } })(), sleep(4000).then(() => 'still')]);
+    await sleep(500);
+    ok(gone.status === 200 && cut !== 'still', '正看着的：注销以后掐断 ' + cut);
+    for (const [who, what] of [['old', '过期很久、刷新过的'], ['day', '隔了一天的'], ['left', '先说不要了的'], ['now', '正看着的']]) ok(!(await c.lent(who)).includes('acc_quit'), what + '：名字、房间、用量里都没有 TA 了');
+    ok(JSON.parse(await c.lent('now'))[1].every(([, u]) => u.bytes > 0 && !Object.keys(u.each).length), '最后报来的用量照算进合计，只是不记是谁');
+    await c.mf.dispose();
+  },
+
+  async '注销的那一刻：正在打开的、机密不在的、一次说不完的；记号到时候也删掉'() {
+    const c = client(start(quick(base, { SMALL_TIMEOUT: 1500, CLOSE_MAX: 20, SHUT_KEEP: 1500 }), { knocks: 100000 })), s = emby('https://lend-race.example.com');
+    const box = async who => (await c.dump('INBOX', 'inbox:acc_' + who)).map(([k, v]) => k + (Array.isArray(v) ? v.length : '')).sort().join();
+    await c.consent('lena');
+    const l = await c.lend('lena', share(s), 0), st = [];
+    for (let i = 0; i < 12; i++) st.push((await Promise.all([c.take('r' + i, l.key), c.close('r' + i)]))[1].status);
+    ok(st.every(x => x === 200) && !/acc_r\d/.test(await c.lent('lena')), '同一刻正打开一份新的：名字没有留下 ' + st.filter(x => x !== 200));
+    for (let i = 0; i < 12; i++) { await c.take('f' + i, l.key); st.push((await Promise.all([c.call('GET', '/v1/share', 'f' + i), c.close('f' + i)]))[1].status); }
+    ok(st.every(x => x === 200) && !/acc_f\d/.test(await c.lent('lena')), '同一刻正在刷新列表：名字没有回来');
+    // 一次最多说 20 份：说完一批划掉一批，下次接着来
+    for (let i = 0; i < 30; i++) await c.inside('INBOX', 'inbox:acc_many', 'gift', { owner: 'acc_none' + i, sid: 'sid' + i });
+    const one = (await c.close('many')).status, rest = await box('many'), two = (await c.close('many')).status;
+    ok(one === 503 && rest === 'gifts10,past0,shut' && two === 200, '一次说不完的：记着剩下的，再叫一次接着来 ' + [one, rest, two]);
+    const push = await (await c.inside('INBOX', 'inbox:acc_many', 'push', { code: '123456', expires: Date.now() + 1e6 })).json(), had = await box('many');
+    ok(push.ok && push.online === 0 && had === 'shut' && await until(async () => await box('many') === '', 4000), '注销以后不再收邀请；十分钟后那个记号也删掉 ' + had);
+    // 机密不在：解不开，不说「好了」
+    const k = client(start(quick(base, { SMALL_TIMEOUT: 1500 }), { bindings: { VAULT_KEY: '' } }));
+    await k.inside('INBOX', 'inbox:acc_quit', 'gift', { owner: 'acc_lena', sid: 'abc' });
+    const no = await k.close('quit');
+    ok(no.status === 503 && (await k.dump('INBOX', 'inbox:acc_quit')).some(x => x[0] === 'gifts' && x[1].length === 1) && (await k.close('nobody')).status === 200, '机密不在：回 503，还记着；没打开过谁的照样清得掉 ' + no.status);
+    await Promise.all([c.mf.dispose(), k.mf.dispose()]);
   },
 
   async '后台替注销的账户清掉；合计灌不满；移除没有的'() {

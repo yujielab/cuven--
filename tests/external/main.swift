@@ -34,6 +34,36 @@ signal(SIGPIPE, SIG_IGN)
 
 struct Bad: Error { var what: String }
 
+/// 假的听写：一阵有声音的算一个词，写着它是第几秒开口的。静下来 0.3 秒才算说完
+final class ToneEar: GlossEar, @unchecked Sendable {
+    private let lock = NSLock()
+    private var words: [GlossWord] = [], open: (start: Double, last: Double)?, told = 0.0
+
+    private func end(_ t: Double) {
+        guard let o = open, t - o.last >= 0.3 else { return }
+        words.append(GlossWord(text: " 말\(Int((o.start * 10).rounded())).", start: o.start, end: o.last))
+        open = nil
+    }
+
+    func hear(_ s: GlossSound) async throws {
+        lock.withLock {
+            // 10 毫秒看一眼响不响
+            let n = Int(s.rate / 100)
+            for i in stride(from: 0, to: s.samples.count - n, by: n) {
+                let t = s.start + Double(i) / s.rate, loud = s.samples[i..<i + n].reduce(0) { $0 + abs($1) } / Float(n) > 0.02
+                if loud { open = (open?.start ?? t, t + 0.01) } else { end(t) }
+            }
+            told = max(told, open?.start ?? s.end)
+        }
+    }
+
+    func settle(through t: Double) async throws { lock.withLock { end(t + 1); told = max(told, t) } }
+
+    func take() -> (words: [GlossWord], through: Double) { lock.withLock { defer { words = [] }; return (words, told) } }
+
+    func close() {}
+}
+
 actor Driver {
     nonisolated let server = LocalServer()
     let device = ExternalDevice(name: "测试机 iPhone", id: "cuven-test-device", version: "9.9")
@@ -71,8 +101,8 @@ actor Driver {
         func s(_ k: String) -> String { c[k] as? String ?? "" }
         switch s("op") {
         case "unit":
-            let r = Unit.run()
-            return ["passed": r.passed, "wrong": r.wrong]
+            let r = Unit.run(), g = Unit.gloss()
+            return ["passed": r.passed + g.passed, "wrong": r.wrong + g.wrong]
         case "find":
             let f = try await ExternalConnect.find(ExternalKind(rawValue: s("kind"))!, address: s("address"), trusted: c["trusted"] as? String, device: device)
             found = f
@@ -130,7 +160,7 @@ actor Driver {
             if c["list"] as? Bool == true { stream.container = "hls" }
             if let p = c["pauses"] as? [Double] { SidecarTexts.pauses = p }
             stream.size = (c["size"] as? Int).map(Int64.init)
-            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration), notes: c["notes"] as? Bool ?? false)
+            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration), notes: c["notes"] as? Bool ?? false, gloss: gloss(c), late: (c["gloss"] as? [String: Any])?["late"] as? Double ?? 0)
         case "keep":
             guard let d = draft else { throw Bad(what: "sign in first") }
             var stream = try await original(c, d)
@@ -238,6 +268,34 @@ actor Driver {
         return out
     }
 
+    /// 没有中文字幕的综艺：翻译去问 url 那个假的服务
+    private func gloss(_ c: [String: Any]) -> ExternalGloss.Setup? {
+        guard let g = c["gloss"] as? [String: Any], let url = (g["url"] as? String).flatMap(URL.init) else { return nil }
+        if let r = g["rules"] as? [String: Double] {
+            var x = ExternalGloss.Rules()
+            (x.calm, x.patience, x.lead, x.most) = (r["calm"] ?? 0.2, r["patience"] ?? 1.5, r["lead"] ?? 240, Int(r["most"] ?? 3))
+            x.pauses = [0.05, 0.1, 0.1]
+            ExternalGloss.rules = x
+        }
+        let root = (g["keep"] as? String).map { URL(fileURLWithPath: $0) }
+        if let r = g["live"] as? [String: Double] {
+            var x = GlossLive.Rules()
+            (x.size, x.span, x.nap) = (Int(r["size"] ?? 26), r["span"] ?? 60, r["nap"] ?? 0.1)
+            GlossLive.rules = x
+        }
+        var out = ExternalGloss.Setup(show: .init(tmdb: g["tmdb"] as? Int, spoken: g["spoken"] as? String), ask: { body, seconds in
+            var r = URLRequest(url: url, timeoutInterval: seconds)
+            (r.httpMethod, r.httpBody) = ("POST", body)
+            guard let (d, h) = try? await URLSession.shared.data(for: r) else { return nil }
+            return ((h as! HTTPURLResponse).statusCode, d)
+        }, early: g["early"] as? Bool ?? true, online: g["online"] as? Bool ?? true) { source in root.map { GlossKeep.open("film-" + source, in: $0) } }
+        if let lang = g["ear"] as? String {
+            let screen = g["screen"] as? String
+            out.ear = .init(lang: lang, open: { ToneEar() }, sight: screen.map { s in { @Sendable d, t in d.isEmpty ? nil : s } })
+        }
+        return out
+    }
+
     private func original(_ c: [String: Any], _ d: ExternalConnect.Draft) async throws -> ExternalStream {
         let f = try JSONDecoder().decode(ExternalFile.self, from: JSONSerialization.data(withJSONObject: c["file"] ?? [:]))
         return d.server.kind.isMediaServer ? try await client(d).stream(f) : WebDAVClient(base: d.server.base, transport: d.http).stream(f)
@@ -310,7 +368,9 @@ actor Driver {
     }
     private let kept = Kept()
 
-    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool, online: ExternalOnline? = nil, notes: Bool = false) async throws -> [String: Any] {
+    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool, online: ExternalOnline? = nil, notes: Bool = false, gloss setup: ExternalGloss.Setup? = nil, late: Double = 0) async throws -> [String: Any] {
+        // 是不是综艺，和打开影片同时在问：late 秒以后才有回音
+        let gloss = setup.map { g in Task { () -> ExternalGloss.Setup? in try? await Task.sleep(nanoseconds: UInt64(late * 1e9)); return g } }
         count += 1
         let token = "t\(count)"
         var out: [String: Any] = ["token": token, "container": stream.container]
@@ -331,7 +391,8 @@ actor Driver {
             let beside = await ExternalSubtitles.prepare(stream, files: files, inside: true, http: http)
             let relay = ExternalRelay(http: http, master: master, headers: stream.access, token: token, single: true,
                                       subtitles: ExternalSubtitles.add(await online?.lines(nil) ?? [], from: online, to: beside, inside: []), duration: stream.duration,
-                                      chapters: stream.chapters, sounds: stream.sounds, sound: EmbyClient.sound(in: master))
+                                      chapters: stream.chapters, sounds: stream.sounds, sound: EmbyClient.sound(in: master),
+                                      gloss: await ExternalGloss.take(gloss, online, duration: stream.duration ?? 0, within: 1))
             relay.onSound { i in Task { await self.pick(i) } }
             relay.patience = 1
             server.mount(relay, token: token)
@@ -341,7 +402,7 @@ actor Driver {
             return out
         }
         let kept = kept, name = stream.url?.path ?? ""
-        let film = try await ExternalFilm.open("x", stream, files: files, http: http, transcoding: transcoding && RemuxAudio.isAvailable, online: online,
+        let film = try await ExternalFilm.open("x", stream, files: files, http: http, transcoding: transcoding && RemuxAudio.isAvailable, online: online, gloss: gloss,
                                                heads: notes ? RemuxHeads(find: { kept.get(name, $0) }, save: { kept.put(name, $0) }) : nil, changed: { kept.drop(name, $0) }) {
             try await RemuxIndex.build(from: $0)
         } decodes: { _, _ in }

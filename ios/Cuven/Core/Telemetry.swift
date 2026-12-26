@@ -6,7 +6,8 @@ import CFNetwork
 //
 // 统筹会话的后端写好了 POST /v1/me/telemetry（带登录令牌）：收这台设备的画像、这一段用了多少、开着哪些功能、
 // 最近做了什么、以及量到各边缘 / 各区域的往返时延。只收 App 本来就看得到的信息（和「报告问题」Feedback 同一类），
-// 不碰通讯录、相册、精确位置这些要授权的东西。演示模式（DemoData.enabled）一概不采、不写、不报；只有登录着才报。
+// 不碰通讯录、相册、精确位置这些要授权的东西。演示模式（DemoData.enabled）一概不采、不写、不报；登录着、
+// 又在「服务协议与隐私」里点过「同意并继续」的才量、才报（PrivacyGate.agreed）。报的每一样都写在那一页里：这里加了，那里也要加。
 //
 // 原生网络信号（nativeSignals，2026-12-20）：判断有没有在翻墙、辅助估真实地区——只读设备自己的网络配置
 // （默认的路是不是 VPN 隧道、系统代理开没开），都不要权限、不发网络；拿不到就不带那个键。
@@ -97,6 +98,14 @@ final class Telemetry {
         save()
     }
 
+    /// 退出登录：没报出去的不留给下一个登录的人
+    func forget() {
+        searchDebounce?.cancel()
+        store = Store()
+        fgStart = fgStart.map { _ in Date() }
+        save()
+    }
+
     // MARK: 记账（App 别处的关键点调）
 
     /// 计一笔（play / search / error 各加一；playSeconds 用 by: 指定）
@@ -149,7 +158,7 @@ final class Telemetry {
             save()
         }
         fgStart = Date()
-        startRTTIfNeeded()
+        if PrivacyGate.agreed { startRTTIfNeeded() }
         Task { await self.send() }
         guard loop == nil else { return }
         loop = Task { [weak self] in
@@ -188,7 +197,7 @@ final class Telemetry {
     private var loggedIn: Bool { TokenBroker.stored() != nil }
 
     private func send() async {
-        guard !sending, !DemoData.enabled, loggedIn else { return }
+        guard !sending, !DemoData.enabled, loggedIn, PrivacyGate.agreed else { return }
         // 没新会话、没计数、没事件，而且离上次没多久：不打扰后端
         if !store.newSession, !store.hasCounts, store.events.isEmpty,
            Date().timeIntervalSince(lastReport) < Self.interval { return }

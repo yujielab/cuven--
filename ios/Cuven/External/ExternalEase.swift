@@ -2,7 +2,8 @@ import Foundation
 
 /// 网速撑不住原画的时候。先换更快的线路（ExternalStore+Net），再看别处有没有同一部、放得动的（ExternalStore+Twin.lighter），
 /// 都没有才请那台服务器压小一点再传（ExternalPlayback.ease）。
-/// 播放器只管数卡了几回；一秒来了多少、压不压、压到多少，在这里算。「我的 › 播放 › 自动降低画质」关掉就不换也不压
+/// 播放器只管数卡了几回；一秒来了多少、压不压、压到多少，在这里算。「我的 › 播放 › 自动降低画质」关掉就不换也不压。
+/// 片库的影片也用这里的算法：换同一部小一点的一份（PlayerCoordinator.shrink）
 enum ExternalEase {
     static let key = "cuven_auto_ease"
     /// 没动过的是开着
@@ -32,6 +33,17 @@ enum ExternalEase {
         let top = min(pace * 0.75, need * 0.7) * 8
         return steps.first { Double($0) <= top } ?? steps.last.flatMap { Double($0) <= need * 0.7 * 8 ? $0 : nil }
     }
+
+    /// 压小的那一份放着，最近几段来得有多快：一秒几个字节。等它给的时间也算进去，只会量少、不会量多。
+    /// 不到三段、段太小的（一来一回就占去大半）量不准，是 nil
+    static func pace(_ parts: [(bytes: Int, took: Double)]) -> Double? {
+        let l = parts.filter { $0.bytes >= 64 * 1024 }, took = l.reduce(0) { $0 + $1.took }
+        guard l.count > 2, took > 0 else { return nil }
+        return Double(l.reduce(0) { $0 + $1.bytes }) / took
+    }
+
+    /// 网好了：量到的比原画要的多三成以上
+    static func isBack(need: Double, pace: Double) -> Bool { pace >= need * 1.3 }
 
     /// 播放器一直在等的时候，隔几秒看一眼一共收了多少：连着十几秒都在来、又不够它放的，才是线路慢。
     /// 几乎什么都没来的那几秒不算，从头量：那是服务器还没给（网盘开文件、刚开始转码、在等它转出下一段），线路可能快得很
@@ -67,7 +79,9 @@ extension ExternalStream {
 
     /// 平均一秒要几个字节。压过的照说好的算；有的（远端的文件）服务器不说多大，照它说的码率
     var need: Double? {
-        if let cap { return Double(cap) / 8 }
-        return ExternalEase.need(size, duration) ?? rate.flatMap { $0 > 0 ? Double($0) / 8 : nil }
+        cap.map { Double($0) / 8 } ?? whole
     }
+
+    /// 原画平均一秒要几个字节，不管压没压过
+    var whole: Double? { ExternalEase.need(size, duration) ?? rate.flatMap { $0 > 0 ? Double($0) / 8 : nil } }
 }

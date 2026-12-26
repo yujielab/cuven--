@@ -9,9 +9,9 @@ import Foundation
 enum ExternalNaming {
     /// 认名字的规矩改了就加一：存在手机上的清单会按新规矩重新收一遍
     #if canImport(CuvenVx)
-    static let version = 2
+    static let version = 10
     #else
-    static let version = 1
+    static let version = 9
     #endif
 
     struct Parsed: Equatable, Sendable {
@@ -50,6 +50,10 @@ enum ExternalNaming {
         var label: String?
         /// 按日期播的：20230506
         var date: Int?
+        /// 日期后面写着的几点几分：「19:00」「12:30:45」。录下来的节目
+        var clock: String?
+        /// 时间是分开写的（19-00、19.00.30）。连着写的（193000）手机、相机也这么起名
+        var timed = false
         /// 样片、预告、花絮
         var extra = false
         /// 没说是什么片：movie、正片、00001、只有规格
@@ -110,6 +114,79 @@ enum ExternalNaming {
         return !e.isEmpty && suffixes.contains(e) ? String(name.dropLast(e.count + 1)) : name
     }
 
+    /// 手机、相机、录屏、聊天和剪辑软件自己起的名字，后面跟着序号或者时间：IMG_1234、iPhone 编辑过的 IMG_E1234、VID_20240101_120000、
+    /// RPReplay_Final1700000000、「WhatsApp Video 2024-01-01 at …」、剪映的 lv_0_2024…
+    private static let camera: NSRegularExpression = {
+        let day = #"(?:\d{4}[-_.]?\d{2}[-_.]?\d{2}|\d{2}-\d{2}-\d{4}|\d{8,})"#
+        return try! NSRegularExpression(pattern: [
+            #"^(?:s?vid|img[ _-]?e?|imag|cimg|pict|_?dsc[fn]?|_mg|mvi|mov|mah|pxl|gopr|g[phx]\d{2}|sam_|win_|wp_|dji(?:_(?:fly|mimo|export))?|djig)[ _-]?\d{4,}"#,
+            // 整个名字就是相机的编号：索尼 C0001，松下、奥林巴斯 P1012345 / PA150123，徕卡 L1000123，理光 R0010001，柯达 100_0001，宾得 IMGP1234，电影机 A001C001_…
+            #"^(?:(?:\d{8}_)?c\d{4}|p[\dabc]\d{6}|[lr]\d{7}|1\d{2}[_-]\d{4}|imgp\d{4}|cam\d{5}|video\d{4}|a\d{3}_\d{8}_c\d{3}|a\d{3}_?c\d{3}_[0-9a-z]{4,8}(?:_[0-9a-z]{1,8}){0,2})(?:[ _~]?\(?\d{1,2}\)?)?$"#,
+            // 序号打头是 0 才算录音笔、摄像机的 REC_0001：「Rec 2007」是片子
+            #"^(?:ydxj|yicg|sdim|grmn|virb|hpim|movi|gh[a-z]{2}|gx[a-z]{2}|maq\d|max_|pano_?|hyperlapse_)\d{4}$|^rec_\d{4}_\d{2}_\d{2}_\d{2}_\d{2}|^rec_\d{6}-\d{6}|^\d{6}_\d{6}_\d{3}_[a-z]{2}$|^video[ _-]?0\d{2,3}$|^(?:file|clip|sany|m2u\d?)[ _-]?\d{4}$|^rec[ _-]?0\d{2,}|^rec[ms]\d{2}_\d{8}|^(?:gmt|no)\d{8}-\d{6}|^zoom_\d{1,3}$|^movie on \d|^trim\.[0-9a-f]{8}-|^fullsizerender"#,
+            #"^(?:rpreplay(?:[ _-]?final)?|x?recorder(?:_edited)?|record|replay|obs|screen(?:[ _-]?record(?:ing|er))?|录屏|屏幕录制|屏幕录像|螢幕錄製|螢幕錄影|画面収録|画面録画|화면 ?기록)[ _-]*"# + day,
+            #"^(?:whatsapp video|video|signal|wechat|inshot|mmexport|wx_camera|v|pro_vid|line(?:_movie)?|kakaotalk(?:_video)?|snapchat|az_recorder|received|fb_vid|document|lv(?:_\d{1,20}(?=_))?|xiaoying_video|tm-|(?:微信|qq)(?:短?视频|录屏)|视频)[ _-]?"# + day,
+            // 会议、通话录下来的：「甲公司并购会-20240101_120000-会议录制」「… (2024-01-01 at 12_00 GMT+8)」；监控：「门口-20240101-080000-1704067200」
+            #"^(?=.*(?:\d{8}|\d{4}[-_ ]\d{2}[-_ ]\d{2}|\d{4}年)).*(?:会议|會議|meeting|webinar|视频通话|視頻通話|call with|gmt[+-]\d)|^meeting[ _-]?\d|-\d{8}-\d{6}-\d{9,}$|clipchamp"#,
+        ].joined(separator: "|"), options: .caseInsensitive)
+    }()
+    /// 只有一个时间的：20240101_120000、2024-01-01 12.00.00、2024年1月1日 12时00分、10-30-15（监控按天放在文件夹里），后面最多跟着毫秒、副本号、行车记录仪的前后左右。
+    /// 后面还写着别的（「…_CCTV8_狂飙」）的不是；综艺按日期起的（20230506）也不是。每一截前面都得有分隔的，不然一长串数字要试几十亿种切法
+    private static let stamp = try! NSRegularExpression(pattern: "^(?:" + [
+        #"\d{8}[ _-]?\d{6}\d*"#, #"\d{4}_\d{4}_\d{6}"#, #"\d{2}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}"#, #"\d{4}[-_.]\d{2}[-_.]\d{2}[ _t-]+(?:at )?(?:\d{2}[.:_-]\d{2}(?:[.:_-]\d{2})?|\d{6})\d*"#,
+        #"(?:[01]\d|2[0-3])([-_.])[0-5]\d\1[0-5]\d"#,
+        #"\d{4}年\d{1,2}月\d{1,2}日[ _-]?(?:凌晨|早上|上午|中午|下午|晚上)?[ _-]?\d{1,2}[.:：_时時点點-]\d{1,2}分?(?:[.:：_-]?\d{1,2}秒?)?"#,
+    ].joined(separator: "|") + #")(?:[ _.~-]\(?\d+[a-z]?\)?|\(\d+\)|[ _-]{0,3}(?:copy|副本|拷贝)|_[a-z]{1,2}|[_-](?:front|back|rear|(?:left|right)(?:_repeater|_pillar)?))*$"#, options: .caseInsensitive)
+    /// 只有一串编号的：下载工具、聊天软件改的名。还没起名的、剪辑软件默认的也算：Untitled、未命名、序列 01、1月1日
+    private static let code = try! NSRegularExpression(pattern: #"^(?:(?:\d_)?\d{10,}|[0-9a-f]{16,}|(?:\d{4}-\d{2}-\d{2}_|\d{9,12}_{1,2}|copy_)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:-main|-overlay)?|untitled|my movie|未命名|无标题|無標題|我的影片|(?:sequence|序列|timeline|时间线|時間軸|合成) ?\d{1,3}|\d{1,2}月\d{1,2}日)(?:[ _~-]?\(?\d{1,3}\)?)?$"#, options: .caseInsensitive)
+    /// 日期和时间都写着的
+    private static let moment = try! NSRegularExpression(pattern: #"\d{8}[ _-]?\d{6}|\d{4}([-.])\d{2}\1\d{2}[ _-]+(?:at )?\d{2}[.:_-]\d{2}"#, options: .caseInsensitive)
+    /// 手机自己也会写在名字里的规格：VID_20240101_120000_4K
+    private static let shot: Set<String> = ["720p", "1080p", "2160p", "4320p", "4K", "8K", "HDR", "HDR10", "HDR10PLUS", "HDR10+", "SDR", "HEVC", "H265", "H264", "AVC", "60FPS", "120FPS"]
+
+    private static func fits(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+
+    /// 这个文件的名字是手机、相机、录屏、聊天软件自己起的
+    static func isCamera(_ name: String) -> Bool {
+        let s = stem(name), e = ext(name)
+        // 摄像机的 AVCHD：00001.MTS（蓝光里的是 m2ts）
+        if e == "mts", s.count == 5, s.allSatisfy(\.isNumber) { return true }
+        guard fits(camera, s) else { return false }
+        // 手机、相机不存成这几种：「Sam_2017.mkv」是片子。录屏软件存成 mkv 的，时间写得清清楚楚
+        return !["mkv", "iso", "ts", "m2ts", "vob", "rm", "rmvb"].contains(e) || e == "mkv" && fits(moment, s)
+    }
+
+    /// 名字不是人起的，是哪一种：设备起的；只有一个时间；只有一串编号；别的字后面跟着日期和时间（游戏录像、会议录像，也可能是录下来的节目）；
+    /// 什么都没说的 mov（「Video.mov」，看放在哪儿）。人起的是 nil
+    enum Auto: Sendable { case camera, time, code, dated, plain }
+    /// specs：名字里写着的规格。写着「BluRay」「x265」的是片子；手机自己也会写「4K」「HDR」
+    static func auto(_ name: String, _ specs: [String]) -> Auto? {
+        let phone = specs.allSatisfy { shot.contains($0.uppercased()) || shot.contains($0) }
+        if phone, isCamera(name) { return .camera }
+        let s = stem(name)
+        if phone, fits(stamp, s) { return .time }
+        guard specs.isEmpty else { return nil }
+        if fits(code, s) { return .code }
+        return !broadcast.contains(ext(name)) && fits(moment, s) ? .dated : nil
+    }
+    /// 录电视的存成这几种
+    private static let broadcast: Set<String> = ["ts", "tp", "trp", "m2t", "wtv"]
+
+    /// 家里的：1 是「家庭」「宝宝」「旅行」这种，放在影视分类里就是题材；2 是「家庭录像」「相册」「DCIM」这种，都是自己拍的
+    private static let homely: [String: Int] = {
+        var t: [String: Int] = [:]
+        for w in ("家庭 家人 我家 宝宝 寶寶 孩子 亲子 親子 私人 个人 個人 旅行 旅游 旅遊 出游 生活 日常 纪念 家族 子供 思い出 가족 여행 추억 "
+            + "family private personal travel trips trip vacation vacations").split(separator: " ") { t[String(w)] = 1 }
+        for w in ("家庭录像 家庭錄像 家庭录影 家庭錄影 家庭视频 家庭視頻 家庭影像 家庭影片 家庭电影 家庭電影 家庭相册 录屏 錄屏 自拍 手机 手機 相机 相機 相册 相簿 照片 写真 사진 微信 手机备份 手机视频 手机录像 手机相册 相机备份 "
+            + "homemovies homemovie homevideos homevideo familyvideos familyvideo photos photo photolibrary pictures camera cameraroll camerauploads dcim iphone phone screenrecordings screenrecording screenrecords wechat whatsapp").split(separator: " ") { t[String(w)] = 2 }
+        return t
+    }()
+    /// 说的是影视，只是没说是电影还是剧集
+    private static let media: Set<String> = ["影视", "影視", "影音", "影院", "电影院", "電影院", "家庭影院", "片库", "影库", "动漫", "動漫", "动画", "動畫", "动画片", "動畫片", "动漫片", "国漫", "日漫", "美漫", "纪录片", "紀錄片", "记录片", "纪录",
+                                             "アニメ", "映画", "ドラマ", "드라마", "영화", "애니", "애니메이션", "anime", "animes", "animation", "animations", "cartoon", "cartoons", "documentary", "documentaries", "docs", "docu", "plex", "emby", "jellyfin"]
+    /// 电影、自己拍的都有这么叫的：繁体 Windows 的视频文件夹叫「影片」，Mac、安卓的叫 Movies
+    private static let vague: Set<String> = ["影片", "我的影片", "movie", "movies", "mymovies", "film", "films"]
+
     private static let systemNames: Set<String> = ["@eadir", "@recycle", "@recently-snapshot", "@tmp", "@sharebin", "#recycle", "#snapshot", "$recycle.bin",
                                                    "recycler", "system volume information", "lost+found", "__macosx", "found.000", "thumbs.db"]
     private static let extraNames: Set<String> = [
@@ -141,6 +218,14 @@ enum ExternalNaming {
     static func isExtraFolder(_ name: String, besideVideos: Bool) -> Bool {
         let n = bare(name)
         return extraNames.contains(n) || besideVideos && besideNames.contains(n)
+    }
+
+    /// 「婚礼花絮.mp4」：除了「花絮」还写着别的。光写「花絮」的、预告片不算
+    private static func isKeepsake(_ name: String) -> Bool {
+        var t = stem(name)
+        guard let w = ["花絮", "片花", "样片", "樣片"].first(where: { t.contains($0) }), !["mkv", "ts", "m2ts", "iso", "rmvb"].contains(ext(name)) else { return false }
+        t = t.replacingOccurrences(of: w, with: "")
+        return t.unicodeScalars.filter { isCJK($0.value) }.count > 1
     }
 
     static func isSubtitleFolder(_ name: String) -> Bool { subtitleNames.contains(bare(name)) }
@@ -589,7 +674,7 @@ enum ExternalNaming {
                     m += at(m + 1, hi) == 0x70 ? 2 : 1
                     if let e = digits(&m, hi, 4) { return (.episode(season: n, from: e, to: more(&m, hi, e), weak: false), m) }
                 }
-                guard len <= 2, !isAlnum(at(k, hi)) else { return nil }
+                guard len <= 2 || i == 0 && k == hi && (1950...latest).contains(n), !isAlnum(at(k, hi)) else { return nil }
                 if Self.isDash(at(k, hi)) || at(k, hi) == 0x7E {
                     m = k + 1
                     if at(m, hi) == 0x73 { m += 1 }
@@ -601,7 +686,7 @@ enum ExternalNaming {
                 guard var m = has(w, i, hi) else { continue }
                 if at(m, hi) == 0x73 { m += 1 }
                 skip(&m, hi)
-                guard let n = digits(&m, hi, 2), !isAlnum(at(m, hi)) else { return nil }
+                guard let n = digits(&m, hi, 4), n < 100 || i == 0 && m == hi && (1950...latest).contains(n), !isAlnum(at(m, hi)) else { return nil }
                 k = m
                 skip(&m, hi)
                 if let e = has("episode", m, hi) ?? has("ep", m, hi) ?? has("e", m, hi) {
@@ -650,7 +735,66 @@ enum ExternalNaming {
             return last
         }
 
+        /// 日期后面跟着的时间（「2023-05-06 19-00-00」「.22-00」）：一起算日期的，不是第几集
+        private func clock(_ k: Int, _ hi: Int, _ day: Int) -> Int {
+            var m = k
+            while m < hi, m - k < 3, Self.gap(low[m]) { m += 1 }
+            let from = m
+            guard from > k, let h = digits(&m, hi, 6) else { return k }
+            func ends(_ m: Int) -> Bool { !isAlnum(at(m, hi)) && !(m < hi && isCJK(low[m])) }
+            switch m - from {
+            case 2 where h < 24: break
+            // 「2023-05-06 8-00」
+            case 1 where low[from - 1] == 32: break
+            // 连着写的：「20230506 1900」「20230506_193015」
+            // 「20221231 2022-2023」「20230506.2023」写的是年份
+            case 4: return h / 100 < 24 && h % 100 < 60 && ends(m) && h != day / 10_000 ? m : k
+            case 6: return h / 10_000 < 24 && h / 100 % 100 < 60 && h % 100 < 60 && ends(m) ? m : k
+            default: return k
+            }
+            let sep = at(m, hi)
+            guard sep == 45 || sep == 46 || sep == 58 || sep == 95 else { return k }
+            m += 1
+            let to = m
+            guard let n = digits(&m, hi, 2), m - to == 2, n < 60 else { return k }
+            if at(m, hi) == sep { var x = m + 1; if let c = digits(&x, hi, 2), x == m + 3, c < 60 { m = x } }
+            // 「2023-05-06 - 01-02」「2023.05.06.01-02」：第 1 到 2 集，不是一点零二分
+            if sep == 45, m - to == 2, n > h, n - h <= 3, from - k == 3 || at(k - 3, hi) == 46 { return k }
+            // 「2023.05.06-05.13」：从哪天到哪天
+            if sep == 46, from - k == 1, low[k] == 45, at(k - 3, hi) == 46, (1...12).contains(h), (1...14).contains((h - day / 100 % 100) * 30 + n - day % 100) { return k }
+            return ends(m) ? m : k
+        }
+
+        /// 日期后面的时间，写成「19:00」「12:30:45」
+        private func hour(_ lo: Int, _ hi: Int) -> String? {
+            var k = lo, runs = 0
+            if hi - lo >= 8, low[lo..<(lo + 8)].allSatisfy(ExternalNaming.isDigit) { k = lo + 8 } else {
+                while k < hi, runs < 3 {
+                    while k < hi, ExternalNaming.isDigit(low[k]) { k += 1 }
+                    runs += 1
+                    if runs < 3 { while k < hi, !ExternalNaming.isDigit(low[k]) { k += 1 } }
+                }
+            }
+            var d = Array(text(k, hi).filter { ("0"..."9").contains($0) })
+            if d.count % 2 == 1 { d.insert("0", at: 0) }
+            guard d.count == 4 || d.count == 6 else { return nil }
+            let t = String(d[0...1]) + ":" + String(d[2...3])
+            return d.count == 4 || d[4] == "0" && d[5] == "0" ? t : t + ":" + String(d[4...5])
+        }
+
+        /// 日期和时间连着写的十四位、十二位：「今日说法_CCTV1_20230506123800」
+        private func moment(_ i: Int, _ hi: Int) -> (Int, Int)? {
+            var n = i
+            while n < hi, isDigit(low[n]) { n += 1 }
+            guard i > 0, n - i == 14 || n - i == 12, !isAlnum(at(n, hi)) else { return nil }
+            func two(_ k: Int) -> Int { Int(low[i + k] - 48) * 10 + Int(low[i + k + 1] - 48) }
+            let y = two(0) * 100 + two(2)
+            guard (1990...latest).contains(y), (1...12).contains(two(4)), (1...31).contains(two(6)), two(8) < 24, two(10) < 60, n - i == 12 || two(12) < 60 else { return nil }
+            return (y * 10000 + two(4) * 100 + two(6), n)
+        }
+
         private func markDigit(_ i: Int, _ hi: Int) -> (Atom.Kind, Int)? {
+            if let (day, end) = moment(i, hi) { return (.date(day), end) }
             var k = i
             // 日期：2023.05.06、20230506、2023年5月6日
             if var y = digits(&k, hi, 8) {
@@ -658,7 +802,7 @@ enum ExternalNaming {
                 if len == 8 {
                     let m = y / 100 % 100, d = y % 100
                     y /= 10000
-                    return !isAlnum(at(k, hi)) && (1950...latest).contains(y) && (1...12).contains(m) && (1...31).contains(d) ? (.date(y * 10000 + m * 100 + d), k) : nil
+                    return !isAlnum(at(k, hi)) && (1950...latest).contains(y) && (1...12).contains(m) && (1...31).contains(d) ? (.date(y * 10000 + m * 100 + d), clock(k, hi, y * 10000 + m * 100 + d)) : nil
                 }
                 if len == 4, (1950...latest).contains(y) {
                     var m = k
@@ -672,7 +816,7 @@ enum ExternalNaming {
                             let to = m
                             if b == a || b == 0x6708, let d = digits(&m, hi, 2), (1...31).contains(d), a == 0x5E74 || m - to == 2, !isAlnum(at(m, hi)) {
                                 if at(m, hi) == 0x65E5 { m += 1 }
-                                return (.date(y * 10000 + mon * 100 + d), m)
+                                return (.date(y * 10000 + mon * 100 + d), clock(m, hi, y * 10000 + mon * 100 + d))
                             }
                         }
                     }
@@ -808,7 +952,7 @@ enum ExternalNaming {
                 if Self.isDash(at(lo + 1, hi)), lo + 2 < hi, isInitial(lo, lo + 2) { return word(lo + 2, hi, box, id) }
                 // 满江红2023
                 k = hi - 4
-                if k > lo, isCJK(low[k - 1]), let n = digits(&k, hi, 4), k == hi, (1950...latest).contains(n) { word(lo, hi - 4, box, id); add(.year(n), hi - 4, hi); return }
+                if k > lo, isCJK(low[k - 1]), k < 2 || hasCJK("回答", k - 2, hi) == nil, let n = digits(&k, hi, 4), k == hi, (1950...latest).contains(n) { word(lo, hi - 4, box, id); add(.year(n), hi - 4, hi); return }
                 if holds("新番", lo, hi) || holds("www", lo, hi) { return add(.junk, lo, hi) }
             } else if s == "www" { return add(.junk, lo, hi) }
             add(.word, lo, hi)
@@ -1098,7 +1242,11 @@ enum ExternalNaming {
                 switch a.kind {
                 case .season(let n): season = season ?? n
                 case .span: r.span = true
-                case .date(let d): if r.date == nil { r.date = d; r.subtitle = subtitle(after: a.hi) }
+                case .date(let d) where r.date == nil:
+                    r.date = d
+                    r.clock = hour(a.lo, a.hi)
+                    r.timed = r.clock != nil && !low[(a.hi - 4)..<a.hi].allSatisfy(ExternalNaming.isDigit)
+                    r.subtitle = subtitle(after: a.hi, lens: r.clock != nil)
                 case .special(let n):
                     if r.parsed.episode == nil { r.parsed.season = 0; r.parsed.episode = n; r.sure = .yes; end = a.hi; r.label = String(lower(a.lo, a.hi).filter { !$0.isNumber && $0 != " " }) }
                 case .episode(let s, let n, let to, let weak) where r.parsed.episode == nil && r.label == nil:
@@ -1171,7 +1319,7 @@ enum ExternalNaming {
                 trim(&rest)
                 r.tail = Reading.Run(number: n, title: phrase(rest), padded: padded)
                 if padded, !bond(l), r.parsed.year == nil { r.parsed.episode = n; r.parsed.episodeEnd = to; r.sure = .guess; body = rest; return }
-            } else if let (n, cut) = glued(l) {
+            } else if let (n, cut) = glued(l, latin: !isNative(l) && texts.contains(where: isNative)), !["cd", "disc", "disk", "dvd"].contains(where: { lower(atoms[l].lo, cut).hasSuffix($0) }) {
                 let rest = body.filter { $0 != l }
                 let t = [phrase(rest), text(atoms[l].lo, cut)].filter { !$0.isEmpty }.joined(separator: " ")
                 r.tail = Reading.Run(number: n, title: t, padded: low[cut] == 48 && atoms[l].hi - cut > 1)
@@ -1189,29 +1337,30 @@ enum ExternalNaming {
         }
 
         /// 汉字后面直接跟着的数字：「庆余年12」
-        private func glued(_ i: Int) -> (Int, Int)? {
+        private func glued(_ i: Int, latin: Bool = false) -> (Int, Int)? {
             guard atoms[i].kind == .word else { return nil }
             var cut = atoms[i].hi
             while cut > atoms[i].lo, isDigit(low[cut - 1]) { cut -= 1 }
-            guard cut > atoms[i].lo, cut < atoms[i].hi, isCJK(low[cut - 1]) else { return nil }
+            guard cut > atoms[i].lo, cut < atoms[i].hi, isCJK(low[cut - 1]) || latin && cut - atoms[i].lo >= 3 && isLetter(low[cut - 1]) && isLetter(low[cut - 2]) else { return nil }
             var k = cut
             guard let n = digits(&k, atoms[i].hi, 4), !(atoms[i].hi - cut == 4 && (1900...latest).contains(n)) else { return nil }
             return (n, cut)
         }
 
         /// 集号后面那一截，到规格为止
-        private func subtitle(after end: Int) -> String? {
+        /// lens：前面是几点几分，横杠后面写的是哪个镜头（front、left_repeater），不是发布组
+        private func subtitle(after end: Int, lens: Bool = false) -> String? {
             var l: [Int] = []
             for i in atoms.indices where atoms[i].lo >= end {
                 if atoms[i].kind == .junk || atoms[i].kind == .dash && l.isEmpty { continue }
                 guard atoms[i].box == 0, atoms[i].isText || atoms[i].kind == .loose || atoms[i].kind == .dash || atoms[i].kind == .aka else { break }
                 // S01E05-GRP：发布组
-                if l.isEmpty, Self.isDash(low[atoms[i].lo]) { return nil }
+                if l.isEmpty, !lens, Self.isDash(low[atoms[i].lo]) { return nil }
                 l.append(i)
             }
             if let e = l.last, case .year = atoms[e].kind { l.removeLast() }
             trim(&l)
-            let t = phrase(l)
+            let t = ExternalNaming.trimmed(phrase(l), lens ? "-_ " : "")
             return t.isEmpty || t.allSatisfy(\.isNumber) || t.count > 80 ? nil : t
         }
 
@@ -1400,6 +1549,8 @@ enum ExternalNaming {
                     if rest.isEmpty, i + 1 < atoms.count, case .number(let v, _) = atoms[i + 1].kind, v < 10 { n = h + String(v) }
                     else if rest.count == 1, let c = rest.utf8.first, c >= 49, c <= 57 { n = w }
                 }
+                // 「The.Wire.S01.D02.1080p.BluRay」
+                if n == nil, i > 0, w.utf8.count == 3, w.hasPrefix("d"), let v = Int(w.dropFirst()), v > 0, case .season = atoms[i - 1].kind { n = "disc" + String(v) }
                 guard let n, n != "dvd5", n != "dvd9" else { continue }
                 let alone = ExternalNaming.bare(r.parsed.title) == n || r.parsed.title.isEmpty
                 if alone { r.part = n; r.blank = true; r.sure = .no; r.parsed.episode = nil }
@@ -1418,8 +1569,8 @@ enum ExternalNaming {
 extension ExternalNaming {
     /// entries：只看文件（影片和字幕）；roots：选中的那几个文件夹（解码过的路径）。
     /// 知道大小、又比 minimumSize 小的影片不收（样片、广告）
-    static func build(_ entries: [WebDAVClient.Entry], roots: [String], minimumSize: Int64 = 20_000_000) -> (movies: [ExternalMovie], shows: [ExternalShow]) {
-        var b = Builder(roots: roots)
+    static func build(_ entries: [WebDAVClient.Entry], roots: [String], minimumSize: Int64 = 20_000_000, picked: Bool = false) -> (movies: [ExternalMovie], shows: [ExternalShow]) {
+        var b = Builder(roots: roots, picked: picked)
         // 编号和片名有几处看谁在前面：自己排好，给的次序乱着也收出一样的
         b.load(entries.sorted { $0.path < $1.path }, minimumSize)
         b.place()
@@ -1550,6 +1701,34 @@ extension ExternalNaming {
         return hint == 3 ? 1 : hint
     }
 
+    /// 「上册」「下卷」「中篇」：一部里的哪一截
+    private static func third(_ name: String) -> String? {
+        let t = trimmed(name, " ._-")
+        guard t.count == 2, let c = t.first, "上中下".contains(c), let k = t.last, "册冊卷篇".contains(k) else { return nil }
+        return String(c)
+    }
+
+    /// 整个名字只说了是第几章、第几部的文件夹：「第一章」「第二部」「第03讲」「Chapter 4」。自己不是片名
+    private static func nth(_ name: String) -> Int? {
+        guard name.utf8.count <= 24 else { return nil }
+        var t = trimmed(name.lowercased(), " ._-")[...]
+        if t.hasPrefix("第") {
+            t = t.dropFirst().drop { $0 == " " }
+            guard let w = ["部分", "部", "章节", "章節", "章", "节", "節", "讲", "講", "课时", "課時", "课", "課", "单元", "單元", "阶段", "階段", "模块", "模塊", "篇", "卷", "册", "冊", "周", "週"].first(where: { t.hasSuffix($0) }) else { return nil }
+            t = t.dropLast(w.count)
+        } else {
+            guard let w = ["chapter", "unit", "module", "section", "volume", "book", "stage", "level", "week", "lesson"].first(where: { t.hasPrefix($0) }) else { return nil }
+            t = t.dropFirst(w.count)
+        }
+        let n = t.trimmingCharacters(in: CharacterSet(charactersIn: " ._-"))
+        if (1...3).contains(n.utf8.count), n.utf8.allSatisfy({ (48...57).contains($0) }) { return Int(n) }
+        let digits: [Character: Int] = ["一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9]
+        guard (1...3).contains(n.count), n.allSatisfy({ digits[$0] != nil || $0 == "十" }) else { return nil }
+        guard let ten = n.firstIndex(of: "十") else { return n.count == 1 ? digits[n[n.startIndex]] : nil }
+        let a = n[..<ten], b = n[n.index(after: ten)...]
+        return (a.isEmpty ? 1 : a.first.flatMap { digits[$0] } ?? 0) * 10 + (b.first.flatMap { digits[$0] } ?? 0)
+    }
+
     private static let packs = ["合集", "合輯", "合辑", "系列", "部曲", "collection", "trilogy", "anthology", "duology", "quadrilogy", "tetralogy", "saga", "boxset", "box set"]
 
     private static func isPack(_ name: String) -> Bool {
@@ -1584,6 +1763,8 @@ extension ExternalNaming {
         var inside: Bool
         /// 花絮、字幕、系统文件夹：里面的影片不收
         var skip = false
+        /// 不收是因为叫「花絮」「Extras」「Screenshots」
+        var bonus = false
         var reading: Reading
         var kind: Kind
         /// 分类说了是电影 / 剧集（近的算数）
@@ -1599,8 +1780,18 @@ extension ExternalNaming {
         var label: String?
         /// 直接写着季的那个文件夹的年份
         var seasonYear: Int?
+        /// 季是照「第一章」「第二部」数的（nth），没有真的写着第几季
+        var chapter = false
         /// 下面有「Season 1」这样的文件夹
         var hasSeasons = false
+        /// 家里的（见 homely）：自己是，或者在它下面。放在影视分类里的「家庭」「日常」是题材、是片名，不算；它下面又有影视分类的，从那一层起也不算
+        var home = 0
+        /// 在影视分类里：「电影」「剧集」「动漫」「纪录片」「影视」……
+        var media = false
+        /// 分类写的是「影片」「Movies」「Films」：电影、自己拍的都有这么放的
+        var vague = false
+        /// 上面最近的、只写着年份月份的那一层：「相册/2022/春节」「新番/2023年4月/鬼灭之刃」
+        var when = ""
         /// 下面带季号的文件夹各叫什么：「The.Last.of.Us.S01」「The.Last.of.Us.S02」
         var kids: [String: Int] = [:]
         var videos: [Int] = []
@@ -1629,15 +1820,43 @@ extension ExternalNaming {
         var title: String?
         /// 不听文件夹的
         var fixed = false
+        /// title 是拿文件名顶上的（20240101.mp4），不是片名
+        var filler = false
+        /// 名字不是人起的
+        var auto: Auto?
         var part: String?
     }
 
     private struct Builder {
         private let roots: Set<String>
+        /// roots 是人在「文件」里一个个挑中的，不是整个共享
+        private let picked: Bool
         var folders: [Folder] = []
         var items: [Item] = []
         private var index: [String: Int] = [:]
         private var drafts: [Draft] = []
+        /// 每个片名文件夹下面一共几个影片、几个的名字不是人起的
+        private var crowd: [Int: (all: Int, raw: Int)] = [:]
+        /// 里面有手机、相机起名的影片的片名文件夹
+        private var cameras: Set<Int> = []
+        /// 「婚礼花絮」「年会片花」：旁边没有片子的是自己拍的，也收
+        private var keepsakes: [(entry: Entry, at: Int)] = []
+        /// 8 集以上、集号连得上、大小差不多的文件夹：看得出是剧（自己拍的一段长一段短）。
+        /// 上面还有别的名字的不算：「张宇/基础班」「汤家凤/基础班」是两门课
+        private var serial: [Int: Bool] = [:]
+        private mutating func weigh() {
+            for d in folders.indices where folders[d].videos.count >= 8 && folders[d].home == 0 && !folders[d].chapter {
+                guard let t = shelfTitle(d), ExternalNaming.nth(folders[t].name) == nil else { continue }
+                var p = folders[t].up
+                while p >= 0, folders[p].inside, folders[p].kind != .titled { p = folders[p].up }
+                if p >= 0, folders[p].inside { continue }
+                let l = folders[d].videos.filter { items[$0].role == .episode && items[$0].number != nil && items[$0].auto == nil }
+                let ns = Set(l.compactMap { items[$0].number }), sizes = l.compactMap { items[$0].entry.size }.sorted()
+                guard ns.count >= 8, let a = ns.min(), let b = ns.max(), Double(ns.count) >= 0.7 * Double(b - a + 1), sizes.count == l.count else { continue }
+                let mid = sizes[sizes.count / 2]
+                serial[d] = Double(sizes.filter { $0 >= mid / 2 && $0 <= mid * 2 }.count) >= 0.85 * Double(sizes.count)
+            }
+        }
 
         /// 一部剧
         private struct Draft {
@@ -1649,12 +1868,25 @@ extension ExternalNaming {
             var imdb: String?
             /// 剧自己的文件夹。散放在分类里的没有
             var homes: Set<Int> = []
+            /// 没有片名，拿文件夹的名字顶上的（ExternalShow.bare）
+            var bare = false
             var loose = false
             var items: [Int] = []
             var seasons: Set<Int> = []
+            /// 放在哪一年下面（Folder.when）
+            var when: Set<String> = []
+            /// 写明了第几季
+            var fixed = false
+            /// 按年份分了季
+            var yearly = false
+            /// 和同名的别的分开了，名字还分不清（tellApart）
+            var split = false
+            /// 文件夹叫「庆余年2」、里面的文件只写「庆余年 01」：第 2 季
+            var nth: Int?
         }
 
-        init(roots: [String]) {
+        init(roots: [String], picked: Bool) {
+            self.picked = picked
             self.roots = Set(roots.map { r in
                 var p = r.precomposedStringWithCanonicalMapping
                 while p.hasSuffix("/") { p.removeLast() }
@@ -1670,11 +1902,16 @@ extension ExternalNaming {
                 if ExternalNaming.isSubtitle(e.name) { folders[folder(String(e.path[..<cut]))].subs.append(e); continue }
                 guard ExternalNaming.isVideo(e.name), e.size.map({ $0 >= (ExternalNaming.isImage(e.name) ? max(minimumSize, ExternalNaming.imageSize) : minimumSize) }) ?? true else { continue }
                 let r = ExternalNaming.read(e.name)
-                if r.extra { continue }
                 let at = folder(String(e.path[..<cut]))
-                if folders[at].skip { continue }
+                if folders[at].skip {
+                    guard folders[at].bonus, ExternalNaming.isCamera(e.name) else { continue }
+                    folders[at].skip = false
+                }
+                if r.extra { if ExternalNaming.isKeepsake(e.name) { keepsakes.append((e, at)) }; continue }
                 folders[at].videos.append(items.count)
-                items.append(Item(entry: e, at: at, reading: r, names: r.names, part: r.part))
+                // 「Video.mov」：苹果的 App 分享出来都叫这个。片子不会存成 mov
+                let shared = r.blank && r.specs.isEmpty && ["mov", "3gp", "3g2"].contains(ExternalNaming.ext(e.name))
+                items.append(Item(entry: e, at: at, reading: r, names: r.names, auto: ExternalNaming.auto(e.name, r.specs) ?? (shared ? .plain : nil), part: r.part))
             }
         }
 
@@ -1689,8 +1926,12 @@ extension ExternalNaming {
             let title = r.parsed.title
             let shelf = ExternalNaming.shelf(name)
             f.hint = shelf ?? 0
-            f.skip = inside && (up >= 0 && folders[up].skip || ExternalNaming.isSystem(name) || ExternalNaming.isExtraFolder(name, besideVideos: false) || ExternalNaming.isSubtitleFolder(name))
-            if title.isEmpty {
+            // 摄像机的卡里也有 BDMV，不是蓝光
+            let word = ExternalNaming.bare(name), card = up >= 0 && word == "bdmv" && ExternalNaming.bare(folders[up].name) == "avchd"
+            f.skip = inside && (up >= 0 && folders[up].skip || ExternalNaming.isSystem(name) || !card && ExternalNaming.isExtraFolder(name, besideVideos: false) || ExternalNaming.isSubtitleFolder(name))
+            f.bonus = f.skip && !card && !(up >= 0 && folders[up].skip) && !ExternalNaming.isSystem(name) && !ExternalNaming.isSubtitleFolder(name)
+            if ["avchd", "bdmv", "stream", "private", "m4root"].contains(word) { f.kind = .plain }
+            else if title.isEmpty {
                 f.kind = r.parsed.season != nil || r.span ? .season : .plain
                 // 「老友记/1/01.mkv」：只写了个数字的，上面是片名就当第几季
                 if f.kind == .plain, let n = r.parsed.episode, r.parsed.episodeEnd == nil, n > 0, n <= 40, up >= 0, folders[up].kind == .titled, !folders[up].pack {
@@ -1719,10 +1960,11 @@ extension ExternalNaming {
             // 旁边就是影片的「Shorts」「Other」也是花絮
             for i in folders.indices where folders[i].inside && folders[i].up >= 0 {
                 let u = folders[folders[i].up]
-                if u.skip || ExternalNaming.isExtraFolder(folders[i].name, besideVideos: true) && u.videos.contains(where: { !ExternalNaming.isImage(items[$0].entry.name) }) { folders[i].skip = true; folders[i].videos = [] }
+                if u.skip || ExternalNaming.isExtraFolder(folders[i].name, besideVideos: true) && u.videos.contains(where: { !ExternalNaming.isImage(items[$0].entry.name) }) && !(!folders[i].videos.isEmpty && folders[i].videos.allSatisfy { items[$0].auto != nil }) { folders[i].skip = true; folders[i].videos = [] }
             }
             let kept = Set(folders.flatMap(\.videos))
             if kept.count < items.count { for i in items.indices where !kept.contains(i) { items[i].role = .skip } }
+            chapters()
             for i in folders.indices {
                 var p = folders[i].up
                 while p >= 0, folders[p].kind == .plain { p = folders[p].up }
@@ -1733,12 +1975,20 @@ extension ExternalNaming {
             for i in folders.indices {
                 let u = folders[i].up
                 let above = u >= 0 ? folders[u] : nil
-                if folders[i].hint == 0 { folders[i].hint = above?.hint ?? 0 }
+                let word = ExternalNaming.bare(folders[i].name), own = ExternalNaming.homely[word] ?? 0
+                if folders[i].hint == 0 { folders[i].hint = above?.hint ?? 0; folders[i].vague = above?.vague ?? false }
+                else { folders[i].vague = own > 0 || ExternalNaming.vague.contains(word) }
+                let shelf = own == 0 && (ExternalNaming.media.contains(word) || folders[i].hint != 0 && !folders[i].vague && ExternalNaming.shelf(folders[i].name) ?? 0 != 0)
+                folders[i].media = shelf || above?.media ?? false
+                folders[i].home = shelf ? 0 : above?.media ?? false ? above?.home ?? 0 : max(above?.home ?? 0, own)
+                let when = Self.when(folders[i].name)
+                folders[i].when = when.isEmpty ? above?.when ?? "" : when
                 let r = folders[i].reading
                 switch folders[i].kind {
                 case .plain:
                     folders[i].title = above?.title ?? -1
                     folders[i].season = above?.season
+                    folders[i].chapter = above?.chapter ?? false
                     folders[i].label = above?.label
                     folders[i].seasonYear = above?.seasonYear
                     folders[i].apart = above?.apart ?? false || ExternalNaming.shelf(folders[i].name).map { $0 != 0 } ?? false
@@ -1772,10 +2022,146 @@ extension ExternalNaming {
                     }
                 }
             }
+            for i in items.indices where items[i].auto == .camera { if let t = shelfTitle(items[i].at) { cameras.insert(t) } }
+            for (e, at) in keepsakes {
+                let f = folders[at]
+                // 旁边有写着第几集、写着规格的：是片子的花絮
+                guard !f.skip, !f.media, f.hint == 0 || f.vague, f.title < 0 || !styled(f.title), !folders[at].videos.contains(where: { let r = items[$0].reading; return r.sure != .no || !r.specs.isEmpty || r.parsed.year != nil || released($0) }) else { continue }
+                var r = Reading()
+                r.parsed.title = ExternalNaming.stem(e.name)
+                folders[at].videos.append(items.count)
+                items.append(Item(entry: e, at: at, reading: r, names: r.names, title: r.parsed.title, filler: true, auto: .plain))
+            }
+        }
+
+        /// 「三国演义/第一部」「数学/第一章」：各从头数起的，是上面那一部的第几季；里面再分的节、集号接着往后数的，是一季里的一截。
+        /// 「指环王/第一部/指环王1.mkv」不是：一层里没有几集
+        private mutating func chapters() {
+            for i in folders.indices where folders[i].inside && folders[i].kind == .titled && folders[i].videos.count > 1 && folders[i].up >= 0 && folders[folders[i].up].kind == .titled && !folders[folders[i].up].pack {
+                guard let part = ExternalNaming.third(folders[i].name) else { continue }
+                folders[i].kind = .plain
+                folders[i].names = []
+                folders[i].reading.parsed.title = ""
+                folders[i].reading.part = part
+            }
+            var nth: [(i: Int, n: Int)] = []
+            for i in folders.indices where folders[i].inside && folders[i].kind == .titled { if let n = ExternalNaming.nth(folders[i].name), n > 0 { nth.append((i, n)) } }
+            guard !nth.isEmpty else { return }
+            func number(_ i: Int) -> Int? { let r = items[i].reading; return r.parsed.episode ?? r.tail?.number ?? r.head?.number ?? r.date }
+            var under = folders.map { f in f.videos.compactMap(number) }
+            for i in folders.indices.reversed() where folders[i].up >= 0 && !under[i].isEmpty { under[folders[i].up] += under[i] }
+            // 「第一部」1 到 8 集、「第二部」接着 9 到 16 集：还是一季
+            var whole: [Int: Bool] = [:]
+            for (u, l) in Dictionary(grouping: nth, by: { folders[$0.i].up }) where l.count > 1 { let all = l.flatMap { under[$0.i] }; whole[u] = Set(all).count == all.count }
+            for (i, n) in nth where under[i].count > 1 {
+                let u = folders[i].up
+                guard u >= 0, !folders[u].pack, folders[u].inside || roots.contains(folders[u].path) else { continue }
+                var shelf = u
+                while shelf >= 0, folders[shelf].hint == 0 { shelf = folders[shelf].up }
+                guard folders[u].chapter || folders[u].kind == .titled && (shelf < 0 || folders[shelf].hint != 1) else { continue }
+                folders[i].reading.parsed.title = ""
+                folders[i].reading.original = nil
+                folders[i].names = []
+                if folders[u].chapter || whole[u] == true { folders[i].kind = .plain; folders[i].reading.part = "nth" + String(n) }
+                else { folders[i].kind = .season; folders[i].reading.parsed.season = n }
+                folders[i].chapter = true
+            }
+        }
+
+        /// 只写了一个年份的
+        private static func isYear(_ w: String) -> Bool { w.utf8.count == 4 }
+        /// 名字只说了是哪一年、哪几个月的文件夹：「2022」「2023年4月」「2023.04新番」「[2023 Spring]」→「2022」「2023-04」。不是的回空
+        private static func when(_ name: String) -> String {
+            let s = ExternalNaming.trimmed(name.lowercased(), " ()[]（）【】「」")
+            guard let c = s.utf8.first, (48...57).contains(c) || c == 0x77 || c == 0x73 || c == 0x61 || c == 0x66 else { return "" }
+            // 排好先后的：写着「春夏」的每次都当成春天
+            let seasons = [("winter", 1), ("spring", 4), ("summer", 7), ("autumn", 10), ("fall", 10)]
+            // 「Winter 2023」
+            if !(48...57).contains(c) {
+                guard let (w, m) = seasons.first(where: { s.hasPrefix($0.0) }) else { return "" }
+                let y = ExternalNaming.trimmed(String(s.dropFirst(w.count)), " ._-")
+                return y.utf8.count == 4 && Int(y).map { (1900...2100).contains($0) } == true ? y + (m < 10 ? "-0" : "-") + String(m) : ""
+            }
+            guard s.range(of: #"^(?:19|20)\d{2}(?!\d)[\d年月日第一二三四季度春夏秋冬上下半q._ -]*(?:winter|spring|summer|autumn|fall)?[ ._-]*(?:新番|番剧|番劇|番|动漫|動漫|动画|動畫|综艺|綜藝|节目|節目|剧集|劇集|电视剧|電視劇|赛季|賽季|年度|全年|播出)?$"#, options: .regularExpression) != nil else { return "" }
+            let y = String(s.prefix(4)), rest = String(s.dropFirst(4)), numbers = rest.split { !$0.isASCII || !$0.isNumber }.map(String.init)
+            var m = numbers.first.flatMap { $0.utf8.count <= 2 ? Int($0) : nil } ?? 0
+            if rest.contains("q") || rest.contains("季度") { m = (1...4).contains(m) ? m * 3 - 2 : [("一", 1), ("二", 4), ("三", 7), ("四", 10)].first { rest.contains($0.0) }?.1 ?? 0 }
+            // 「冬季番」是一月的
+            else if m == 0 { m = ([("冬", 1), ("春", 4), ("夏", 7), ("秋", 10), ("上半", 1), ("下半", 7)] + seasons).first { rest.contains($0.0) }?.1 ?? 0 }
+            guard (1...12).contains(m) else { return numbers.isEmpty ? y : y + "~" + numbers.joined(separator: "-") }
+            let d = numbers.count > 1 ? Int(numbers[1]) ?? 0 : 0
+            return y + (m < 10 ? "-0" : "-") + String(m) + ((1...31).contains(d) ? (d < 10 ? "-0" : "-") + String(d) : "")
         }
 
         /// 有一个名字一样
         private static func alike(_ a: [String], _ b: [String]) -> Bool { a.contains { !$0.isEmpty && b.contains($0) } }
+
+        /// 有一个名字一样的两份，是不是一部。同一种文字的名字要对得上（有一个一样，或者一个里头有另一个）
+        private enum Kin {
+            case same
+            /// 中文名（日文、韩文）对不上：「成都旅行 Vlog」和「北京旅行 Vlog」、「周杰伦 Live」和「五月天 Live」、「指环王1 / 指环王2 The Lord of the Rings」
+            case other
+            /// 中文名一样，英文名是一个系列里的两部：「玩具总动员 Toy Story」和「玩具总动员 Toy Story 2」
+            case sequel
+            /// 中文名一样，英文名各说各的：「流浪地球 The Wandering Earth」和「流浪地球 TWE」是一部，「宝宝 birthday」和「宝宝 swimming」是两段
+            case latin
+        }
+        /// dated：年份知道、又一样的，中文名对得上就行
+        private static func kin(_ a: [String], _ b: [String], dated: Bool, films: Bool = false) -> Kin {
+            let a = a.prefix(8).map(plain).filter { !$0.isEmpty }, b = b.prefix(8).map(plain).filter { !$0.isEmpty }
+            // 有一个带编号的名字一样，就是一部：「教父2 The Godfather 2」和「教父2 The Godfather Part II」
+            if a.contains(where: { b.contains($0) && $0.unicodeScalars.dropFirst().contains { (48...57).contains($0.value) } }) { return .same }
+            func native(_ s: String) -> Bool { s.unicodeScalars.contains { isCJK($0.value) } }
+            func meet(_ x: [String], _ y: [String]) -> Bool { x.isEmpty || y.isEmpty || x.contains { p in y.contains { p == $0 || p.contains($0) || $0.contains(p) } } }
+            func follow(_ x: [String], _ y: [String]) -> Bool { !dated && x.contains { p in y.contains { p != $0 && sequel(p, $0) } } }
+            let x = a.filter(native).map(TitleText.bare), y = b.filter(native).map(TitleText.bare), u = a.filter { !native($0) }, v = b.filter { !native($0) }
+            if follow(x, y) { return .other }
+            // 译名不同（最后生还者 / 最后的我们）、英文名一样的，看得出是片子就是一部。「成都 Documentary」「北京 Documentary」不是
+            if !meet(x, y), !(films && u.contains { (dated || $0.count >= 8) && v.contains($0) && ExternalNaming.shelf($0) == nil }) { return .other }
+            // 中文名很长、一字不差的，英文名写得不一样也是一部：「哈利波特与魔法石 …Sorcerer's Stone / …Philosopher's Stone」
+            let whole = x.contains { $0.unicodeScalars.count >= 6 && y.contains($0) } && !(u + v).contains { $0.last?.isNumber ?? false }
+            if !whole, follow(u, v) { return .sequel }
+            if whole { return .same }
+            return dated || meet(u, v) ? .same : .latin
+        }
+
+        /// 录电视时带上的台名、哪天几点不是片名：「霸王别姬_CCTV6_20230506213500」里的「cctv620230506213500」
+        private static func plain(_ name: String) -> String {
+            guard let c = name.utf8.first, c < 128, name.utf8.contains(where: { (48...57).contains($0) }) else { return name }
+            var t = name[...]
+            let digits = t.reversed().prefix { $0.isNumber }.count
+            // 台名后面的一位、两位是第几套
+            if digits >= 8 { t = t.dropLast(digits) }
+            let word = t.prefix { !$0.isNumber }, rest = t.dropFirst(word.count)
+            return ["cctv", "cgtn", "hbo", "bbc", "itv", "nhk", "tvb", "btv", "cnn", "espn", "axn", "tvn", "sbs", "kbs", "mbc", "ch", "channel"].contains(String(word)) && rest.count <= 2 && rest.allSatisfy(\.isNumber) ? "" : String(t)
+        }
+
+        /// 一个系列里的两部：名字只差编号，没写编号的当第 1 部（「碟中谍 / 碟中谍2」「Toy Story / Toy Story 2」）；
+        /// 或者都没有编号，开头一样、后面各说各的（「哈利波特与魔法石 / 哈利波特与密室」）
+        private static func sequel(_ a: String, _ b: String) -> Bool {
+            let x = a.unicodeScalars.map(\.value), y = b.unicodeScalars.map(\.value)
+            func digit(_ c: UInt32) -> Bool { (48...57).contains(c) }
+            var n = 0
+            while n < x.count, n < y.count, x[n] == y[n] { n += 1 }
+            let same = n
+            while n > 0, digit(x[n - 1]) { n -= 1 }
+            guard let c = x.first, n > 0 else { return false }
+            func number(_ s: [UInt32]) -> Int? {
+                let d = s[n...].prefix(while: digit)
+                guard (1...4).contains(d.count) else { return nil }
+                let v = d.reduce(0) { $0 * 10 + Int($1) - 48 }
+                return [360, 480, 540, 576, 720, 1080, 1440, 2160, 4320].contains(v) ? nil : v
+            }
+            if ["cd", "disc", "disk", "dvd"].contains(where: { w in n >= w.utf8.count && zip(x[(n - w.utf8.count)..<n], w.unicodeScalars).allSatisfy { $0 == $1.value } }) { return false }
+            let i = number(x), j = number(y), han = isCJK(c)
+            // 「X战警：背水一战」「X战警3：背水一战」：只有一边写了编号，后面的副题一字不差
+            if (i == nil) != (j == nil) {
+                let t = x[n...].drop(while: digit), u = y[n...].drop(while: digit)
+                if t.count >= 4, t.elementsEqual(u) { return false }
+            }
+            if i != nil || j != nil { return (i ?? 1) != (j ?? 1) && n >= (han ? 2 : 3) }
+            return same < x.count && same < y.count && same >= (han ? 3 : 6)
+        }
 
         /// 一个是另一个的开头：「凡人修仙传」和「凡人修仙传 年番」
         private static func starts(_ a: [String], _ b: [String]) -> Bool {
@@ -1836,17 +2222,30 @@ extension ExternalNaming {
             let f = folders[d], home = t.map { !folders[$0].pack } ?? false
             var count: [String: Int] = [:], out = 0
             for i in l { count[items[i].names.first ?? "", default: 0] += 1 }
+            // 文件夹写明了是哪一部：「霸王别姬 (1993)」
+            let named = home && t.map { let p = folders[$0].reading.parsed; return p.year != nil || p.tmdb != nil || p.imdb != nil } ?? false
             for i in l {
                 let r = items[i].reading, day = r.date ?? 0, own = items[i].names.first ?? ""
                 func two(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
                 let when = "\(day / 10000)-\(two(day / 100 % 100))-\(two(day % 100))"
-                if !own.isEmpty || home, (count[own] ?? 0) > 1 || f.season != nil || f.hint == 2 || sure > 0 {
-                    episode(i, nil, nil, when + (r.subtitle.map { " " + $0 } ?? ""))
+                // 时间连着写的，手机、会议软件也这么起名：录电视的那几种格式才算
+                let e = ExternalNaming.ext(items[i].entry.name), ts = ExternalNaming.broadcast.contains(e), recorded = r.timed || r.clock != nil && ts && !own.isEmpty
+                // 录下来的电影：「录像/霸王别姬 (1993)/霸王别姬 2023-05-06 21-35.ts」。「张三婚礼 2023/屏幕录制 2023-06-05 20.05.mp4」不是：名字对不上，也不是录电视的格式
+                let shot = f.hint == 1 || t.map { old(i, $0) } ?? false, same = t.map { tells(i, $0) } ?? false || own.isEmpty && shot
+                let film = (f.hint == 1 || named || r.parsed.year != nil) && (same || shot && (Self.taped.contains(e) || e == "mkv") || r.parsed.year != nil)
+                // 在电影分类里、文件夹又写明了是哪一部的，录了几回都是它。「影片/三亚旅行 2022/20220506_191015.mp4」是手机拍的，不是录下来的
+                let sole = film && same && f.hint == 1 && named && f.season == nil && sure == 0 && (t.map { old(i, $0) } ?? false || Self.taped.contains(e) && r.clock != nil)
+                // 「电影/霸王别姬_CCTV6_20230506213500.ts」录了两回：还是那部电影的两份
+                let twice = film && recorded && ts && f.hint == 1 && !own.isEmpty && f.season == nil && sure == 0
+                if !sole, !twice, !own.isEmpty || home, (count[own] ?? 0) > 1 || f.season != nil || f.hint == 2 || sure > 0 || recorded && !film {
+                    episode(i, nil, nil, when + (r.clock.map { " " + $0 } ?? "") + (r.subtitle.map { " " + $0 } ?? ""))
                     if r.parsed.season == nil, f.season == nil { items[i].season = day / 10000 }
                     out += 1
                 } else {
                     items[i].role = .movie
-                    if !own.isEmpty { items[i].title = r.parsed.title + " " + when } else if !home { items[i].title = ExternalNaming.stem(items[i].entry.name) }
+                    // 录下来的电影，片名里不带哪天录的，才认得出。「流浪地球.2019_HBO_20230121010045.mkv」写着上映的年份
+                    if sole || film && !own.isEmpty && (recorded && ts || r.clock != nil && r.parsed.year.map { $0 != day / 10_000 } ?? false) { continue }
+                    if !own.isEmpty { items[i].title = r.parsed.title + " " + when } else if !home { items[i].title = ExternalNaming.stem(items[i].entry.name); items[i].filler = true }
                 }
             }
             return out
@@ -1922,8 +2321,22 @@ extension ExternalNaming {
 
         private static let finales = ["大结局", "大結局", "结局", "結局", "完结", "完結", "终章", "終章", "最终回", "最終回", "最终话", "finale", "seriesfinale", "seasonfinale", "thefinale"]
 
+        /// 「2012 三亚/00001.MTS … 00040.MTS」「客厅/10-30-15.mp4 …」：名字只有机器编的号、几点几分，文件夹又不像一部片。
+        /// 一段一段排好。当成一部电影的几份，就只剩一张卡，哪一份是哪一段看不出来
+        private mutating func reels(_ d: Int, _ t: Int) {
+            let l = folders[d].videos.filter { items[$0].role == .unknown && items[$0].part == nil && (items[$0].reading.blank || items[$0].auto == .time || items[$0].auto == .code) }
+            guard l.count > 1, l.allSatisfy({ Self.camcorder.contains(ExternalNaming.ext(items[$0].entry.name)) }) || !styled(t) && folders[d].hint == 0 && !folders[d].media && !l.contains(where: released) else { return }
+            for (n, i) in l.sorted(by: { items[$0].entry.name.localizedStandardCompare(items[$1].entry.name) == .orderedAscending }).enumerated() {
+                episode(i, n + 1, nil, ExternalNaming.stem(items[i].entry.name))
+                items[i].title = ""
+            }
+        }
+        /// 摄像机存成这几种
+        private static let camcorder: Set<String> = ["mts", "m2t", "tod", "mod", "mxf"]
+
         /// 剧集文件夹里没写第几集的
         private mutating func leftovers(_ d: Int, _ t: Int?) {
+            if let t { reels(d, t) }
             let f = folders[d]
             let rest = f.videos.filter { items[$0].role == .unknown }
             guard !rest.isEmpty else { return }
@@ -1961,6 +2374,7 @@ extension ExternalNaming {
 
         /// 每一集归哪部剧：文件夹有片名的看文件夹，文件夹只是个分类的看文件名
         mutating func nameEpisodes() {
+            weigh()
             var groups: [Int: [Int]] = [:], order: [Int] = []
             for i in items.indices where items[i].role == .episode {
                 if let t = items[i].title { items[i].names = t.isEmpty ? [] : [ExternalNaming.normal(t)] }
@@ -1976,15 +2390,33 @@ extension ExternalNaming {
                 for i in groups[t] ?? [] where !mine.contains(i) {
                     // 写在文件名里的
                     let r = items[i].reading, year = r.parsed.year ?? folders[items[i].at].seasonYear
-                    let key = "\(items[i].names.first ?? "")|\(year ?? 0)"
+                    // 分开放的先各算各的，能不能合起来 merge() 再看：「相册/2022/春节 01.mp4」和「相册/2023/春节 01.mp4」是两回事
+                    let at = folders[items[i].at]
+                    let key = "\(items[i].names.first ?? "")|\(year ?? 0)|\(at.when)|\(at.media || at.hint != 0 ? -1 : t)"
                     if let k = own[key] { add(i, k); continue }
                     var x = Draft(title: items[i].title ?? r.parsed.title, original: items[i].title == nil ? r.original : nil, names: items[i].names, year: year)
                     x.loose = true
+                    if !at.when.isEmpty { x.when = [at.when] }
+                    x.fixed = at.season != nil || r.parsed.season != nil
                     own[key] = drafts.count
                     drafts.append(x)
                     add(i, drafts.count - 1)
                 }
-                if !home.isEmpty { drafts.append(t >= 0 ? draft(home, t) : nameless(home)) }
+                if t >= 0 {
+                    if !home.isEmpty {
+                        var x = draft(home, t)
+                        if let n = x.nth { for i in x.items { items[i].season = n }; x.seasons = [n]; x.fixed = true }
+                        let whens = Set(home.map { folders[items[$0].at].when })
+                        func marks(_ f: (Int) -> Int) -> Int { Set(home.compactMap { i in items[i].number.map { f(i) * 100_000 + $0 } }).count }
+                        if !x.fixed, whens.count > 1, !whens.contains(""), marks({ items[$0].season }) < marks({ yearly($0) }) { turn(&x) }
+                        drafts.append(x)
+                    }
+                } else {
+                    // 连片名都没有的：各在哪个文件夹里就算哪一部，「24/S01E01」「1883/S01E01」不混在一起
+                    var by: [Int: [Int]] = [:], tops: [Int] = []
+                    for i in home { let k = top(items[i].at).at; if by[k] == nil { tops.append(k) }; by[k, default: []].append(i) }
+                    for k in tops { drafts.append(nameless(by[k] ?? [])) }
+                }
             }
         }
 
@@ -1997,11 +2429,21 @@ extension ExternalNaming {
             if drafts[k].original == nil, items[i].title == nil { drafts[k].original = r.original }
         }
 
+        /// 从「Season 1」往上走到装着它的那个文件夹；climbed：真的走过
+        private func top(_ d: Int) -> (at: Int, climbed: Bool) {
+            var at = d
+            while folders[at].kind == .season, folders[at].up >= 0 { at = folders[at].up }
+            return (at, at != d)
+        }
+
         /// 「S01E05.mkv」直接扔在分类里：连片名都没有，拿文件夹的名字顶上，至少放得出
         private func nameless(_ l: [Int]) -> Draft {
-            var at = items[l[0]].at
-            while folders[at].kind == .season, folders[at].up >= 0 { at = folders[at].up }
-            var x = Draft(title: folders[at].name.isEmpty ? "WebDAV" : folders[at].name, names: [])
+            let (at, climbed) = top(items[l[0]].at), name = folders[at].name, shelf = ExternalNaming.shelf(name)
+            var x = Draft(title: name.isEmpty ? "WebDAV" : name, names: [])
+            // 名字照认的三种，别的不拿去认：剧名就是几个数字的（24、1883、9-1-1）；像分类、下面却按季分好了的（Family/Season 1）；
+            // 在「文件」里直接挑中的那个文件夹，里面就是一集一集的（「电视剧」这种分类不算）
+            let digits = !name.isEmpty && name.count <= 6 && name.allSatisfy { $0.isNumber || $0 == "-" }
+            x.bare = !(digits || climbed && shelf == 0 && !ours(at) || picked && roots.contains(folders[at].path) && shelf == nil)
             x.homes = [at]
             x.items = l
             x.seasons = Set(l.map { items[$0].season })
@@ -2035,6 +2477,8 @@ extension ExternalNaming {
             let f = folders[t], r = f.reading
             var x = Draft(title: r.parsed.title, original: r.original, names: f.names, year: r.parsed.year, tmdb: r.parsed.tmdb, imdb: r.parsed.imdb)
             x.homes = [t]
+            if !f.when.isEmpty { x.when = [f.when] }
+            x.fixed = l.contains { items[$0].reading.parsed.season != nil || folders[items[$0].at].season != nil }
             x.loose = r.parsed.season != nil
             func han(_ s: String) -> Bool { s.unicodeScalars.contains { isCJK($0.value) } }
             var years: [Int: [Int: Int]] = [:], total: [Int: Int] = [:]
@@ -2047,8 +2491,17 @@ extension ExternalNaming {
                 total[items[i].season, default: 0] += 1
                 if let y = folders[items[i].at].seasonYear ?? q.parsed.year { years[items[i].season, default: [:]][y, default: 0] += 1 }
                 let name = items[i].title ?? q.parsed.title
-                guard !name.isEmpty else { continue }
-                if Self.starts(items[i].names, x.names), !Self.alike(items[i].names, x.names), name.count < x.title.count, han(name) == han(x.title) { x.title = name }
+                // 手机、相机起的（IMG、DJI）不是剧名：拿它当名字，不相干的几个文件夹会串到一起
+                // 「毕业 (2018)/生日 01.mp4」：中文名对不上的，也不是它的另一个名字
+                guard !name.isEmpty, items[i].auto == nil, f.names.isEmpty || Self.kin(f.names, items[i].names, dated: true) != .other else { continue }
+                if Self.starts(items[i].names, x.names), !Self.alike(items[i].names, x.names), name.count < x.title.count, han(name) == han(x.title) {
+                    let whole = ExternalNaming.normal(x.title), n = whole.hasPrefix(items[i].names[0]) ? Int(whole.dropFirst(items[i].names[0].count)) : nil
+                    // 「请回答1988/请回答 01.mkv」：那是片名里的年份
+                    if n ?? 0 < 1900 {
+                        x.title = name
+                        if let n, (2...20).contains(n), !x.fixed { x.nth = n; x.names.removeAll { $0 == whole } }
+                    }
+                }
                 if han(name), !han(x.title) { x.original = x.original ?? x.title; x.title = name }
                 else if !han(name), han(x.title), x.original == nil, name.count > 5 || name.contains(" ") { x.original = name }
                 if x.original == nil, items[i].title == nil, let o = q.original { x.original = o }
@@ -2066,13 +2519,61 @@ extension ExternalNaming {
             // 年份早的在前；没写年份的最后，只有一部同名的才敢并过去
             let order = drafts.indices.sorted { (drafts[$0].year ?? 9999, $0) < (drafts[$1].year ?? 9999, $1) }
             var groups: [Draft] = [], late: [Int] = [], named: [String: [Int]] = [:], known: [Int: Int] = [:]
+            /// 每一部里都有哪几集；是不是全都看不出是片子
+            var marks: [Int: Set<Int>] = [:], mine: [Bool] = []
+            /// 每一集的记号：第几季第几集，按日期播的是哪一天。yearly：没写第几季的，在哪一年下面就算哪一季
+            func mark(_ l: [Int], yearly: Bool = false) -> Set<Int> {
+                Set(l.compactMap { i in items[i].number.map { (yearly ? self.yearly(i) : items[i].season) * 100_000 + $0 } ?? items[i].reading.date.map { -$0 } })
+            }
+            /// 同一集号两边都有：并起来只留得下一份，另一份就看不见了
+            func clash(_ g: Int, _ those: Set<Int>) -> Bool {
+                let have = marks[g] ?? mark(groups[g].items)
+                marks[g] = have
+                return !have.isDisjoint(with: those)
+            }
+            /// 写明了第几季的（S01E05）、写着同一个年份的（狂飙 (2023)）、「2023」和「2023年1月」：不是两年的两回
+            func away(_ x: Draft, _ d: Draft) -> Bool {
+                !x.when.isEmpty && !d.when.isEmpty && x.when.isDisjoint(with: d.when) && !x.fixed && !d.fixed && !(x.year != nil && x.year == d.year)
+                    && !x.when.contains { p in d.when.contains { q in p.prefix(4) == q.prefix(4) && (Self.isYear(p) || Self.isYear(q)) } }
+                    // 接着数的（一月放到 30、二月从 25 放起）是同一季：都从头数起才是两回
+                    && [x, d].allSatisfy { ($0.items.compactMap { items[$0].number }.min() ?? 1) <= 2 }
+            }
+            /// 「综艺/2022/脱口秀大会」「综艺/2023/脱口秀大会」都从第 1 集数起：一个节目，哪一年的归哪一季
+            func annual(_ x: Draft, _ d: Draft) -> Bool { !x.fixed && !d.fixed && away(x, d) && mark(x.items, yearly: true).isDisjoint(with: mark(d.items, yearly: true)) }
             for i in order {
-                let d = drafts[i]
+                var d = drafts[i]
+                let b = own(d)
                 var hit = d.tmdb.flatMap { known[$0] }
                 if hit == nil {
-                    var near: [Int] = []
-                    for n in d.names { for g in (named[n] ?? []).suffix(8) where !near.contains(g) && fits(groups[g], late[g], d) { near.append(g) } }
+                    var near: [Int] = [], maybe: [Int] = [], rivals: [(at: Int, same: Bool)] = [], those: Set<Int>?
+                    for n in d.names {
+                        for g in (named[n] ?? []).suffix(8) where !near.contains(g) && !maybe.contains(g) && !rivals.contains(where: { $0.at == g }) && fits(groups[g], late[g], d) {
+                            let x = groups[g], a = mine[g], how = x.imdb != nil && x.imdb == d.imdb ? .same : Self.kin(x.names, d.names, dated: x.year != nil && x.year == d.year, films: !a && !b)
+                            // 拿不准的：名字只对得上一半，放在不同年份下面，看着是自己拍的
+                            let half = how == .other || how == .sequel || how == .latin && (a || b || ExternalNaming.shelf(d.title) != nil)
+                            guard half || away(x, d) || a && b || homely(x, a) != homely(d, b) else { near.append(g); continue }
+                            let m = those ?? mark(d.items)
+                            those = m
+                            // 已经按年份分了季的，这一份也照着分。别的撞上了集号就是两部
+                            if how == .same, x.yearly, !d.when.isEmpty, !d.fixed { near.append(g) } else if clash(g, m) {
+                                // 名字只是几个数字的（监控录的「12-00-00」）不算片名
+                                if how == .same, !a, !b, d.title.contains(where: \.isLetter), !annual(x, d) { near.append(g) } else { rivals.append((g, how == .same)) }
+                            } else { maybe.append(g) }
+                        }
+                    }
+                    if near.isEmpty { near = maybe }
                     if d.year != nil || near.count == 1 { hit = near.last }
+                    if near.isEmpty {
+                        hit = rivals.first { $0.same && !(mine[$0.at] && b) && annual(groups[$0.at], d) }?.at
+                    }
+                    if hit == nil, !rivals.isEmpty {
+                        for r in rivals { groups[r.at].split = true }
+                        d.split = true
+                    }
+                }
+                if let g = hit, !d.fixed, !d.when.isEmpty {
+                    if !groups[g].yearly, away(groups[g], d), clash(g, mark(d.items)), annual(groups[g], d) { turn(&groups[g]); marks[g] = nil }
+                    if groups[g].yearly { turn(&d) }
                 }
                 let k: Int
                 if let hit {
@@ -2081,19 +2582,106 @@ extension ExternalNaming {
                     g.items += d.items
                     g.homes.formUnion(d.homes)
                     g.loose = g.loose || d.loose
+                    g.bare = g.bare && d.bare
                     g.seasons.formUnion(d.seasons)
                     g.tmdb = g.tmdb ?? d.tmdb
                     g.imdb = g.imdb ?? d.imdb
                     if !g.title.unicodeScalars.contains(where: { isCJK($0.value) }), d.title.unicodeScalars.contains(where: { isCJK($0.value) }) { g.original = g.original ?? g.title; g.title = d.title }
                     g.original = g.original ?? d.original
                     for n in d.names where !g.names.contains(n) { g.names.append(n) }
+                    g.when.formUnion(d.when)
                     groups[k] = g
-                } else { k = groups.count; groups.append(d); late.append(0) }
+                    mine[k] = mine[k] && b
+                    if marks[k] != nil { marks[k]?.formUnion(mark(d.items)) }
+                } else { k = groups.count; groups.append(d); late.append(0); mine.append(b) }
                 late[k] = max(late[k], d.year ?? 0)
                 if let id = groups[k].tmdb { known[id] = known[id] ?? k }
-                for n in d.names where !(named[n]?.contains(k) ?? false) { named[n, default: []].append(k) }
+                for n in d.names where !(named[n]?.suffix(8).contains(k) ?? false) { named[n, default: []].append(k) }
             }
             drafts = groups
+        }
+
+        /// 没有一个看得出是片子
+        private func own(_ d: Draft) -> Bool { !d.items.prefix(64).contains(where: known) }
+        /// 是家里的
+        private func homely(_ d: Draft, _ own: Bool) -> Bool { own && d.items.first.map { let t = folders[items[$0].at].title; return t >= 0 && ours(t) } ?? false }
+
+        /// 没写第几季的，在哪一年下面就算哪一季：「2022」是 2022，「2023年4月」是 202304
+        private func yearly(_ i: Int) -> Int {
+            let w = folders[items[i].at].when
+            guard items[i].reading.parsed.season == nil, folders[items[i].at].season == nil, let y = Int(w.prefix(4)) else { return items[i].season }
+            let m = w.utf8.count >= 7 && w.dropFirst(4).first == "-" ? Int(w.dropFirst(5).prefix(2)) ?? 0 : 0
+            return (1...12).contains(m) ? y * 100 + m : y
+        }
+        private mutating func turn(_ d: inout Draft) {
+            guard !d.yearly else { return }
+            for i in d.items { items[i].season = yearly(i) }
+            d.seasons = Set(d.items.map { items[$0].season })
+            d.yearly = true
+        }
+
+        /// 没认出来的剧，界面上同名的是一张卡，同一季只列一份：同名又有同一季的，名字要分得清
+        private mutating func tellApart() {
+            var same: [String: [Int]] = [:]
+            for k in drafts.indices { same[ExternalNaming.normal(drafts[k].title), default: []].append(k) }
+            for all in same.values.sorted(by: { $0[0] < $1[0] }) where all.count > 1 {
+                var times: [Int: Int] = [:]
+                for k in all { for n in drafts[k].seasons { times[n, default: 0] += 1 } }
+                guard times.values.contains(where: { $0 > 1 }) else { continue }
+                // 「射雕英雄传 (1983)」「射雕英雄传 (2003)」：各有各的年份，照原来的名字去认（没认出来的，ExternalShelf 画的时候带上年份）
+                let years = all.compactMap { drafts[$0].year }
+                if years.count == all.count, Set(years).count == years.count { continue }
+                // 分开了的几部，英文名分得清：「玩具总动员2」「Blue Planet」「宝宝 swimming」
+                let split = all.filter { drafts[$0].split }, told = Self.told(split.map { (drafts[$0].title, drafts[$0].original, own(drafts[$0])) })
+                if split.count > 1, Set(told.map(ExternalNaming.normal)).count == split.count {
+                    // 自己拍的：外文那半截多半是人名（「婚礼 John Smith」），不拿去认
+                    for (k, t) in zip(split, told) { if own(drafts[k]) { drafts[k].bare = true }; (drafts[k].title, drafts[k].original) = Self.renamed(t, drafts[k].title, drafts[k].original) }
+                    continue
+                }
+                // 上面哪一层分得清：「春节 · 2022」「生日 · 张三」。带上了文件夹的名字，一律不拿去认。
+                // 看得出是剧的照旧叫原来的名字，除非分开了的不止一部
+                let mine = all.filter { own(drafts[$0]) }, known = split.filter { !own(drafts[$0]) }, l = known.count > 1 ? (mine + known).sorted() : mine
+                let above = l.map { k -> [String] in
+                    var at = drafts[k].loose ? drafts[k].items.first.map { items[$0].at } ?? -1 : drafts[k].homes.first.map { folders[$0].up } ?? -1, out: [String] = []
+                    let own = ExternalNaming.normal(drafts[k].title)
+                    // 选中的那个文件夹自己的名字也算：选的是「相册/2022」「相册/2023」
+                    while at >= 0, folders[at].inside || roots.contains(folders[at].path) && !folders[at].name.isEmpty, out.count < 6 { if ExternalNaming.normal(folders[at].name) != own { out.append(folders[at].name) }; at = folders[at].up }
+                    return out
+                }
+                let depth = (0..<6).first { n in above.allSatisfy { $0.count > n } && Set(above.map { $0[n] }).count == l.count }
+                // 哪一层单独拿出来都有一样的：从近到远几层一起写（「生日 · 2022 · 豆豆」），大家都一样的那一层不写
+                let several: [String]? = depth != nil ? nil : (2...6).lazy.map { m in
+                    let use = (0..<m).filter { i in Set(above.map { $0.count > i ? $0[i] : "" }).count > 1 }
+                    return above.map { a in use.compactMap { $0 < a.count ? " · " + a[$0] : nil }.joined() }
+                }.first { Set($0).count == l.count && !$0.contains("") }
+                for (n, k) in l.enumerated() {
+                    drafts[k].title += depth.map { " · " + above[n][$0] } ?? several.map { $0[n] } ?? " (\(n + 1))"
+                    drafts[k].bare = true
+                }
+            }
+        }
+        /// 中文名一样的几部各叫什么：写着编号的「玩具总动员2」，头一部还是「玩具总动员」；没有编号可看的用英文名（Ocean's Twelve），自己拍的两样都写（「宝宝 swimming」）
+        private static func told(_ l: [(title: String, original: String?, own: Bool)]) -> [String] {
+            // 编号去掉以后剩下的：另有一部就叫它（Toy Story），或者也是它加编号，才是第几部。「Ocean's 8」不是第 8 部
+            let stems = l.map { x -> (String, Int?) in
+                let n = ExternalNaming.normal(x.original ?? ""), d = String(n.reversed().prefix { $0.isASCII && $0.isNumber }.reversed())
+                return (1...4).contains(d.count) && d.count < n.count ? (String(n.dropLast(d.count)), Int(d)) : (n, nil)
+            }
+            let numbers = l.indices.map { i -> Int? in
+                guard !l[i].own, let n = stems[i].1, n > 1, !l[i].title.contains(where: \.isNumber), l.indices.contains(where: { $0 != i && stems[$0].0 == stems[i].0 }) else { return nil }
+                return n
+            }
+            let first = numbers.filter { $0 == nil }.count == 1
+            return zip(l, numbers).map { x, n in
+                if let n { return x.title + String(n) }
+                guard !first, let o = x.original, !o.isEmpty else { return x.title }
+                return x.own ? x.title + " " + o : o
+            }
+        }
+        /// 换了名字以后，原名那一格写什么：英文名当了片名，中文名放过去；两样写在一起的，不用再写
+        private static func renamed(_ now: String, _ title: String, _ original: String?) -> (String, String?) {
+            guard now != title, let o = original else { return (now, original) }
+            return (now, now == o ? title : now.hasSuffix(o) ? nil : o)
         }
 
         private func fits(_ g: Draft, _ latest: Int, _ d: Draft) -> Bool {
@@ -2106,7 +2694,13 @@ extension ExternalNaming {
 
         mutating func shows() -> [ExternalShow] {
             merge()
+            tellApart()
             attach()
+            for i in items.indices where items[i].role != .skip {
+                let t = shelfTitle(items[i].at) ?? -1
+                crowd[t, default: (0, 0)].all += 1
+                if unnamed(i, t) { crowd[t, default: (0, 0)].raw += 1 }
+            }
             var out: [ExternalShow] = [], used: Set<String> = []
             for d in drafts {
                 // 单单一份「名字 特别篇」：当电影
@@ -2124,9 +2718,25 @@ extension ExternalNaming {
                 if d.homes.count == 1, !d.loose, let h = d.homes.first { key = ExternalPath.hash(folders[h].path) }
                 while !used.insert(key).inserted { key = ExternalPath.hash(key + "+") }
                 out.append(ExternalShow(key: key, title: d.title, original: d.original == d.title ? nil : d.original, year: d.year, tmdb: d.tmdb, imdb: d.imdb,
-                                        added: seasons.compactMap(\.added).max(), seasons: seasons))
+                                        added: seasons.compactMap(\.added).max(), seasons: seasons, bare: d.bare || homemade(d) ? true : nil))
             }
             return out
+        }
+
+        /// 家里拍的，碰巧认成了剧
+        private func homemade(_ d: Draft) -> Bool {
+            let home = d.homes.min() ?? -1
+            // 有一个文件自己就写着同一个名字：是人起的
+            if home >= 0, d.items.contains(where: { (items[$0].auto == nil || items[$0].auto == .dated) && tells($0, home) }) { return false }
+            // 过半的名字不是人起的
+            if d.items.filter({ unnamed($0, home) }).count * 2 > d.items.count { return true }
+            // 剧名听的是文件夹
+            guard home >= 0, !d.loose else { return false }
+            let film = styled(home), c = crowd[home] ?? (0, 0)
+            // 「家庭/张三婚礼/01.mp4」「家庭/宝宝成长/2024-05-01.mp4」：只有两三个，或者只写着日期
+            if ours(home), !film, !d.items.contains(where: released), d.items.count < 4 || d.items.allSatisfy({ items[$0].reading.date != nil }) { return true }
+            // 文件夹里混着不少设备起的
+            return c.raw * (film ? 2 : 4) > c.all
         }
 
         private func season(_ n: Int, _ l: [Int], _ d: Draft) -> ExternalSeason {
@@ -2134,13 +2744,17 @@ extension ExternalNaming {
             func better(_ a: Int, _ b: Int) -> Bool {
                 (items[a].entry.size ?? 0, items[b].entry.path) > (items[b].entry.size ?? 0, items[a].entry.path)
             }
-            func put(_ i: Int, _ k: Int) { if best[k].map({ better(i, $0) }) ?? true { best[k] = i } }
+            var spare: [Int] = [], told: [Int: String] = [:]
+            func put(_ i: Int, _ k: Int) {
+                guard let o = best[k] else { best[k] = i; return }
+                if !copies(i, o, d.names) { spare.append(i) } else if better(i, o) { best[k] = i }
+            }
             if n == 0 {
                 // SP01 和 OVA01 不是同一集：撞上了往后排
                 var labels: [Int: String] = [:], extra: [Int] = []
                 for i in l.sorted(by: { items[$0].entry.path < items[$1].entry.path }) {
                     let label = items[i].reading.label ?? folders[items[i].at].label ?? ""
-                    guard let k = items[i].number, k > 0, labels[k] == nil || labels[k] == label else { extra.append(i); continue }
+                    guard let k = items[i].number, k > 0, labels[k] == nil || labels[k] == label, best[k].map({ copies(i, $0, d.names) }) ?? true else { extra.append(i); continue }
                     labels[k] = label
                     put(i, k)
                 }
@@ -2155,22 +2769,51 @@ extension ExternalNaming {
                     for i in l where items[i].part == nil { let k = slot(i); if halves[k].map({ better(i, $0) }) ?? true { halves[k] = i } }
                     let all = halves.values.sorted { (items[$0].number ?? 0, Self.half(items[$0].part)) < (items[$1].number ?? 0, Self.half(items[$1].part)) }
                     for (k, i) in all.enumerated() { best[k + 1] = i }
-                } else { for i in l { if let k = items[i].number { put(i, k) } } }
+                } else {
+                    let l = l.filter { items[$0].number != nil }
+                    for i in l { put(i, items[i].number ?? 0) }
+                    // 撞上集号、又看不出是同一集的两份：一个都不藏，按文件夹的先后接着往后排
+                    if !spare.isEmpty {
+                        best = [:]
+                        spare = []
+                        var rank: [Int: Int] = [:]
+                        for (n, d) in Set(l.map { items[$0].at }).sorted(by: { folders[$0].path.localizedStandardCompare(folders[$1].path) == .orderedAscending }).enumerated() { rank[d] = n }
+                        for i in l.sorted(by: { (rank[items[$0].at] ?? 0, items[$0].number ?? 0, items[$0].entry.path) < (rank[items[$1].at] ?? 0, items[$1].number ?? 0, items[$1].entry.path) }) { put(i, items[i].number ?? 0) }
+                        var next = (best.keys.max() ?? 0) + 1
+                        for i in spare {
+                            if !known(i) { told[i] = folders[items[i].at].name + " " + ExternalNaming.stem(items[i].entry.name) }
+                            best[next] = i
+                            next += 1
+                        }
+                    }
+                }
                 // 按日期播的接在后面：同一天、名字也一样、规格不一样的是一集的几份
                 var days: [String: Int] = [:]
                 for i in l where items[i].number == nil {
                     let r = items[i].reading
-                    let k = "\(r.date ?? 0)|\(r.subtitle ?? "")|\(items[i].part ?? "")" + (r.specs.isEmpty ? "|" + items[i].entry.path : "")
+                    let k = "\(r.date ?? 0)|\(r.clock ?? "")|\(r.subtitle ?? "")|\(items[i].part ?? "")|" + (r.specs.isEmpty || !known(i) ? items[i].entry.path : Self.lead(items[i]))
                     if days[k].map({ better(i, $0) }) ?? true { days[k] = i }
                 }
-                var next = (best.keys.max() ?? 0) + 1
-                for i in days.values.sorted(by: { (items[$0].reading.date ?? 0, items[$0].entry.path) < (items[$1].reading.date ?? 0, items[$1].entry.path) }) { best[next] = i; next += 1 }
+                var next = (best.keys.max() ?? 0) + 1, times: [String: Int] = [:], nth: [String: Int] = [:]
+                for i in days.values { if let n = items[i].name { times[n, default: 0] += 1 } }
+                for i in days.values.sorted(by: { (items[$0].reading.date ?? 0, items[$0].entry.path) < (items[$1].reading.date ?? 0, items[$1].entry.path) }) {
+                    best[next] = i
+                    next += 1
+                    // 名字一模一样的（录播一段一段的）标上第几个
+                    if let n = items[i].name, times[n] ?? 0 > 1 { nth[n, default: 0] += 1; told[i] = "\(n) (\(nth[n] ?? 1))" }
+                }
             }
             let episodes = best.keys.sorted().compactMap { k in
-                best[k].map { i in ExternalEpisode(number: k, name: items[i].name, file: file(i, title: d.title, original: d.original, names: d.names, year: d.year, mark: (n, k))) }
+                best[k].map { i in ExternalEpisode(number: k, name: told[i] ?? items[i].name, file: file(i, title: d.title, original: d.original, names: d.names, year: d.year, mark: (n, k))) }
             }
             let years = l.compactMap { folders[items[$0].at].seasonYear }
-            return ExternalSeason(number: n, year: years.min() ?? (n > 1900 ? n : nil), added: episodes.compactMap(\.file.modified).max(), count: episodes.count, episodes: episodes)
+            return ExternalSeason(number: n, year: years.min() ?? (n > 9999 ? n / 100 : n > 1900 ? n : nil), added: episodes.compactMap(\.file.modified).max(), count: episodes.count, episodes: episodes)
+        }
+
+        /// 文件名里第一个规格前面的那一截：「奔跑吧 20230506 01 1080p」和「… 02 1080p」不是一份
+        private static func lead(_ x: Item) -> String {
+            let s = ExternalNaming.stem(x.entry.name)
+            return ExternalNaming.normal(String(s[..<(x.reading.specs.compactMap { s.range(of: $0)?.lowerBound }.min() ?? s.endIndex)]))
         }
 
         private static func half(_ part: String?) -> Int {
@@ -2186,7 +2829,152 @@ extension ExternalNaming {
             var year: Int?
             var tmdb: Int?
             var imdb: String?
+            var bare = false
+            /// 片名听的是哪个文件夹，-1 是文件名自己写的
+            var home = -1
+            /// 中文名和旁边那一部一样，是两部：「玩具总动员 Toy Story 2」「宝宝 swimming」
+            var split = false
             var items: [Int] = []
+        }
+
+        /// 文件夹的名字写得像一部片：有编号、规格、第几季，年份写成「(2021)」「.2021」，或者放在影视的分类里（只写着「影片」「Movies」的说不准，不算）。
+        /// 「张三婚礼 2024」是人自己记的年份；「家庭/张三婚礼 (2024)」是家里的
+        private func styled(_ t: Int) -> Bool {
+            let f = folders[t], p = f.reading.parsed
+            if p.tmdb != nil || p.imdb != nil || !f.reading.specs.isEmpty { return true }
+            if ours(t) { return false }
+            return shelved(t) || p.season ?? 0 > 0 || dated(t)
+        }
+
+        /// 放在影视的分类里
+        private func shelved(_ t: Int) -> Bool { folders[t].media || folders[t].hint != 0 && !folders[t].vague }
+
+        /// 年份写成「(2021)」「.2021」，是片子的写法。「张三婚礼 2024」是人自己记的
+        private static func filmYear(_ name: String) -> Bool { name.range(of: #"[(（\[【.]\d{4}(?:[)）\]】.]|$)"#, options: .regularExpression) != nil }
+        private func dated(_ t: Int) -> Bool { folders[t].reading.parsed.year != nil && Self.filmYear(folders[t].name) }
+
+        /// 自己家里的，不是电影、剧集分类里叫「家庭」的题材
+        private func ours(_ t: Int) -> Bool { folders[t].home == 2 || folders[t].home == 1 && folders[t].hint == 0 }
+
+        /// 文件名里就写着文件夹的名字：「狂飙/20230506_193000_狂飙 第1集.mp4」
+        private func tells(_ i: Int, _ t: Int) -> Bool {
+            if !items[i].reading.blank, Self.alike(items[i].reading.names, folders[t].names) { return true }
+            let s = ExternalNaming.normal(ExternalNaming.stem(items[i].entry.name))
+            return folders[t].names.contains { $0.count > 1 && s.contains($0) }
+        }
+
+        /// 「让子弹飞 (2010)/20210513_200000.mpg」：文件夹写的年份比录的那天早得多，是电视上录下来的老片。「张三婚礼 (2024)/20240101_120000.mp4」是自己拍的
+        private func old(_ i: Int, _ t: Int) -> Bool {
+            guard !ours(t), !cameras.contains(t), let y = folders[t].reading.parsed.year, let d = items[i].reading.date, d / 10_000 - y >= 3 else { return false }
+            let e = ExternalNaming.ext(items[i].entry.name)
+            return Self.taped.contains(e) || (shelved(t) || e == "mkv") && dated(t)
+        }
+        /// 录电视的软件、电视盒存成这几种，手机不会
+        private static let taped = ExternalNaming.broadcast.union(["mpg", "mpeg", "m2ts"])
+
+        /// 文件名不是人起的，文件夹的名字也不能当它的片名。t：片名听的是哪个文件夹，-1 是没有文件夹可听
+        private func unnamed(_ i: Int, _ t: Int) -> Bool {
+            guard let auto = items[i].auto else { return false }
+            guard t >= 0 else { return auto != .dated }
+            let e = ExternalNaming.ext(items[i].entry.name)
+            // 听文件夹的：录下来的电视（ts，或者放在剧集分类里的）；下载工具改了名的（一串编号）。
+            // 编号的 mov、3gp 是手机里存下来的；mp4 两样都有，文件夹写得像一部片才算
+            switch auto {
+            case .camera: return true
+            // mkv：手机、相机不存成它；录屏软件（OBS）写成「2024-01-01 12-00-00」，录电视的写成「20230506_193000」
+            case .time where old(i, t), .dated where old(i, t): return false
+            case .time where e == "mkv" && !ours(t) && items[i].entry.name.prefix(8).allSatisfy(\.isNumber): return false
+            case .time: return ours(t) || !ExternalNaming.broadcast.contains(e) && (["mov", "3gp", "3g2", "mts"].contains(e) || folders[t].hint != 2)
+            case .code: return ["mov", "3gp", "3g2", "mts"].contains(e) || ["mp4", "m4v", "avi", "webm"].contains(e) && !styled(t)
+            // 「动漫/鬼灭之刃/01.mov」「剧集/狂飙/第1集.mov」「综艺/奔跑吧/20230506.mov」：剧集分类里、写着第几集或者哪一天的是片子
+            case .plain: return !shelved(t) || ours(t) || folders[t].hint == 1 || items[i].reading.sure == .no && (items[i].reading.date == nil || folders[t].hint != 2)
+            // 录下来的节目：文件夹是影视分类里的、写着第几季的，或者文件名里就有剧名
+            case .dated: return (ours(t) || !shelved(t) && folders[t].reading.parsed.season ?? 0 == 0) && !tells(i, t) && items[i].reading.sure != .yes
+            }
+        }
+
+        /// 片名听的是这个文件夹、文件自己又没写着同一个名字：是家里的，或者混着设备起名的（写得像一部片的，要过半），就不拿去认
+        private func doubtful(_ i: Int, _ t: Int) -> Bool {
+            guard t >= 0, items[i].reading.blank || !Self.alike(items[i].names, folders[t].names) else { return false }
+            let c = crowd[t] ?? (0, 0), film = styled(t)
+            return ours(t) && !film && !released(i) || c.raw * (film ? 2 : c.all + 1) > c.all
+        }
+
+        /// 看得出是片子：在影视分类里，文件夹写得像一部片，或者文件名自己写明了。别的多半是自己拍的、录的、下载的课
+        private func known(_ i: Int) -> Bool {
+            let at = items[i].at, t = folders[at].title
+            if folders[at].media || folders[at].hint != 0 && !folders[at].vague && folders[at].home == 0 { return true }
+            // 「狂飙 (2023)/01.mp4」是；「毕业 (2018)/生日 01.mp4」「毕业 (2018)/DJI_0001.MP4」不是
+            // 文件夹写着第几季的、一集一集数得出来的，是剧
+            if folders[at].home == 0, folders[at].season ?? 0 > 0 && !folders[at].chapter || serial[at] ?? false { return true }
+            if t >= 0, items[i].auto == nil, items[i].reading.blank || Self.alike(items[i].reading.names, folders[t].names) || Self.alike(items[i].names, folders[t].names), styled(t) { return true }
+            return released(i)
+        }
+
+        /// 撞上同一集号的两个是同一集的两份，只留好的那一份。看不出是片子的不敢这么认；一季分在几张碟里、每张碟都从头编号的也不是
+        private func copies(_ a: Int, _ b: Int, _ names: [String]) -> Bool {
+            let p = items[a], q = items[b]
+            if p.at != q.at, let x = disc(p.at), let y = disc(q.at), x != y, p.reading.sure != .yes || q.reading.sure != .yes { return false }
+            if p.at != q.at, Self.isTrack(p.entry.name), Self.isTrack(q.entry.name) { return false }
+            guard belongs(a, names), belongs(b, names) else { return false }
+            // 一部里分着放的两种：4K、1080P，国语、粤语
+            if let x = sharp(a), let y = sharp(b), x != y { return true }
+            if p.at != q.at, folders[p.at].up == folders[q.at].up, Self.isKind(folders[p.at].name), Self.isKind(folders[q.at].name) { return true }
+            // 只写着「第 1 集」的，不在一个文件夹里就不敢说
+            if p.at != q.at, !film(a), !film(b) { return false }
+            return known(a) || known(b)
+        }
+
+        /// 不光写着第几集（「初一/数学/第1集」「初二/数学/第1集」是两门课）：在影视分类里、文件夹写得像一部片、连着好多集，文件名里有片名、规格，或者只有片子才存成那种格式
+        private func film(_ i: Int) -> Bool {
+            let at = items[i].at, t = folders[at].title, r = items[i].reading
+            if folders[at].media || folders[at].hint != 0 && !folders[at].vague && folders[at].home == 0 || folders[at].season ?? 0 > 0 && !folders[at].chapter || serial[at] ?? false { return true }
+            return t >= 0 && styled(t) || !r.names.isEmpty && !Self.alike(r.names, t >= 0 ? folders[t].names : []) || !r.specs.isEmpty || ["mkv", "iso", "m2ts", "rmvb"].contains(ExternalNaming.ext(items[i].entry.name))
+        }
+
+        /// 文件夹只说了是哪一种：「国语」「粤语」「蓝光」「4K」「HEVC」
+        private static func isKind(_ name: String) -> Bool {
+            let kinds = ["国粤双语", "中文字幕", "普通话", "無字幕", "无字幕", "国语", "國語", "粤语", "粵語", "英语", "日语", "韩语", "台语", "双语", "原声", "配音", "中配", "中字", "蓝光", "藍光", "高清", "超清", "标清", "原盘", "原画", "无损", "杜比", "版"]
+            var t = name.lowercased()
+            for k in kinds { t = t.replacingOccurrences(of: k, with: " ") }
+            let rest = t.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            return rest.isEmpty ? t != name.lowercased() : rest.allSatisfy { isSpec($0) || $0 == "hd" || $0 == "sd" || $0 == "uhd" }
+        }
+        /// 写着几 p 的：文件名上的，没有就看文件夹
+        private func sharp(_ i: Int) -> String? {
+            func pick(_ l: [String]) -> String? { l.compactMap { s in ["4320", "2160", "1440", "1080", "720", "576", "480"].first { s.contains($0) } ?? (["4k", "uhd"].contains(s.lowercased()) ? "2160" : s.lowercased() == "8k" ? "4320" : nil) }.first }
+            return pick(items[i].reading.specs) ?? pick(folders[items[i].at].reading.specs)
+        }
+
+        /// 名字里没写着别的：「01」「狂飙 01」是，「狂飙 (2023)/生日 01」「狂飙 (2023)/IMG_0001」不是
+        private func belongs(_ i: Int, _ names: [String]) -> Bool {
+            let t = folders[items[i].at].title
+            return items[i].auto == nil && (t < 0 || items[i].reading.blank || items[i].names.isEmpty || Self.alike(items[i].names, names) || Self.alike(items[i].names, folders[t].names)) || released(i)
+        }
+
+        /// 在第几张碟里（「The Wire Season 1/Disc 2」）
+        private func disc(_ at: Int) -> String? {
+            var d = at, n = 0
+            while d >= 0, folders[d].inside, n < 4 {
+                if let p = folders[d].reading.part { return p }
+                if folders[d].kind == .titled { return nil }
+                d = folders[d].up
+                n += 1
+            }
+            return nil
+        }
+
+        /// 从碟里转出来、还没改名的：title_t00、A1_t00、title00
+        private static func isTrack(_ name: String) -> Bool { name.range(of: #"^(?:title_?t?|[A-Z]\d{1,2}_t)\d{1,3}\.[^.]+$"#, options: [.regularExpression, .caseInsensitive]) != nil }
+
+        /// 文件名自己写明了是片子，放在「家庭」里也是：有手机不会写的规格（BluRay、WEB-DL、x264）；年份写成「(2017)」，或者年份和画质都写着；「S01E05」「第 5 集」
+        private func released(_ i: Int) -> Bool {
+            let r = items[i].reading, name = items[i].entry.name
+            guard items[i].auto == nil, !ExternalNaming.isCamera(name) else { return false }
+            if r.sure == .yes, r.label == nil { return true }
+            // 手机、相机、剪辑软件不存成这几种。「家庭录像」「相册」里的除外：那是从光盘上转下来的，文件夹得写着「(2014)」
+            if ["mkv", "iso", "m2ts", "rmvb"].contains(ExternalNaming.ext(name)), let t = shelfTitle(items[i].at), folders[t].home < 2 || dated(t) { return true }
+            return !r.blank && (r.specs.contains { !ExternalNaming.shot.contains($0.uppercased()) } || r.parsed.year != nil && (!r.specs.isEmpty || Self.filmYear(ExternalNaming.stem(name))))
         }
 
         mutating func movies() -> [ExternalMovie] {
@@ -2202,39 +2990,67 @@ extension ExternalNaming {
             for t in order {
                 let l = groups[t] ?? []
                 // 这个文件夹里一共几部片（没名字的不算）
-                var clusters: [String: Int] = [:], count = 0
+                var clusters: [String: Int] = [:], sets: [[String]] = []
                 for i in l where items[i].title != nil || !items[i].reading.blank {
-                    let k = items[i].names.compactMap { clusters[$0] }.first ?? { count += 1; return count }()
-                    for n in items[i].names { clusters[n] = k }
+                    let mine = items[i].names, dated = items[i].reading.parsed.year != nil
+                    let k = mine.compactMap { clusters[$0] }.first { dated || !sets[$0].contains { x in mine.contains { $0 != x && Self.sequel(x, $0) } } } ?? { sets.append([]); return sets.count - 1 }()
+                    for n in mine {
+                        clusters[n] = k
+                        if sets[k].count < 8, !sets[k].contains(n) { sets[k].append(n) }
+                    }
                 }
+                let count = sets.count
                 for i in l {
-                    let (film, own) = film(i, t, count <= 1)
+                    var (film, own) = film(i, t, count <= 1)
+                    if unnamed(i, own ? -1 : t) || !own && doubtful(i, t) { film.bare = true }
                     let part = items[i].part ?? folders[items[i].at].reading.part ?? ""
                     // 年份知道、一样的才跨文件夹并；不知道年份的只在同一个文件夹里并
                     var keys = film.names.map { "\($0)|\(film.year.map(String.init) ?? "@\(items[i].at)")|\(part)" }
                     if let id = film.tmdb { keys.insert("#\(id)|\(part)", at: 0) }
-                    if !own { keys.append("/\(t)|\(part)") }
+                    if !own { keys.append("/\(t)|\(part)"); film.home = t }
+                    var rivals: [Int] = []
                     let hit = keys.compactMap { found[$0] }.first { k in
-                        guard let a = films[k].tmdb, let b = film.tmdb else { return true }
-                        return a == b
+                        if let a = films[k].tmdb, let b = film.tmdb { return a == b }
+                        // 都听同一个文件夹的，就是那一部
+                        if !own, films[k].home == t { return true }
+                        switch Self.kin(films[k].names, film.names, dated: film.year != nil, films: known(i) && films[k].items.first.map(known) ?? false) {
+                        case .same: return true
+                        case .other: return false
+                        case .latin where known(i) || films[k].items.first.map(known) ?? false: return true
+                        case .sequel, .latin: rivals.append(k); return false
+                        }
                     }
+                    if hit == nil, !rivals.isEmpty { film.split = true; for k in rivals { films[k].split = true } }
                     let k = hit ?? films.count
                     if hit == nil { films.append(film) } else {
                         if han(film.title), !han(films[k].title) { films[k].original = films[k].original ?? films[k].title; films[k].title = film.title }
                         films[k].original = films[k].original ?? film.original
                         films[k].tmdb = films[k].tmdb ?? film.tmdb
                         films[k].imdb = films[k].imdb ?? film.imdb
+                        films[k].bare = films[k].bare && film.bare
                         for n in film.names where !films[k].names.contains(n) { films[k].names.append(n) }
                     }
                     films[k].items.append(i)
                     for key in keys where found[key] == nil { found[key] = k }
                 }
             }
+            var alike: [String: [Int]] = [:]
+            for k in films.indices where films[k].split { alike["\(ExternalNaming.normal(films[k].title))|\(films[k].items.first.map { items[$0].at } ?? -1)", default: []].append(k) }
+            for l in alike.values where l.count > 1 {
+                let told = Self.told(l.map { (films[$0].title, films[$0].original, !(films[$0].items.first.map(known) ?? false)) })
+                for (k, t) in zip(l, told) where t != films[k].title {
+                    // 几部共用的那个名字不再是它的：给片库读的文件名照新名字写
+                    let old = ExternalNaming.normal(films[k].title)
+                    if !(films[k].items.first.map(known) ?? false) { films[k].bare = true }
+                    (films[k].title, films[k].original) = Self.renamed(t, films[k].title, films[k].original)
+                    films[k].names = [ExternalNaming.normal(t)] + films[k].names.filter { $0 != old || films[k].original.map(ExternalNaming.normal) == old }
+                }
+            }
             return films.map { f in
                 let files = f.items.sorted { (items[$0].entry.size ?? 0, items[$1].entry.path) > (items[$1].entry.size ?? 0, items[$0].entry.path) }
                     .map { file($0, title: f.title, original: f.original, names: f.names, year: f.year, mark: nil) }
                 return ExternalMovie(key: files.first?.key ?? "", title: f.title, original: f.original == f.title ? nil : f.original, year: f.year, tmdb: f.tmdb, imdb: f.imdb,
-                                     added: files.compactMap(\.modified).max(), files: files)
+                                     added: files.compactMap(\.modified).max(), files: files, bare: f.bare ? true : nil)
             }
         }
 
@@ -2255,7 +3071,11 @@ extension ExternalNaming {
             if t >= 0 {
                 let f = folders[t], p = f.reading.parsed
                 let apart = x.year != nil && p.year != nil && abs((x.year ?? 0) - (p.year ?? 0)) > 1
-                let same = Builder.alike(x.names, f.names)
+                // 「指环王/指环王2 The Lord of the Rings.mkv」「瞒天过海/瞒天过海 Ocean's Twelve.mkv」：文件写得比文件夹细，是系列里的哪一部，不听文件夹的
+                let finer = !blank && x.year == nil && p.year == nil && p.tmdb == nil && p.imdb == nil && x.names.contains { n in
+                    !f.names.contains(n) && (!single || f.names.contains { n.hasPrefix($0) && Self.sequel(n, $0) })
+                }
+                let same = !finer && Builder.alike(x.names, f.names)
                 // 「sparks-dune.mkv」这种缩写：听文件夹的
                 let poor = x.year == nil && r.specs.isEmpty && !han(x.title) && !x.title.contains(" ") && x.title.count <= 8 && x.title.count < p.title.count
                 if items[i].fixed { x.year = x.year ?? p.year } else if blank || !apart && (same || !f.pack && single && !folders[items[i].at].apart && (p.year != nil || p.tmdb != nil || p.imdb != nil || poor)) {
@@ -2277,6 +3097,8 @@ extension ExternalNaming {
                 x.title = ExternalNaming.stem(items[i].entry.name)
                 x.names = [ExternalNaming.normal(x.title)]
             }
+            // 没说是什么片（movie、00001），也没有文件夹可听：标题就是文件名。写着年份的（Play.2011）是片名
+            x.bare = blank && r.parsed.year == nil || items[i].filler
             return (x, true)
         }
 
@@ -2394,9 +3216,11 @@ extension ExternalNaming {
             return ([head] + (s > 99 ? [] : ["S\(s < 10 ? "0" : "")\(s)E\(n < 10 ? "0" : "")\(n)"]) + shelf + [name]).joined(separator: " ")
         }
         let want = Set(names + [normal(clean)])
-        if shelf.isEmpty, reads(name, want, year) { return name }
+        // 录下来的电影：名字里那个日期是哪天录的，不是哪一年的片子，不写
+        let taped = r.clock != nil && r.date.map { !normal(clean).contains(String($0)) } ?? false
+        if !taped, shelf.isEmpty, reads(name, want, year) { return name }
         let long = ([head] + shelf + [name]).joined(separator: " ")
-        if year != nil, reads(long, want, year) { return long }
+        if !taped, year != nil, reads(long, want, year) { return long }
         return ([head] + shelf + r.specs.filter { !$0.contains(" ") }).joined(separator: " ") + "." + e
     }
 

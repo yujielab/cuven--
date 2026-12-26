@@ -287,6 +287,9 @@ struct ExternalMovie: Codable, Hashable, Sendable {
     var opened: Double?
     /// 自己拍的、音乐视频：不是电影，不进影片库，也不拿名字去认是哪一部
     var clip: Bool?
+    /// WebDAV、文件夹里的：没有片名，标题是拿文件名、文件夹名顶上的，或者文件是手机、相机自己起的名字（IMG_1234）。
+    /// 只在这台设备上显示，不拿去认是哪一部（ExternalStore.wanted）
+    var bare: Bool?
     /// 分成几个文件的（cd1、cd2）一共几段；没分的没有
     var parts: Int?
     /// 服务器上有几条预告片、花絮
@@ -341,6 +344,8 @@ struct ExternalShow: Codable, Hashable, Sendable {
     var added: String?
     /// 媒体服务器上的是空的：点开才问有哪几季
     var seasons: [ExternalSeason]
+    /// 没有片名的（见 ExternalMovie.bare）
+    var bare: Bool?
     var brief: Bool?
     var opened: Double?
     var trailers: Int?
@@ -422,8 +427,80 @@ struct ExternalCatalog: Codable, Equatable, Sendable {
     var gone: [String]?
     /// 媒体服务器：用过的那几部上次核对是什么时候
     var checked: Double?
+    /// WebDAV、文件夹：按第几版规矩认的名字（ExternalNaming.version）
+    var naming: Int?
 
     var isEmpty: Bool { movies.isEmpty && shows.isEmpty }
+}
+
+/// 一个文件在清单里归在哪儿：哪一季的第几集；电影是哪一部
+struct ExternalSpot: Equatable, Sendable {
+    /// 季的路径（ExternalPath.season）；电影没有
+    var season: String?
+    var episode: Int?
+    var last: Int?
+    var label: String?
+    /// 电影的路径
+    var film: String?
+
+    var home: String { season ?? film ?? "" }
+}
+
+/// WebDAV、文件夹的清单重收了一遍：文件还是那些（编号是路径的 hash），归到哪一部、哪一季、第几集可能变了
+/// （认名字的规矩改了，或者多放进来几个）。进度、想看、下载好的、追剧记的是季和集号，照文件跟过去
+struct ExternalShift: Equatable, Sendable {
+    /// 问的那几个文件（路径）现在在哪儿
+    var spots: [String: ExternalSpot] = [:]
+    /// 原来的季、电影到哪儿去了：里面大多数文件去了哪儿就是哪儿。没变的不列
+    var moved: [String: String] = [:]
+    /// 原来就有的文件挪来挪去，每一季因此多了、少了几集：不是新到的
+    var flow: [String: Int] = [:]
+
+    /// wanted：记着进度的、下载了的那几个文件的路径
+    init(from old: ExternalCatalog, to new: ExternalCatalog, on server: String, wanted: Set<String>) {
+        var now: [String: ExternalSpot] = [:], numbers: [String: Set<Int>] = [:]
+        new.places(on: server) { path, spot in
+            now[path] = spot
+            if let s = spot.season, let n = spot.episode { numbers[s, default: []].insert(n) }
+        }
+        var votes: [String: [String: Int]] = [:], renumbered = Set<String>(), before: [String: ExternalSpot] = [:]
+        old.places(on: server) { path, was in
+            if wanted.contains(path) { before[path] = was }
+            guard let spot = now[path] else { return }
+            votes[was.home, default: [:]][spot.home, default: 0] += 1
+            if was.episode != spot.episode { renumbered.insert(was.home) }
+            guard was.home != spot.home else { return }
+            if was.season != nil { flow[was.home, default: 0] -= 1 }
+            if spot.season != nil { flow[spot.home, default: 0] += 1 }
+        }
+        for (home, to) in votes {
+            guard let most = to.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }), most.key != home, to[home] ?? 0 < most.value else { continue }
+            moved[home] = most.key
+        }
+        for path in wanted {
+            if let s = now[path] { spots[path] = s; continue }
+            // 换成了更好的一份、这一份不列了：那一季搬了家、集号没动的，跟着走
+            guard let was = before[path], let season = was.season, let to = moved[season], !renumbered.contains(season), let n = was.episode, numbers[to]?.contains(n) == true else { continue }
+            spots[path] = ExternalSpot(season: to, episode: n, last: was.last, label: was.label)
+        }
+        flow = flow.filter { $0.value != 0 }
+    }
+}
+
+extension ExternalCatalog {
+    /// 每一个文件归在哪儿
+    func places(on server: String, _ body: (String, ExternalSpot) -> Void) {
+        for m in movies {
+            let film = ExternalPath.file(server, m.key)
+            for f in m.files { body(ExternalPath.file(server, f.key), ExternalSpot(film: film)) }
+        }
+        for s in shows {
+            for n in s.seasons {
+                let season = ExternalPath.season(server, s.key, n.number)
+                for e in n.episodes { body(ExternalPath.file(server, e.file.key), ExternalSpot(season: season, episode: e.number, last: e.last, label: e.label)) }
+            }
+        }
+    }
 }
 
 /// 一台服务器最多收多少：片库是整份放在内存里的，公开的大服务器动辄几万部

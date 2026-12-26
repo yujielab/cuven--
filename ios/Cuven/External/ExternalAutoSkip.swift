@@ -34,7 +34,7 @@ struct ExternalAutoSkip: Equatable, Sendable {
     mutating func skip(at t: Double, _ m: ExternalMarks, fresh: Bool = false) -> ClosedRange<Double>? {
         guard t.isFinite else { return nil }
         defer { furthest = max(furthest, t) }
-        guard !isOver, let (s, from) = m.stretch(at: t), s.kind != .ad else { return nil }
+        guard !isOver, let (s, from) = m.stretch(at: t), s.kind != .ad, !s.tapOnly else { return nil }
         if let l = landed, l > from - 0.5, l < s.to { return nil }
         guard t - from < (fresh && from < 1 ? Self.late : Self.arrive) else { return nil }
         last = from...s.to

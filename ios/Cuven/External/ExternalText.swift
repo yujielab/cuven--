@@ -20,7 +20,7 @@ extension ExternalError {
         case .unsupported(ExternalDisc.locked): return L("这张光盘有加密，无法播放。")
         case .unsupported: return L("此设备不支持这部影片的格式。")
         case .denied: return L("服务器拒绝了此账户登录。账户可能已停用、被暂时锁定，或不允许在此设备上使用。")
-        case .blocked: return L("服务器拒绝了连接。它可能只允许指定的 App，请联系服务器的管理员。")
+        case .blocked: return L("服务器拒绝了连接。它可能只允许指定的 App。请联系服务器的管理员，允许「Cuven max」连接。")
         case .challenged: return L("此服务器开启了人机验证，暂时无法连接。")
         case .refused: return L("服务器不允许此账户播放。请联系服务器的管理员。")
         case .noDownload: return L("此服务器不允许下载。")

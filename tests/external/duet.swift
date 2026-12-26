@@ -31,6 +31,11 @@ enum Unit {
         same(ExternalDuet.isDual([c(0, 1, "你好"), c(1, 2, "你好\nHello there"), c(2, 3, "好\nこんにちは"), c(3, 4, "- 你\n- 好")]), true, "双语的那份")
         same(ExternalDuet.isDual([c(0, 1, "你好\n再见"), c(1, 2, "OK\n好"), c(2, 3, "<i>好</i>\n<i>的</i>")]), false, "单语的那份")
 
+        // 片库的主列表：说了认得双语，再写从哪一秒起，两样都在
+        let film = ExternalDuet.asking(URL(string: "https://a.example/hls/1.2.3/master.m3u8")!)
+        same([film, ExternalReel.url(film, from: 90), ExternalReel.url(ExternalReel.url(film, from: 90), from: 95), ExternalReel.url(film, from: nil)].map { $0.query ?? "" },
+             ["duo=1", "duo=1&t=90.000", "duo=1&t=95.000", "duo=1"], "片库的主列表")
+
         // 挑哪两条
         func side(_ lang: String, _ name: String = "", cues: [C]? = nil, place: ExternalReel.Sidecar.Place = .beside, forced: Bool = false, hearing: Bool = false, ext: String = "srt", index: Int? = nil) -> ExternalReel.Sidecar {
             var s = ExternalReel.Sidecar(ext: ext, lang: lang, name: name, forced: forced, isHearing: hearing, cues: cues, place: place)
@@ -55,6 +60,7 @@ enum Unit {
         same(pair([side("zh-Hans"), side("en", hearing: true), side("en")]), "简体中文 + English (0) (2)", "不带音效说明的在前")
         same(pair([side("zh-Hans", place: .online), side("en", place: .more)]), "-", "找来的别的语言不为它去下载")
         same(pair([side("zh-Hans")]), "-", "只有中文")
+        same(ExternalDuet(nil, beside: [side("en"), side("zh-Hans"), side("fr"), side("ja")], shown: 1, spoken: ["en"])?.slot(own: 3), 5, "菜单里紧跟着那条中文，不排在最后")
         let zh = line.map { c($0.start, $0.end, "这是一句") }, far = line.map { c($0.start + 200, $0.end + 200, "a line") }, near = line.map { c($0.start, $0.end, "a line") }
         same(pair([side("zh-Hans", cues: zh), side("en", cues: far)]), "-", "时间对不上的不列")
         same(pair([side("zh-Hans", cues: zh), side("en", cues: near)]), "简体中文 + English (0) (1)", "对得上的")
@@ -101,7 +107,7 @@ enum Unit {
     }
 }
 
-private extension RemuxIndex {
+extension RemuxIndex {
     /// 只有这几条音轨、字幕的索引
     init(json sounds: [String], subs: [String]) {
         self.init(size: 1, duration: 100, video: Video(number: 1), audio: sounds.enumerated().map { i, l in var a = Audio(number: i + 2); a.lang = l; return a }, muxed: 0,

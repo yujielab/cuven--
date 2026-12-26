@@ -1,7 +1,7 @@
 import Foundation
 import UserNotifications
 
-// MARK: - 新片上架通知（「我的 › 观看」里的开关）
+// MARK: - 新片上架通知（「我的 › 观看」里的开关「新片和新剧集通知」，剧集更新见 NewEpisodes）
 //
 // 以前打开这个开关只问了系统的通知权限，之后什么都不会发。现在片库里多了新的电影、新的一季剧集，就合成一条本机通知（不经服务器）。
 // · 什么时候看：App 打开、片库载入完；App 不在前台时跟着请求添加的后台刷新（RequestStore.handleBackgroundRefresh），至少隔 3 小时
@@ -17,6 +17,20 @@ enum NewTitles {
     private static let gap: TimeInterval = 3 * 3_600
 
     static var wanted: Bool { UserDefaults.standard.bool(forKey: key) }
+
+    /// 有人打开开关时（「我的」里那一行、分集最后那张卡）：系统还没问过就弹系统的询问，问过了只看结果。
+    /// 回系统里是不是关着的：拒绝过的只能到「设置」里开
+    @MainActor
+    static func ask() async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        if await center.notificationSettings().authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
+        }
+        return await blocked()
+    }
+
+    @MainActor
+    static func blocked() async -> Bool { await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied }
 
     /// 片库里的一部电影，或者一季剧集
     struct Item: Sendable {

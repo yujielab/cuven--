@@ -2,7 +2,8 @@ import Foundation
 
 /// 同一部电影、同一集，在自己的片库、自己的几台服务器上各有一份的。
 /// 三处用：一份打不开时接着放另一份；网速撑不住时换放得动的那一份；一处看完了，别处的也标成已看。
-/// 只在这台设备已经知道的里头找（清单里的、翻到过的），按同一个 TMDB 编号认，不去搜、不去翻；朋友分享来的不算
+/// 只在这台设备已经知道的里头找（清单里的、翻到过的），按同一个 TMDB 编号认，不去搜、不去翻；朋友分享来的不算。
+/// 看完了的那一样例外：每台问一次有没有这一部
 struct ExternalTwin: Equatable, Sendable {
     var path: String
     var name: String
@@ -19,10 +20,10 @@ struct ExternalTwin: Equatable, Sendable {
     /// 找到的那一份；剧集连着后面几集
     struct Found: Sendable { var twin: ExternalTwin; var rest: [EpisodeFile] = [] }
 
-    /// 这样的错换一处放：连不上、文件没了、没有能放的。限流、停用、不让这个账户放的不换：那是服务器定的规矩
+    /// 这样的错换一处放：连不上、文件没了、没有能放的、这台设备放不了这种格式。限流、停用、不让这个账户放的不换：那是服务器定的规矩
     static func helps(_ e: Error?) -> Bool {
         switch e as? ExternalError {
-        case .unreachable, .unplugged, .unpicked, .removed, .fetching, .notFound, .noStream: return true
+        case .unreachable, .unplugged, .unpicked, .removed, .fetching, .notFound, .noStream, .unsupported: return true
         case .server(let code): return code >= 500
         default: return false
         }
@@ -31,7 +32,7 @@ struct ExternalTwin: Equatable, Sendable {
     /// 这样的错，同一台服务器上别的版本也一样打不开
     static func isDown(_ e: Error?) -> Bool {
         switch e as? ExternalError {
-        case .notFound, .noStream, .removed, .fetching: return false
+        case .notFound, .noStream, .removed, .fetching, .unsupported: return false
         default: return true
         }
     }
@@ -79,6 +80,9 @@ extension ExternalStore {
 
     private func answers(_ id: String) -> Bool { !needsHand(id) && status[id] != .failed(.unreachable) && status[id] != .failed(.unplugged) }
 
+    /// 这一份现在放得了吗：片库里的都算，服务器上的看它连没连上
+    func canPlay(_ path: String) -> Bool { ExternalPath.server(of: path).map(answers) ?? true }
+
     // MARK: 电影
 
     /// 这部电影在别处的几份。自己拍的、音乐视频没有编号，自然找不到
@@ -101,6 +105,14 @@ extension ExternalStore {
             for f in m.files { add(ExternalPath.file(id, f.key), f.name, m.runtime, f.size ?? f.about) }
         }
         return out
+    }
+
+    /// 这部电影在自己哪台服务器上还有一份没标成已看的（只看手上知道的）。长按菜单里用：不去数整个片库
+    func hasUnseenCopy(film path: String) -> Bool {
+        guard servers.contains(where: { $0.kind.isMediaServer }), let want = number(of: path) else { return false }
+        func unseen(_ m: ExternalMovie) -> Bool { m.tmdb == want && m.clip != true && m.state?.played != true }
+        return servers.contains { s in s.kind.isMediaServer && catalogs[s.id]?.movies.contains(where: unseen) == true }
+            || guests.contains { slot, t in t.movie.map(unseen) == true && server(ExternalPath.server(of: slot))?.kind.isMediaServer == true }
     }
 
     // MARK: 剧集
@@ -166,7 +178,12 @@ extension ExternalStore {
         var me = ExternalTwin(path: path, name: name)
         me.seconds = model?.playback.entry(path).flatMap { $0.duration > 0 ? $0.duration : nil }
         if pace != nil, let f = ExternalPlayback.shared.opened(path)?.stream { (me.size, me.seconds) = (f.size, me.seconds ?? f.duration) }
-        func best(_ l: [ExternalTwin]) -> ExternalTwin? { (pace.map { ExternalTwin.lighter(l, than: me, pace: $0) } ?? ExternalTwin.ranked(l, like: me)).first }
+        func best(_ l: [ExternalTwin]) -> ExternalTwin? {
+            let all = pace.map { ExternalTwin.lighter(l, than: me, pace: $0) } ?? ExternalTwin.ranked(l, like: me)
+            // 格式放不了的，别的服务器上多半也是那一种：片库里有就先试片库的
+            if pace == nil, case .unsupported? = error as? ExternalError, let own = all.first(where: { !ExternalPath.isExternal($0.path) }) { return own }
+            return all.first
+        }
         guard let series else {
             if me.seconds == nil, let (id, key) = ExternalPath.split(path) { me.seconds = catalogs[id]?.movie(String(key.prefix { $0 != "~" }))?.runtime.map { Double($0) * 60 } }
             return best(twins(film: path).filter { other($0.path) }).map { ExternalTwin.Found(twin: $0) }
@@ -193,22 +210,66 @@ extension ExternalStore {
     /// 在这里放完的、手动标成已看的（片库里的也算）：自己别的服务器上的同一部、同一集也标成已看。
     /// 只标「已看」，不标未看、不动收藏。走 ExternalStore+State 那一本账：没网记着，连上了补
     func seen(_ path: String, series: String? = nil, episode n: Int? = nil) {
-        guard ready, !DemoData.enabled, !ExternalMore.shared.isExtra(path), servers.contains(where: { $0.kind.isMediaServer && $0.id != ExternalPath.server(of: path) }) else { return }
+        // 这台的「因为你看过」照刚看过的电影来：重问
+        if series == nil, let id = ExternalPath.server(of: path), !ExternalMore.shared.isExtra(path) { ServerMemory.shared.stale(id) }
+        guard ready, !DemoData.enabled, !ExternalMore.shared.isExtra(path), hasOthers(than: path) else { return }
         let slot = path + "|" + (series ?? "")
         // 放到片尾那几十秒里会来好几次
         guard Date().timeIntervalSince(ExternalSeen.at[slot] ?? .distantPast) > 600 else { return }
         ExternalSeen.at[slot] = Date()
-        let here = ExternalPath.server(of: path)
-        func others(_ l: [String]) -> [String] { l.filter { p in ExternalPath.server(of: p).map { $0 != here } ?? false } }
-        guard let series else { return copy(others(twins(film: path).map(\.path)), nil) }
-        guard let n = number(episode: path, n) else { return }
-        copy(others(twins(season: series)), n)
+        let find: () -> [String], want: ExternalWanted?, at: Int?
+        if let series {
+            guard let n = number(episode: path, n) else { return }
+            (find, want, at) = ({ self.twins(season: series) }, wanted(season: series), n)
+        } else {
+            (find, want, at) = ({ self.twins(film: path).map(\.path) }, wanted(film: path), nil)
+        }
+        Task {
+            // 这一次没问成的，过一分钟还可以再来
+            if await !spread(from: path, want, at, find) { ExternalSeen.at[slot] = Date().addingTimeInterval(-540) }
+        }
     }
 
     /// 一整季手动标成已看
     func seen(season path: String) {
-        guard ready, !DemoData.enabled else { return }
-        copy(twins(season: path).filter { p in ExternalPath.server(of: p).map { $0 != ExternalPath.server(of: path) } ?? false }, nil)
+        guard ready, !DemoData.enabled, hasOthers(than: path) else { return }
+        let want = wanted(season: path)
+        Task { _ = await spread(from: path, want, nil) { self.twins(season: path) } }
+    }
+
+    /// 除了它自己那台，还有没有别的媒体服务器
+    private func hasOthers(than path: String) -> Bool { servers.contains { $0.kind.isMediaServer && $0.id != ExternalPath.server(of: path) } }
+
+    /// 手上知道的先标；还有哪台说不准的去问一遍（和点开详情页问的是同一句，十分钟里问过的不重问），问到的补上。
+    /// 从「继续观看」直接放的没经过详情页，大的服务器上多半的影片又不在清单里，以前就标不上。回标了没有
+    private func spread(from path: String, _ want: ExternalWanted?, _ n: Int?, _ find: () -> [String]) async -> Bool {
+        let here = ExternalPath.server(of: path)
+        func others() -> [String] { find().filter { p in ExternalPath.server(of: p).map { $0 != here } ?? false } }
+        let known = others(), held = Set(known.compactMap { ExternalPath.server(of: $0) })
+        copy(known, n)
+        guard let want, reachable.contains(where: { $0.id != here && !held.contains($0.id) }) else { return !known.isEmpty }
+        await look(for: want)
+        let more = others().filter { !known.contains($0) }
+        copy(more, n)
+        return !known.isEmpty || !more.isEmpty
+    }
+
+    /// 按编号认得出的才去问
+    private func wanted(film path: String) -> ExternalWanted? {
+        guard let model, let id = number(of: path) else { return nil }
+        guard let v = model.video(path: path) else {
+            // 翻到的、清单里没有的：照手上那张卡
+            let film = ExternalPath.split(path).flatMap { s, key in guests[ExternalPath.file(s, String(key.prefix { $0 != "~" }))] }
+            return ExternalWanted(isMovie: true, tmdb: id, names: film.map { [$0.title, $0.original].compactMap { $0 } } ?? [], year: film?.year)
+        }
+        let m = model.meta(v)
+        return ExternalWanted(isMovie: true, tmdb: id, names: [m?.title, m?.originalTitle, m?.en].compactMap { $0 }, year: model.year(v))
+    }
+
+    private func wanted(season path: String) -> ExternalWanted? {
+        guard let model, let s = model.season(path: path) else { return nil }
+        let w = ExternalWanted(s, model)
+        return w.tmdb == nil ? nil : w
     }
 }
 

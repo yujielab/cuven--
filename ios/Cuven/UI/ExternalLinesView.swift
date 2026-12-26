@@ -1,6 +1,6 @@
 import SwiftUI
 
-// 「登录信息」›「线路」：同一台 Emby / Jellyfin 的几个地址（Plex 的由账户给，不用人加）。点哪条用哪条，左滑删除；正在用的那条不能删。
+// 一台服务器的设置 ›「线路」：同一台 Emby / Jellyfin 的几个地址（Plex 的由账户给，不用人加）。点哪条用哪条，左滑删除；正在用的那条不能删。
 // 进来时各问一次要多久，只给人看。正在用的不通时按先后换（ExternalStore.reroute），换了网络换回那儿该用的（ExternalStore+Net）；人在这里挑的先不动
 
 extension ExternalLine {
@@ -36,7 +36,7 @@ struct ExternalLinesView: View {
     private var store: ExternalStore { .shared }
 
     var body: some View {
-        // 弹层开着时把它移除了：空着
+        // 开着时把它移除了：空着
         let s = store.server(id), lines = s?.routes ?? []
         List {
             Section {

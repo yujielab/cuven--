@@ -62,7 +62,12 @@ struct WatchEntry: Codable, Hashable, Identifiable {
     var queued: Bool?
     /// 从「继续观看」里拿掉了：位置留着，详情页还能接着放
     var hidden: Bool?
+    /// 什么时候拿掉的（毫秒）：片库的影片跟到别的设备（CloudMerge.progress）
+    var hiddenAt: Int64?
     var id: String { path }
+
+    /// 看到这么多就算看过：写「已看」、接下一集、追剧都照它。0.95 是另一回事：到那儿才当放完，不再接着放
+    static let seen = 0.9
 
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 }
     var remaining: Double { max(0, duration - position) }
@@ -97,6 +102,13 @@ final class PlaybackStore {
     }
 
     func entry(_ path: String) -> WatchEntry? { entries[path] }
+
+    /// 同一部电影的几份里，最近看到一半的是哪一份。after：只算那以后看的
+    func lastHalf(among paths: [String], after: Date? = nil) -> String? {
+        paths.compactMap { p in resumePosition(p) == nil ? nil : entries[p] }
+            .filter { e in after.map { e.updated > $0 } ?? true }
+            .max { $0.updated < $1.updated }?.path
+    }
 
     func update(_ e: WatchEntry) {
         // 时长是无穷大的（直播流、还没读出时长）不记：JSON 写不了无穷大，一条写不了，整份进度都存不下来
@@ -133,6 +145,22 @@ final class PlaybackStore {
         persist(upload: !ExternalPath.isExternal(path))
     }
 
+    /// 手动标成已看、未看的（LibraryMark）：记上的、不要了的一次改完，别的设备跟着
+    func settle(_ list: [WatchEntry], dropping paths: [String]) {
+        let gone = paths.filter { entries[$0] != nil }
+        guard !list.isEmpty || !gone.isEmpty else { return }
+        var next = entries
+        for p in gone { next[p] = nil }
+        for e in list {
+            next[e.path] = e
+            removed[e.path] = nil
+        }
+        entries = next
+        tomb(gone)
+        saveRemoved()
+        persist()
+    }
+
     /// 从服务器拉回来的（ExternalStore+State）：不是用户刚在这里看的，不叫云同步。片长不知道的（排着的下一集）也收
     func absorb(_ list: [WatchEntry], dropping: [String]) {
         var next = entries
@@ -145,11 +173,17 @@ final class PlaybackStore {
 
     /// 从「继续观看」里拿掉，位置留着：详情页还能接着放，再放又回来
     func hide(_ paths: [String]) {
-        var next = entries
-        for p in paths { next[p]?.hidden = true }
+        var next = entries, shared = false
+        for p in paths {
+            guard var e = next[p], e.hidden != true else { continue }
+            e.hidden = true
+            // 自己服务器上的由那台服务器带到别的设备。别的设备的钟快一点，也算是看过以后才拿掉的
+            if !ExternalPath.isExternal(p) { e.hiddenAt = max(CloudClock.now, CloudClock.ms(e.updated)); shared = true }
+            next[p] = e
+        }
         guard next != entries else { return }
         entries = next
-        persist(upload: false)
+        persist(upload: shared)
     }
 
     /// 一集看到哪儿：本机记的、服务器上记的，用新的。都没有是 nil。
@@ -163,6 +197,11 @@ final class PlaybackStore {
         let position = s.position ?? 0, length = max(Double(f.runtime ?? 0) * 60, position + 1)
         return WatchEntry(path: f.path, name: f.name, title: mine?.title ?? "", subtitle: f.text, artwork: mine?.artwork, position: position > 0 ? position : length, duration: length,
                           updated: at.map { Date(timeIntervalSince1970: $0) } ?? .distantPast, seriesPath: series, episode: f.ep)
+    }
+
+    /// 一集看到一半的，看到第几秒（本机记的、服务器上记的，用新的）；没看过、看完了的是 nil
+    func half(_ f: EpisodeFile, of series: String) -> Double? {
+        mark(f, of: series).flatMap { $0.position > 30 && $0.fraction < 0.95 ? $0.position : nil }
     }
 
     /// 这一季最近看的是哪一集（第几个文件、看到哪儿）
@@ -209,12 +248,7 @@ final class PlaybackStore {
     /// 合并好的那一份写回本机（不再触发上传）
     func applyCloud(_ doc: ProgressDoc) {
         var next = entries.filter { ExternalPath.isExternal($0.key) }      // 云端没有的那几条照旧留着
-        for c in doc.entries {
-            var e = c.entry
-            // 在这台设备上从「继续观看」拿掉的：别的设备没有再看过就还是拿掉的
-            if let old = entries[c.path], old.hidden == true, CloudClock.ms(old.updated) >= c.updated { e.hidden = true }
-            next[c.path] = e
-        }
+        for c in doc.entries { next[c.path] = c.entry }
         if removed != doc.removed {
             removed = doc.removed
             saveRemoved()
@@ -295,6 +329,25 @@ final class PlaybackStore {
             entries = next
             persist()
         }
+    }
+
+    /// 文件夹、WebDAV 的清单重收以后，文件归到了别的季、别的集号（ExternalShift）：看到哪儿、什么时候看的都不动，只改归在哪儿
+    func refile(_ spots: [String: ExternalSpot]) {
+        var next = entries
+        for (path, s) in spots {
+            guard var e = next[path] else { continue }
+            if let season = s.season {
+                e.seriesPath = season
+                e.episode = s.episode
+                e.subtitle = EpisodeFile(ep: s.episode, path: path, name: e.name, last: s.last, label: s.label).text
+            } else if e.seriesPath != nil {
+                (e.seriesPath, e.episode, e.subtitle, e.queued) = (nil, nil, nil, nil)
+            }
+            next[path] = e
+        }
+        guard next != entries else { return }
+        entries = next
+        persist(upload: false)
     }
 
     /// upload：要不要让云同步传上去（刚从云端来的、外接影片的不用）
@@ -425,6 +478,17 @@ final class WatchlistStore {
         }
     }
 
+    /// 和 PlaybackStore.refile 一样：加过「想看」的那一季、那一部现在在哪儿（ExternalShift.moved）
+    func refile(_ moved: [String: String]) {
+        guard items.contains(where: { moved[$0.key] != nil }) else { return }
+        var seen = Set<String>()
+        items = items.map { it in
+            guard let to = moved[it.key] else { return it }
+            return WatchItem(key: to, kind: ExternalPath.tv(to) == nil ? .movie : .series, added: it.added)
+        }.filter { seen.insert($0.key).inserted }
+        save(upload: false)
+    }
+
     private func save(upload: Bool = true) {
         guard !DemoData.enabled, let d = try? JSONEncoder().encode(items) else { return }
         UserDefaults.standard.set(d, forKey: storeKey)
@@ -478,6 +542,17 @@ struct LibraryNow {
         }
         guard let p = moves[path], let s = LibMoves.season(of: p, in: series) else { return nil }
         return (p, s)
+    }
+
+    /// 下载好的一集现在在哪儿（Precache.relink）：没动的原样回去，挪了、换了一份的回新位置，那一季真的没有了是 nil
+    func place(of path: String, in season: String) -> (path: String, season: String)? {
+        if let to = episode(path, in: season) { return to }
+        // 季还在，这一集的文件挪了、换了一份
+        if seasons.contains(season), let p = moves[path], moves[p] != path, let s = LibMoves.season(of: p, in: series) { return (p, s) }
+        if seasons.contains(season) { return (path, season) }
+        // 一个文件夹后来拆成了几季（路径后面多了「#S2」）：文件没动，在哪一季说不准的照原来的
+        let homes = series.filter { path.hasPrefix(LibMoves.dir($0.path) + "/") }
+        return homes.isEmpty ? nil : (path, homes.count == 1 ? homes[0].path : season)
     }
 
     /// 一季的路径是文件夹：这个文件夹里随便哪个文件挪去了哪儿，就看新位置在哪一季
@@ -688,6 +763,10 @@ final class AppModel {
         watchlist.relink(videos: ownVideos, series: ownSeries, moves: libMoves, twin: twin)
         // 下载好的也跟过去。手上还是上次存的片库时不叫：少了哪一部说不准，会错当成「已不在片库」
         if libraryFetched { Precache.shared.relink(videos: ownVideos, moves: libMoves, twin: twin) }
+        // 分集按剧集表认；挪动表是跟着片库清单来的，两样都取到了才说得准
+        if libraryFetched, seriesFetched, !ownSeries.isEmpty {
+            Precache.shared.relink(episodes: LibraryNow(videos: ownVideos, series: ownSeries, moves: libMoves, twin: nil))
+        }
     }
 
     /// 进度、片单里记着的那个电影文件没有了：同一部现在留着的是哪一份（按资料里的 TMDB 编号认，那个文件名的资料还在本机）
@@ -767,7 +846,9 @@ final class AppModel {
     /// 清除「继续观看」。用户自己的服务器上，看到哪儿、看过没有都不动，只从那里的「继续观看」拿掉
     func clearContinue() {
         ExternalStore.shared.hideWatching(continueWatching.filter { ExternalPath.isExternal($0.path) }, everything: true)
+        let half = playback.entries.values.filter { $0.seriesPath == nil }.map(\.path)
         playback.clearAll()
+        LibraryMemory.shared.clear(half, playback.removed)
     }
 
     private func restore() {
@@ -891,11 +972,17 @@ final class AppModel {
     }
 
     /// 媒体服务器上的一部剧（ext:…/tv/编号）在片库里是哪一张卡：同一部剧别处也有的，就是别处那张
-    func season(ofShow path: String) -> Series? {
-        let mine = shelf.series.filter { $0.path == path || $0.path.hasPrefix(path + "/") }
+    func season(ofShow path: String) -> Series? { Self.card(shelf.series.filter { $0.path == path || $0.path.hasPrefix(path + "/") }) { s in let key = showKey(s); return uniqueSeries.first { showKey($0) == key } } }
+    /// 一次问很多部（一台服务器的整页，ExternalStore.listed）：先排成表再查，不用每一部都把片库过一遍
+    func seasonsByShow() -> (String) -> Series? {
+        var mine: [String: [Series]] = [:], cards: [String: Series] = [:]
+        for s in shelf.series { if let t = ExternalPath.tv(s.path) { mine[ExternalPath.show(t.server, t.show), default: []].append(s) } }
+        for s in uniqueSeries { let k = showKey(s); if cards[k] == nil { cards[k] = s } }
+        return { path in Self.card(mine[path] ?? []) { cards[self.showKey($0)] } }
+    }
+    private static func card(_ mine: [Series], _ found: (Series) -> Series?) -> Series? {
         guard let first = mine.first else { return nil }
-        let key = showKey(first)
-        return uniqueSeries.first { showKey($0) == key } ?? mine.dropFirst().reduce(first) { Self.preferredSeason($1, over: $0) ? $1 : $0 }
+        return found(first) ?? mine.dropFirst().reduce(first) { preferredSeason($1, over: $0) ? $1 : $0 }
     }
 
     /// 同一季的几处来源：片库自己的、几台服务器上的。只有一处的就是它自己
@@ -1734,7 +1821,7 @@ final class AppModel {
         return t.series ? ownSeries.isEmpty && !seriesFetched : movies.isEmpty || ownVideos.isEmpty && !libraryFetched
     }
 
-    /// 链接里只有路径的编号，倒推不回去：小组件上的、在看的、想看的、下载了的里面有没有它。
+    /// 链接里只有路径的编号，倒推不回去：小组件上的、在看的、想看的、下载了的、交给系统搜索的里面有没有它。
     /// 片库里一时没有这一部时（清单还没读好、剧还没点开过）才用得着
     private func usedPath(_ t: DeepLink.Target) -> String? {
         guard let id = t.pathID else { return nil }
@@ -1744,7 +1831,7 @@ final class AppModel {
         for e in playback.entries.values { all.append(e.seriesPath ?? e.path) }
         for i in Precache.shared.items.values { if let s = i.series { all.append(s) } }
         all += all.compactMap { ExternalPath.tv($0) }.map { ExternalPath.show($0.server, $0.show) }
-        return all.first { PrecacheFiles.id(for: $0) == id }
+        return all.first { PrecacheFiles.id(for: $0) == id } ?? ExternalSeenFilms.shared.path(of: id)
     }
 
     private func resolveSeriesLink(_ t: DeepLink.Target, _ path: String?) -> Series? {
@@ -2071,13 +2158,13 @@ final class AppModel {
         DiskCache.save(TrailerIndex(known: trailerKnown, stamps: trailerStamps), "trailer-index.json")
     }
 
-    /// 剧集：同样按英文名找，类型要是 Show
+    /// 剧集：同样按英文名找，类型要是 Show。那边写的是首播那一年，自己服务器上的一季写的是这一季的
     func atv(for s: Series) async -> AtvLookup? {
         if DemoData.enabled { return nil }
         if let hit = atvCache[s.path] { return hit }
         let m = seriesMetas[s.path]
         if s.isExternal, (m?.id ?? 0) <= 0 { return nil }
-        let (r, transient) = await atvFetch(names: [s.isExternal ? nil : s.en, m?.en, m?.originalTitle], year: Int(s.year ?? "") ?? m?.year.flatMap { Int($0.prefix(4)) }, type: "Show")
+        let (r, transient) = await atvFetch(names: [s.isExternal ? nil : s.en, m?.en, m?.originalTitle], year: (s.isExternal ? m?.year.flatMap { Int($0.prefix(4)) } : nil) ?? Int(s.year ?? "") ?? m?.year.flatMap { Int($0.prefix(4)) }, type: "Show")
         // 和电影一样：网络断了 / 后端出错只算这次没有，不记下来（以前也记成「没有」，这回打开 App 这部剧就再也没有预告片）
         if !transient { atvCache[s.path] = .some(r) }
         return r
@@ -2601,7 +2688,7 @@ final class AppModel {
     /// 同一部剧几张卡留哪一张（用户要求）：季新的；同一季留 /auto 外面的、集数多的、最新入库的；
     /// 再都一样按路径（留哪张不随剧集表的先后变）
     nonisolated static func preferredSeason(_ a: Series, over b: Series) -> Bool {
-        let sa = a.season ?? 0, sb = b.season ?? 0
+        let sa = Series.rank(a.season ?? 0), sb = Series.rank(b.season ?? 0)
         if sa != sb { return sa > sb }
         let aa = Self.inAutoFolder(a), ab = Self.inAutoFolder(b)
         if aa != ab { return ab }

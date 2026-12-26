@@ -6,7 +6,7 @@ import SwiftUI
 // · 下载（用户要求「下载指的是预先缓存 100%」：Precache.download）：整部缓存到本机，在 App 里放（离线也行）。
 //   ↓ → 一圈进度 + 停止方块（下载中，点开是「暂停 / 取消」）→ 一圈进度 + ↓（暂停了、断了，点开是「继续 / 取消」）→ ✓（点开是「删除下载」）；
 //   不能下载的片源（片库里不是 MKV 的、外接的光盘：Precache.offersDownload）没有这颗钮；片库里换了文件的，下载的那一份跟过来（Precache.relink）；
-// · 外接影片一样。外接剧集一集一集下：在分集卡的菜单里（EpisodeDownloadItems）；整季的在季菜单里（SeasonDownloadItems），一集接一集地下；
+// · 外接影片一样。剧集（片库的、外接的）一集一集下：在分集卡的菜单里（EpisodeDownloadItems）；整季的是「剧集」那一行右边的一颗钮（SeasonDownloadButton），季菜单里也有（SeasonDownloadItems），一集接一集地下；
 // · 以前还有一颗「分享」（发一条 cuven://movie/<TMDB 编号> 的链接）：用户要求移除。别人发来的这种链接照样打得开（DeepLink）。
 
 struct DetailDownloadButton: View {
@@ -99,12 +99,17 @@ enum DetailDownloadStarter {
     /// 提示里的设备名：iPad 上写「iPad」，别的写「iPhone」（「设置」里那一项就叫「iPhone 储存空间」「iPad 储存空间」）
     @MainActor static var deviceName: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
 
+    /// 一集能不能下。整页、整张卡用它：不看下载到哪儿了（Precache.items），下载有了变化不跟着重算
+    @MainActor static func offers(_ f: EpisodeFile) -> Bool {
+        f.isExternal ? ExternalStore.shared.hasOriginal(f.path) : Precache.canDownload(f.path)
+    }
+
     @MainActor
     static func start(video: Video, title: String, runtime: Int?) -> PrecacheAlert? {
         alert(Precache.shared.download(path: video.path, name: video.name, title: title, size: video.size, runtime: runtime), episode: false)
     }
 
-    /// 外接剧集的一集。series：是哪一季的（路径）
+    /// 剧集的一集。series：是哪一季的（路径）
     @MainActor
     static func start(_ f: EpisodeFile, of series: String, title: String, runtime: Int?) -> PrecacheAlert? {
         alert(Precache.shared.download(path: f.path, name: f.name, title: title, size: f.size, runtime: runtime, series: series, episode: f), episode: true)
@@ -130,7 +135,7 @@ enum DetailDownloadStarter {
     }
 }
 
-// MARK: - 一集的下载（外接剧集）
+// MARK: - 一集的下载
 
 /// 分集卡的菜单里那几项（「•••」和长按共用）。单独一个视图（卡顿）：下载有了变化只有它重算，卡不动
 struct EpisodeDownloadItems: View {
@@ -147,7 +152,12 @@ struct EpisodeDownloadItems: View {
         if let it = Precache.shared.item(path: file.path), it.isFull {
             switch it.phase {
             case .done:
-                Button(L("删除下载"), systemImage: "trash", role: .destructive) { confirmDelete = true }
+                if it.path == file.path {
+                    deleteButton
+                } else {
+                    // 片库里这一集换了一份：有网时放的是新的那一份
+                    Section(L("下载的是另一个版本，没有网络时播放。")) { deleteButton }
+                }
             case .downloading, .queued, .preparing:
                 Button(L("暂停下载"), systemImage: "pause") { Precache.shared.pause(path: file.path) }
                 Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: file.path) }
@@ -163,9 +173,67 @@ struct EpisodeDownloadItems: View {
             }
         }
     }
+
+    private var deleteButton: some View {
+        Button(L("删除下载"), systemImage: "trash", role: .destructive) { confirmDelete = true }
+    }
 }
 
-/// 季菜单里的「下载这一季」：看过的、下好的不算。单独一个视图（卡顿）：下载有了变化只有它重算
+/// 「剧集」那一行、季菜单左边的一颗钮，和电影右上角那颗一个意思：没下过是 ↓（先问大小），在下是一圈进度，下好了是 ✓。
+/// 都看过了、一集也没下的没有它。单独一个视图（卡顿）：下载有了变化只有它重算
+struct SeasonDownloadButton: View {
+    @Environment(AppModel.self) private var model
+    let files: [EpisodeFile]
+    /// 是哪一季的（路径）
+    let series: String
+    @Binding var asking: SeasonDownload?
+
+    var body: some View {
+        let s = SeasonDownload.state(files, of: series, model)
+        Group {
+            if !s.busy.isEmpty {
+                menu { DownloadRing(progress: s.progress, running: s.running) }
+                    .accessibilityLabel(s.running ? L("正在下载") : L("下载已暂停"))
+                    .accessibilityValue("\(Int((s.progress * 100).rounded()))%")
+            } else if !s.left.isEmpty {
+                Button { asking = SeasonDownload(files: s.left) } label: { spot { icon("arrow.down.circle") } }
+                    .accessibilityLabel(L("下载这一季"))
+            } else if !s.whole.isEmpty {
+                menu { icon("checkmark.circle") }
+                    .accessibilityLabel(L("已下载"))
+            }
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityIdentifier("season-download")
+        // 圆的中间对着旁边那行字的中间；点得到 44 见方（F74），这一行不因此变高（F12）
+        .padding(.vertical, -12)
+        .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 5.5 }
+    }
+
+    private func menu<Label: View>(@ViewBuilder _ label: () -> Label) -> some View {
+        let shown = label()
+        return Menu {
+            SeasonDownloadItems(files: files, series: series, asking: $asking)
+        } label: {
+            spot { shown }
+        }
+        .menuStyle(.button)
+    }
+
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name).font(.system(size: 20, weight: .medium))
+    }
+
+    private func spot<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .foregroundStyle(DSInk.secondary)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+/// 一季的下载那几项（季菜单、标题行那颗钮共用）：看过的不下。单独一个视图（卡顿）：下载有了变化只有它重算
 struct SeasonDownloadItems: View {
     @Environment(AppModel.self) private var model
     let files: [EpisodeFile]
@@ -174,28 +242,37 @@ struct SeasonDownloadItems: View {
     @Binding var asking: SeasonDownload?
 
     var body: some View {
-        let pre = Precache.shared
-        let busy = files.filter { f in pre.item(path: f.path).map { $0.isFull && $0.phase != .done } ?? false }
-        let left = files.filter { f in
-            pre.offersDownload(f.path) && pre.item(path: f.path)?.isFull != true && (model.playback.mark(f, of: series)?.fraction ?? 0) < 0.9
-        }
-        if !left.isEmpty || !busy.isEmpty {
+        let pre = Precache.shared, s = SeasonDownload.state(files, of: series, model)
+        if !s.left.isEmpty || !s.busy.isEmpty || !s.whole.isEmpty {
             Section {
-                if !left.isEmpty {
-                    Button(L("下载这一季"), systemImage: "arrow.down") { asking = SeasonDownload(files: left) }
+                if !s.left.isEmpty {
+                    Button(L("下载这一季"), systemImage: "arrow.down") { asking = SeasonDownload(files: s.left) }
                 }
-                if !busy.isEmpty {
-                    Button(L("取消这一季的下载"), systemImage: "xmark", role: .destructive) { for f in busy { pre.delete(path: f.path) } }
+                if s.running {
+                    Button(L("暂停下载"), systemImage: "pause") { pre.pause(season: s.busy) }
+                } else if s.busy.contains(where: { pre.canResume($0.path) }) {
+                    Button(L("继续下载"), systemImage: "arrow.down") { pre.resume(season: s.busy) }
+                }
+                if !s.busy.isEmpty {
+                    Button(L("取消这一季的下载"), systemImage: "xmark", role: .destructive) { pre.delete(season: s.busy) }
+                } else if !s.whole.isEmpty {
+                    Button(L("删除这一季的下载"), systemImage: "trash", role: .destructive) { asking = SeasonDownload(files: s.whole, deleting: true) }
                 }
             }
         }
     }
 }
 
-/// 要一起下的那几集
+/// 要一起下（或者一起删）的那几集
 struct SeasonDownload: Identifiable {
     let files: [EpisodeFile]
-    var id: String { files.first?.path ?? "" }
+    var deleting = false
+    var id: String { (deleting ? "-" : "+") + (files.first?.path ?? "") }
+
+    /// 看到九成就算看过，和分集卡上的「已看」一样
+    @MainActor static func state(_ files: [EpisodeFile], of series: String, _ model: AppModel) -> Precache.SeasonState {
+        Precache.shared.season(files) { (model.playback.mark($0, of: series)?.fraction ?? 0) >= 0.9 }
+    }
 
     /// 大约多大（GB）；有一集不知道多大就不说
     var gigabytes: Int? {
@@ -205,7 +282,7 @@ struct SeasonDownload: Identifiable {
     }
 }
 
-/// 「下载这一季」先问一句要占多少；放不下全部的说下到哪一集
+/// 「下载这一季」先问一句要占多少，放不下全部的说下到哪一集；「删除这一季的下载」也先问一句
 struct SeasonDownloadQuestion: ViewModifier {
     let series: Series
     /// 「剧名」；「第 1 季」
@@ -215,17 +292,27 @@ struct SeasonDownloadQuestion: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .confirmationDialog(L("下载这一季？"), isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), titleVisibility: .visible, presenting: asking) { s in
+            .confirmationDialog(L("下载这一季？"), isPresented: asks(deleting: false), titleVisibility: .visible, presenting: asking) { s in
                 Button(L("下载")) { start(s) }
                 Button(L("取消"), role: .cancel) {}
             } message: { s in
                 Text(s.gigabytes.map { L("还没看的几集会一集接一集下载，大约需要 \($0) GB。") } ?? L("还没看的几集会一集接一集下载。"))
+            }
+            .confirmationDialog(L("删除这一季的下载？"), isPresented: asks(deleting: true), titleVisibility: .visible, presenting: asking) { s in
+                Button(L("删除下载"), role: .destructive) { Precache.shared.delete(season: s.files) }
+                Button(L("取消"), role: .cancel) {}
+            } message: { _ in
+                Text(L("这一季下载的几集会从这台 \(DetailDownloadStarter.deviceName) 上移除。之后可以再次下载。"))
             }
             .alert(alert?.title ?? "", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } }), presenting: alert) { _ in
                 Button(L("好"), role: .cancel) {}
             } message: { a in
                 Text(a.message)
             }
+    }
+
+    private func asks(deleting: Bool) -> Binding<Bool> {
+        Binding(get: { asking?.deleting == deleting }, set: { if !$0, asking?.deleting == deleting { asking = nil } })
     }
 
     private func start(_ s: SeasonDownload) {
@@ -387,16 +474,18 @@ struct GoneDownloads: View {
 struct DownloadBadge: View {
     let path: String
     var size: CGFloat = 22
+    /// path 是一季：点了下载的那几集合起来
+    var season = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let it = Precache.shared.item(path: path)
-        let full = it?.isFull == true
+        let it = mark
+        let full = it != nil
         // 外面一层一直在（空的时候不占地方）：动画挂在它上面，里面那颗冒出来 / 收回去才有人带
         ZStack {
-            if let it, full {
+            if let it {
                 Group {
-                    if it.phase == .done {
+                    if it.whole {
                         Image(systemName: "arrow.down")
                             .font(.system(size: size * 0.5, weight: .bold))
                             .foregroundStyle(.black)
@@ -404,7 +493,6 @@ struct DownloadBadge: View {
                             .background(Circle().fill(Color(white: 0.72)))
                     } else {
                         let p = max(0.001, min(1, it.progress))
-                        let running = it.phase == .downloading || it.phase == .queued || it.phase == .preparing
                         ZStack {
                             Circle().fill(Color.black.opacity(0.45))
                             Circle().stroke(Color.white.opacity(0.22), lineWidth: size * 0.14)
@@ -416,7 +504,7 @@ struct DownloadBadge: View {
                         }
                         .padding(size * 0.07)
                         .frame(width: size, height: size)
-                        .opacity(running ? 1 : 0.6)
+                        .opacity(it.running ? 1 : 0.6)
                         .animation(.easeInOut(duration: 0.4), value: p)
                     }
                 }
@@ -429,16 +517,22 @@ struct DownloadBadge: View {
         // 角标冒出来 / 收回去、那一圈换成下好了的那一颗，都带过渡。以前只写了 transition、没有动画带它：
         // 按下「下载」角标是直接跳出来的，下完那一下也是直接换
         .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: full)
-        .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: it?.phase == Precache.Phase.done)
+        .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: it?.whole == true)
+    }
+
+    private var mark: (whole: Bool, progress: Double, running: Bool)? {
+        if season { return Precache.shared.mark(season: path) }
+        guard let it = Precache.shared.item(path: path), it.isFull else { return nil }
+        return (it.phase == .done, it.progress, it.phase == .downloading || it.phase == .queued || it.phase == .preparing)
     }
 }
 
 extension View {
     /// 卡的右上角压一颗下载角标（这一部没在下载、没下好就什么都没有）
-    func downloadBadge(_ path: String?, inset: CGFloat = 8, size: CGFloat = 22) -> some View {
+    func downloadBadge(_ path: String?, inset: CGFloat = 8, size: CGFloat = 22, season: Bool = false) -> some View {
         overlay(alignment: .topTrailing) {
             if let path {
-                DownloadBadge(path: path, size: size)
+                DownloadBadge(path: path, size: size, season: season)
                     .padding(inset)
                     .allowsHitTesting(false)
             }

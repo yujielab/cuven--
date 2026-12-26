@@ -253,6 +253,12 @@ enum L10n {
         return s
     }
 
+    /// 「2023 年 4 月」/ "Apr 2023"
+    static func yearMonth(_ year: Int, _ month: Int) -> String {
+        guard isEnglish, let s = englishDate(year: year, month: month, day: nil) else { return "\(year) 年 \(month) 月" }
+        return s
+    }
+
     /// 一个日期按界面语言排成「月 日」（中文：「3 月 5 日」；英文按地区的习惯）
     static func monthDay(_ date: Date, calendar: Calendar = .current) -> String {
         let c = calendar.dateComponents([.month, .day], from: date)
@@ -260,14 +266,14 @@ enum L10n {
     }
 
     /// 英文的日期：月份用缩写，顺序、标点照地区的习惯。按公历排（数字本来就是公历的年月日）
-    private static func englishDate(year: Int?, month: Int, day: Int) -> String? {
-        guard (1...12).contains(month), (1...31).contains(day), let utc = TimeZone(secondsFromGMT: 0) else { return nil }
+    private static func englishDate(year: Int?, month: Int, day: Int?) -> String? {
+        guard (1...12).contains(month), (1...31).contains(day ?? 1), let utc = TimeZone(secondsFromGMT: 0) else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = utc
         // 没给年份的用闰年：2 月 29 日也排得出来
-        guard let date = calendar.date(from: DateComponents(year: year ?? 2000, month: month, day: day, hour: 12)) else { return nil }
+        guard let date = calendar.date(from: DateComponents(year: year ?? 2000, month: month, day: day ?? 1, hour: 12)) else { return nil }
         let base = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: utc)
-        let style = year == nil ? base.month(.abbreviated).day() : base.year().month(.abbreviated).day()
+        let style = day == nil ? base.year().month(.abbreviated) : year == nil ? base.month(.abbreviated).day() : base.year().month(.abbreviated).day()
         return date.formatted(style)
     }
 

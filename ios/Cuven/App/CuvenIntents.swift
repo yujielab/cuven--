@@ -29,11 +29,19 @@ struct CuvenShortcuts: AppShortcutsProvider {
 }
 
 extension AppModel {
-    /// 接着放「继续观看」的头一部（没有网时是放得了的头一部）。没有的就停在主页
+    /// 接着放「继续观看」的头一部（没有网时是放得了的头一部）。没有的就停在主页。
+    /// 先等别的设备上看到哪儿合进来（最多两秒）：手机上刚看过，这台记着的还是旧的
     func resumeFirst() {
         guard !MaintenanceLock.shared.isUp else { return }
-        let all = continueWatching, kept = NetworkAuto.shared.offline ? all.first { ExternalStore.shared.playsOffline($0.path) } : nil
-        guard let e = kept ?? all.first else { return }
-        PlayerCoordinator.shared.resume(e, model: self)
+        let was = PlayerCoordinator.shared.showing?.turn
+        Task {
+            await CloudSync.shared.caughtUp(within: 2)
+            // 等的这一会儿里人自己点了别的片、进了一起看：不抢
+            if let now = PlayerCoordinator.shared.showing?.turn, now != was { return }
+            guard !MaintenanceLock.shared.isUp, !WatchParty.shared.inRoom else { return }
+            let all = continueWatching, kept = NetworkAuto.shared.offline ? all.first { ExternalStore.shared.playsOffline($0.path) } : nil
+            guard let e = kept ?? all.first else { return }
+            PlayerCoordinator.shared.resume(e, model: self)
+        }
     }
 }

@@ -29,6 +29,7 @@ ENTRIES = [
     ("securityHost",  "security.cuven.us"),                 # 账户后端
     ("securityBase",  "https://security.cuven.us"),
     ("watchBase",     "https://watch.cuven.us"),            # 一起看
+    ("captionsBase",  "https://captions.cuven.us"),         # 字幕翻译（没有中文字幕的综艺）
     ("requestsHost",  "tj.cuven.us"),                       # 请求添加
     ("requestsBase",  "https://tj.cuven.us"),
     ("feedbackReport","https://feedback.cuven.us/report"),  # 晃动报告

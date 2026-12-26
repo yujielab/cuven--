@@ -5,6 +5,7 @@ import Foundation
 // 在系统播放器的菜单里换过音轨、字幕（或者关了字幕），下次放这一部、放下一集照旧，排在账户页的首选项前面（TrackPrefs.apply）。
 // 怎么算「亲手选的」在 TrackWatch 里认。选回首选项本来就会挑的那条，就忘掉：以后改首选项照样管用。
 // 记的不是第几条，是「什么样的一条」：换一集、换个版本，轨道的先后常常不一样。
+// 谁后说的听谁的：记下以后又改了账户页的首选项，那一样就不算数了（TrackPrefs.changed）。
 // 只存在这台设备上，退出登录就清掉
 
 /// 一条音轨 / 字幕是什么样的
@@ -90,6 +91,12 @@ struct TrackChoice: Codable, Equatable, Sendable {
     var at = 0.0
 
     var isEmpty: Bool { audio == nil && subtitle == nil && off != true }
+
+    /// 比首选项早的那一样去掉。两个时间：首选音轨、首选字幕是什么时候改的（没改过是 0）
+    mutating func drop(audioBefore a: Double, subtitleBefore s: Double) {
+        if at < a { audio = nil }
+        if at < s { (subtitle, off) = (nil, nil) }
+    }
 }
 
 /// 记着的那几百部
@@ -132,7 +139,14 @@ final class TrackMemory {
     /// 要放这一部了。空的（预告片、花絮）不记
     func begin(_ keys: [String]) {
         self.keys = keys
-        current = book.choice(keys)
+        current = heeded()
+    }
+
+    /// 这一部记着的，首选项改过以后不算数的去掉。本子里的不动
+    private func heeded() -> TrackChoice? {
+        guard var c = book.choice(keys) else { return nil }
+        c.drop(audioBefore: TrackPrefs.changed(TrackPrefs.audioKey), subtitleBefore: TrackPrefs.changed(TrackPrefs.subtitleKey))
+        return c.isEmpty ? nil : c
     }
 
     /// 换了音轨；nil：选回了首选项会挑的那条，忘掉
@@ -148,8 +162,13 @@ final class TrackMemory {
 
     private func change(_ f: (inout TrackChoice) -> Void) {
         guard !keys.isEmpty else { return }
-        book.change(keys, now: Date().timeIntervalSince1970, f)
-        current = book.choice(keys)
+        // 不算数的先去掉：不然换一次音轨，早就作废的字幕跟着盖上新的时间，又算数了
+        let old = heeded()
+        book.change(keys, now: Date().timeIntervalSince1970) { c in
+            c = old ?? TrackChoice()
+            f(&c)
+        }
+        current = heeded()
         save()
     }
 

@@ -368,9 +368,24 @@ struct Series: Codable, Hashable, Identifiable, Sendable {
     /// 给人看的季标签：服务器给的是「第 2 季」，英文界面是 "Season 2"
     var seasonText: String? {
         guard let label = seasonLabel else { return nil }
+        if let n = season, let t = Self.yearText(n) { return t }
         guard L10n.isEnglish else { return label }
         if let n = season, n > 0 { return L("第 \(n) 季") }
         return L10n.t(label)
+    }
+
+    /// 几季排先后：「2024 年」和「2023 年 4 月」混着的，只写了年份的当那一年的年初
+    static func rank(_ season: Int) -> Int { (1900...2100).contains(season) ? season * 100 : season }
+    var seasonRank: Int { Self.rank(seasonSlot) }
+
+    /// 季标签写的就是哪一年：旁边不用再写一遍年份
+    var isYearly: Bool { season.flatMap(Self.yearText) != nil }
+
+    /// 按日期播的、按年份放的，季号就是哪一年（2023），或者哪一年几月（202304）：写成「2023 年」「2023 年 4 月」，不写「第 2023 季」
+    static func yearText(_ n: Int) -> String? {
+        if (1900...2100).contains(n) { return L("\(n) 年") }
+        guard (1900...2100).contains(n / 100), (1...12).contains(n % 100) else { return nil }
+        return L10n.yearMonth(n / 100, n % 100)
     }
 }
 
@@ -816,7 +831,7 @@ struct AtvArtQuery: Encodable, Hashable, Sendable {
 
 /// 整页清单：首页分区标题「›」进去的，和搜索页「浏览」里的某一类
 enum Shelf: Hashable {
-    case newest, picks, series, watchlist, continueWatching
+    case newest, picks, series, watchlist, continueWatching, downloads
     case genre(String)
     /// 主页的四个大类之一（动画片区、动作片区、喜剧片区、严苛品质区）：电影和剧集都在里面
     case category(HomeCategory)
@@ -834,6 +849,7 @@ enum Shelf: Hashable {
         case .series: return L("Cuven TV · 剧集")
         case .watchlist: return L("想看")
         case .continueWatching: return L("继续观看")
+        case .downloads: return L("已下载")
         case .genre(let g): return L10n.t(g)
         case .category(let c): return c.title
         case .featured: return L("精选电影")
@@ -862,6 +878,7 @@ enum Shelf: Hashable {
         case .series: return "series"
         case .watchlist: return "watchlist"
         case .continueWatching: return "continue"
+        case .downloads: return "downloads"
         case .genre(let g): return "genre-" + g
         case .category(let c): return "cat-" + c.rawValue
         case .featured: return "featured"

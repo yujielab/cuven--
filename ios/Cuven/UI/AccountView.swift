@@ -208,8 +208,8 @@ struct AvatarViewer: View {
 ///   顶替以前那颗「个人档案」胶囊钮和它推进去的那一页（那一页的「登录方式」「登录时间」挪到「登录与安全」）；
 /// · 下面每一组是一行粗体的组名 + 一张圆角 26 的半透明卡，卡里一行一项：左边一枚灰色符号，标题 + 一行灰色说明，右边「›」、开关或数值；
 /// · 往上滚过头部，名字接到导航栏里；当弹层用时右上是系统的关闭钮（iOS 26 的玻璃圆钮），当标签页时没有。
-/// 内容：个人资料卡、网络、使用洞察（含「清除缓存」）、观看（第一项是「Cuven Smart Library」，含「小组件」一页、新片上架通知；「清除继续观看」在「继续观看」那一页里）、播放、语言（界面语言、首选音轨、首选字幕）、兼容性（只有旧机型有）、反馈（报告问题、晃动开关）、登录与安全（「片库」「关于」「存储」三组用户要求移除 / 并走），最底下单独一张「退出登录」（先用系统的确认：C44、C47；文案照网页版）。
-/// 「新片上架通知」打开的那一刻才向系统要权限（C78、C79）；系统里关着就多一行「打开设置」（C97）。
+/// 内容：个人资料卡、网络、使用洞察（含「清除缓存」）、观看（第一项是「Cuven Smart Library」，含「小组件」一页、新片和新剧集通知；「清除继续观看」在「继续观看」那一页里）、播放、语言（界面语言、首选音轨、首选字幕）、兼容性（只有旧机型有）、反馈（报告问题、晃动开关）、登录与安全（「片库」「关于」「存储」三组用户要求移除 / 并走），最底下单独一张「退出登录」（先用系统的确认：C44、C47；文案照网页版）。
+/// 「新片和新剧集通知」打开的那一刻才向系统要权限（C78、C79）；系统里关着就多一行「打开设置」（C97）。
 struct AccountView: View {
     /// 是标签栏「我的」那一页（不是弹层）：没有关闭钮
     var inTab = false
@@ -238,7 +238,7 @@ struct AccountView: View {
     /// 首选音轨 / 首选字幕（用户要求，TrackPrefs.swift）
     @AppStorage(TrackPrefs.audioKey) private var audioPref = TrackPrefs.Audio.auto.rawValue
     @AppStorage(TrackPrefs.subtitleKey) private var subtitlePref = TrackPrefs.Subtitle.auto.rawValue
-    /// 「新片上架通知」：自己选的开 / 关。系统那边的通知权限另看（notifyBlocked）
+    /// 「新片和新剧集通知」：自己选的开 / 关。系统那边的通知权限另看（notifyBlocked）
     @AppStorage(AccountView.notifyKey) private var notifyWanted = false
     /// 和账户设置同步的两个本机设置（网络速度、流量概览展开；「使用」那两张卡改它们）：一变就防抖存回账户
     @AppStorage(ProfileKeys.networkSpeed) private var networkSpeed = 80
@@ -432,7 +432,7 @@ struct AccountView: View {
     private var signatureNotice: some View {
         if let end = SignatureExpiry.soon() {
             AccountCard {
-                AccountRow(icon: "exclamationmark.circle", title: L("App 签名即将到期"), subtitle: SignatureExpiry.text(end), subtitleLines: 3) {
+                AccountRow(icon: "exclamationmark.circle", title: L("App 签名即将到期"), subtitle: SignatureExpiry.text(end), subtitleLines: 5) {
                     EmptyView()
                 }
             }
@@ -452,7 +452,7 @@ struct AccountView: View {
                         .dsSoftTopEdge()
                         .blurPopPage()
                 } label: {
-                    AccountRow(icon: "sparkles.rectangle.stack", title: "Cuven Smart Library", subtitle: "Emby · Jellyfin · Plex · WebDAV") { AccountChevron() }
+                    AccountRow(icon: "sparkles.rectangle.stack", title: "Cuven Smart Library", subtitle: "Emby · Jellyfin · Plex · WebDAV · " + L("文件夹")) { AccountChevron() }
                 }
                 .buttonStyle(AccountRowPress())
                 .accessibilityIdentifier("account-servers")
@@ -468,6 +468,12 @@ struct AccountView: View {
             }
             .buttonStyle(AccountRowPress())
             AccountDivider()
+            NavigationLink(value: Route.shelf(.downloads)) {
+                AccountRow(icon: "arrow.down.circle", title: L("已下载")) { AccountChevron() }
+            }
+            .buttonStyle(AccountRowPress())
+            .accessibilityIdentifier("account-downloads")
+            AccountDivider()
             // 「一起看邀请」那一行按用户要求移除（2026-12-21：一起看的邀请是即时弹窗，不用到这里翻）
             // 小组件页（用户要求专门一页：上方无缝形变的预览、底部小 / 中 / 大滑块；WidgetPreview.swift）
             NavigationLink {
@@ -480,6 +486,13 @@ struct AccountView: View {
             .buttonStyle(AccountRowPress())
             .accessibilityIdentifier("account-widgets")
             AccountDivider()
+            // 「继续观看」已经在里面（App/CuvenIntents.swift）：能放到主屏幕、设给操作按钮
+            Button { if let u = URL(string: "shortcuts://") { openURL(u) } } label: {
+                AccountRow(icon: "square.2.stack.3d", title: L("快捷指令")) { AccountChevron() }
+            }
+            .buttonStyle(AccountRowPress())
+            .accessibilityIdentifier("account-shortcuts")
+            AccountDivider()
             // 新片上架通知（以前单独一组「通知」，用户要求并进「观看」）
             notifyRows
             // 「清除继续观看」以前是这一组的最后一行，用户要求放到「继续观看」那一项下（2026-12-21）：
@@ -487,16 +500,16 @@ struct AccountView: View {
         }
     }
 
-    /// 新片上架通知：打开开关的那一刻才向系统要通知权限，不在启动时、也不在隐私闸门里问（C78、C79）。
+    /// 新片和新剧集通知：打开开关的那一刻才向系统要通知权限，不在启动时、也不在隐私闸门里问（C78、C79）。
     /// 系统里关着就多一行「打开设置」，直接跳到系统里 Cuven 的通知设置，不描述路径（C97、F89）
     /// 并在「观看」那一组里（用户要求）
     @ViewBuilder
     private var notifyRows: some View {
-        AccountRow(icon: "bell", title: L("新片上架通知"),
-                   subtitle: notifyWanted && notifyBlocked ? L("通知已在「设置」中关闭") : L("有新影片上架时通知你")) {
-            Toggle(L("新片上架通知"), isOn: notifyBinding)
+        AccountRow(icon: "bell", title: L("新片和新剧集通知"),
+                   subtitle: notifyWanted && notifyBlocked ? L("通知已在「设置」中关闭") : L("有新影片上架，或你在看的剧有新一集时通知你")) {
+            Toggle(L("新片和新剧集通知"), isOn: notifyBinding)
                 .labelsHidden()
-                .accessibilityHint(L("有新影片上架时通知你"))
+                .accessibilityHint(L("有新影片上架，或你在看的剧有新一集时通知你"))
                 .tint(.green)
                 .accessibilityIdentifier("account-notify")
         }
@@ -531,14 +544,14 @@ struct AccountView: View {
                         .tint(.green)
                         .accessibilityIdentifier("account-skip-intro")
                 }
-                AccountDivider()
-                AccountRow(icon: "dial.low", title: L("自动降低画质"), subtitle: L("网络较慢时播放较低的画质")) {
-                    Toggle(L("自动降低画质"), isOn: $autoEase)
-                        .labelsHidden()
-                        .accessibilityHint(L("网络较慢时播放较低的画质"))
-                        .tint(.green)
-                        .accessibilityIdentifier("account-auto-ease")
-                }
+            }
+            AccountDivider()
+            AccountRow(icon: "dial.low", title: L("自动降低画质"), subtitle: L("网络较慢时播放较低的画质")) {
+                Toggle(L("自动降低画质"), isOn: $autoEase)
+                    .labelsHidden()
+                    .accessibilityHint(L("网络较慢时播放较低的画质"))
+                    .tint(.green)
+                    .accessibilityIdentifier("account-auto-ease")
             }
             AccountDivider()
             // 流畅插帧（用户要求「自研管线和思路，最大化利用插帧」；「仅系统插帧」是先做的那一版，留着对比）：整行是一颗系统弹出菜单
@@ -606,7 +619,7 @@ struct AccountView: View {
         let audio = TrackPrefs.Audio(rawValue: audioPref) ?? .auto
         let subtitle = TrackPrefs.Subtitle(rawValue: subtitlePref) ?? .auto
         Menu {
-            Picker(L("首选音轨"), selection: $audioPref) {
+            Picker(L("首选音轨"), selection: Binding(get: { audioPref }, set: { audioPref = $0; TrackPrefs.touch(TrackPrefs.audioKey) })) {
                 ForEach(TrackPrefs.Audio.allCases) { Text($0.label).tag($0.rawValue) }
             }
         } label: {
@@ -621,7 +634,7 @@ struct AccountView: View {
         .accessibilityHint(audio.hint)
         AccountDivider()
         Menu {
-            Picker(L("首选字幕"), selection: $subtitlePref) {
+            Picker(L("首选字幕"), selection: Binding(get: { subtitlePref }, set: { subtitlePref = $0; TrackPrefs.touch(TrackPrefs.subtitleKey) })) {
                 ForEach(TrackPrefs.Subtitle.allCases) { Text($0.label).tag($0.rawValue) }
             }
         } label: {
@@ -762,6 +775,18 @@ struct AccountView: View {
                             .tint(.green)
                     }
                 }
+                AccountDivider()
+                Button { profileSheet = .terms } label: {
+                    AccountRow(icon: "doc.text", title: L("服务协议")) { AccountChevron() }
+                }
+                .buttonStyle(AccountRowPress())
+                .accessibilityIdentifier("account-terms")
+                AccountDivider()
+                Button { profileSheet = .privacy } label: {
+                    AccountRow(icon: "hand.raised", title: L("隐私说明")) { AccountChevron() }
+                }
+                .buttonStyle(AccountRowPress())
+                .accessibilityIdentifier("account-privacy")
             }
         }
     }
@@ -870,21 +895,14 @@ struct AccountView: View {
         guard !notifyAsking else { return }
         notifyAsking = true
         Task { @MainActor in
-            let center = UNUserNotificationCenter.current()
-            let before = await center.notificationSettings()
-            if before.authorizationStatus == .notDetermined {
-                _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
-            }
-            let after = await center.notificationSettings()
-            setNotifyBlocked(after.authorizationStatus == .denied)
+            setNotifyBlocked(await NewTitles.ask())
             notifyAsking = false
         }
     }
 
     /// 看一眼系统里的通知权限（打开这一页时、从系统设置回来时）
     private func refreshNotify() async {
-        let s = await UNUserNotificationCenter.current().notificationSettings()
-        setNotifyBlocked(s.authorizationStatus == .denied)
+        setNotifyBlocked(await NewTitles.blocked())
     }
 
     /// 系统里的通知权限变了：「打开设置」那一行淡入 / 收走，整页一起动（没变就什么都不做）
@@ -1170,8 +1188,16 @@ struct AccountBackdrop: View {
                 .init(color: .black.opacity(0.45), location: 0.42),
                 .init(color: .black.opacity(0), location: 0.78),
             ], startPoint: .top, endPoint: .bottom)
+            Seal(down: (0...8).map { shade(Double($0) / 8) }).allowsHitTesting(false)
         }
         .accessibilityHidden(true)
+    }
+
+    /// 上面几层叠起来，从上往下到这一处是什么颜色（版权字样照着它调墨）
+    private func shade(_ y: Double) -> Color {
+        let color = y < 0.28 ? 1 - 0.55 * y / 0.28 : max(0, 0.45 * (0.62 - y) / 0.34)
+        let dark = y < 0.42 ? max(0, 0.45 * (y - 0.1) / 0.32) : max(0, 0.45 * (0.78 - y) / 0.36)
+        return Color(white: 0.09).mix(with: tint, by: color, in: .device).mix(with: .black, by: dark, in: .device)
     }
 }
 

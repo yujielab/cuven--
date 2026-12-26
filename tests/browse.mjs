@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 
 const APP = process.env.APP || '/tmp/cuven-typecheck/app';
 if (!fs.existsSync(APP)) { console.log('browse: 还没编（bash tools/typecheck/check.sh），跳过'); process.exit(0); }
-const S = { fail: '', search: '' };
+const S = { fail: '', search: '', picks: '', list: '', new: '' };
 let asked = [];
 const send = (r, code, v) => { r.writeHead(code, { 'content-type': 'application/json' }); r.end(JSON.stringify(v)); };
 const read = q => new Promise(done => { let b = ''; q.on('data', d => { b += d; }).on('end', () => done(b)); });
@@ -39,16 +39,22 @@ const emby = http.createServer(async (q, r) => {
   if (seasons) return ['r1', 'v3'].includes(seasons) ? send(r, 200, season('s-' + seasons, seasons)) : send(r, 404, {});
   if (episodes) return send(r, 200, page([1, 2].map(n => item(`e${n}-${episodes}`, 'Episode', `第 ${n} 集`, 2026, { IndexNumber: n, ParentIndexNumber: 1, SeriesId: episodes, SeasonId: 's-' + episodes, ...file(`e${n}`) }))));
   if (p.endsWith('/Items/Latest')) return send(r, 200, []);
-  if (p === '/emby/Movies/Recommendations') { asked.push('推荐'); return send(r, 200, [{ RecommendationType: 'SimilarToRecentlyPlayed', BaselineItemName: '片甲', Items: [1, 2, 3].map(n => item(`y${n}`, 'Movie', `像${n}`, 2020)) }]); }
+  if (p === '/emby/Movies/Recommendations') {
+    if (S.picks === '503') return send(r, 503, {});
+    asked.push('推荐'); if (S.picks === '0') return send(r, 200, []);
+    return send(r, 200, [{ RecommendationType: 'SimilarToRecentlyPlayed', BaselineItemName: '片甲', Items: [1, 2, 3].map(n => item(`y${n}`, 'Movie', `像${n}`, 2020)) }]); }
   if (p === '/emby/Users/u/HomeSections') return send(r, 200, [{ Id: 'ab'.repeat(16), SectionType: 'items', CustomName: '周末看' }, { Id: 'latestmedia_m', SectionType: 'latestmedia', ParentId: 'm', Name: '最新电影' }]);
   if (p.startsWith('/emby/Users/u/Sections/')) return send(r, 200, page(+a('StartIndex') ? [] : [lists.w[2], lists.m[0]]));
   if (p.endsWith('/Items')) {
+    if (a('SortBy') === 'Random') asked.push(`随机 ${a('IncludeItemTypes')} ${a('ParentId')}`);
+    if (a('SortBy') === 'Random' && !a('ParentId')) return send(r, 200, page([real[1]]));
     if (a('IncludeItemTypes') === 'Playlist') return send(r, 200, page([{ Id: 'pl', Type: 'Playlist', Name: '片单' }]));
     if (a('ParentId') === 'pl') return send(r, 200, page([lists.m[0]]));
     const kinds = a('IncludeItemTypes').split(','), of = l => page(l.filter(i => !a('IncludeItemTypes') || kinds.includes(i.Type)));
     if (a('SearchTerm') && S.search) return send(r, +S.search, {});
     if (a('Ids')) return send(r, 200, of(real.filter(i => a('Ids').split(',').includes(i.Id))));
-    if (a('ParentId')) { const l = lists[a('ParentId')] ?? []; return send(r, 200, of(a('SearchTerm') && ['t', 'm'].includes(a('ParentId')) ? l.filter(i => i.Name.includes(a('SearchTerm'))) : l)); }
+    if (a('ParentId') && S.list) return send(r, +S.list, {});
+    if (a('ParentId')) { const l = [...a('ParentId') === 'm' && S.new ? [item('m9', 'Movie', '刚到的', 2026, { DateCreated: '2026-05-01T00:00:00Z' })] : [], ...lists[a('ParentId')] ?? []]; return send(r, 200, of(a('SearchTerm') && ['t', 'm'].includes(a('ParentId')) ? l.filter(i => i.Name.includes(a('SearchTerm'))) : l)); }
     if (a('AnyProviderIdEquals')) return send(r, 200, of(real.filter(i => a('AnyProviderIdEquals').split(',').includes('tmdb.' + i.ProviderIds?.Tmdb))));
     // 整台一起：最新的（榜单里的不在），搜的
     return send(r, 200, of(a('SearchTerm') ? real.filter(i => i.Name.includes(a('SearchTerm'))) : []));

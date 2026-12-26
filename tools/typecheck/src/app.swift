@@ -35,7 +35,10 @@ enum Keychain {
     static func delete(account: String) { lock.lock(); all[account] = nil; lock.unlock() }
 }
 struct SubsServiceStatus: Decodable, Sendable {}
-@MainActor final class MaintenanceLock { static let shared = MaintenanceLock(); func refreshNow() {} }
+@MainActor final class MaintenanceLock { static let shared = MaintenanceLock(); var isUp = false; func refreshNow() {} }
+@MainActor final class WatchParty { static let shared = WatchParty(); var inRoom = false }
+@MainActor final class ProfileStore { static let shared = ProfileStore(); func nudged() {} }
+@MainActor enum StayAwake { static func set(_ why: String, _ on: Bool) {} }
 enum Hardening { static var blocksNetwork: Bool { false } }
 @MainActor final class PassPro { static let shared = PassPro(); var apiFallbackBase: String? { nil } }
 
@@ -193,8 +196,12 @@ struct MediaSpec {
 @MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var isOpen: Bool { false }; func play(_ r: PlayRequest, model: AppModel) {}
     /// 被点名放的、听到的吩咐
     var summons: [WatchEntry] = [], orders: [String] = [], isSummonable = true
-    func summoned(_ e: WatchEntry, model: AppModel) { summons.append(e) }
-    func obey(_ o: EmbyClient.RemoteOrder, from server: String) { orders.append("\(o)") } }
+    func summoned(_ e: WatchEntry, model: AppModel, by caller: String? = nil) { summons.append(e) }
+    func obey(_ o: EmbyClient.RemoteOrder, from server: String) { orders.append("\(o)") }
+    struct Showing: Equatable { var path: String, series: String?, episode: Int?, at = 0.0, length: Double?, isPaused = false, isStarting = false, isFailed = false, isPart = false, turn = 0 }
+    var showing: Showing?
+    func pauseForMaintenance() {}
+    func obey(_ o: EmbyClient.RemoteOrder, turn: Int) { orders.append("\(o) \(turn)") } }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); var paths: [String] { [] }; func schedule() {} }
 @MainActor final class TrailerCache { static let shared = TrailerCache(); func wantHeroes(_ l: [(key: String, hls: String)]) {} }
 final class ImagePipeline: @unchecked Sendable { static let shared = ImagePipeline(); func clearDisk() {}; var diskUsage: Int64 { 0 }; func saved(_ u: URL) -> Data? { nil }; var fetch: (@Sendable (URL) async -> Data?)?; func data(_ u: URL) async -> Data? { await fetch?(u) } }

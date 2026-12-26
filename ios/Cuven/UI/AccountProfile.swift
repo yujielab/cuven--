@@ -14,7 +14,7 @@ import LocalAuthentication
 
 /// 账户页上打开的弹层
 enum ProfileSheet: String, Identifiable {
-    case avatar, email, rename, username, faceReset, devices
+    case avatar, email, rename, username, faceReset, devices, terms, privacy
     var id: String { rawValue }
 }
 
@@ -580,6 +580,9 @@ struct ProfileSheetView: View {
         case .username: UsernameSheet()
         case .faceReset: IdentitySheet(mode: .faceReset)
         case .devices: DevicesSheet()
+        // 登录时同意过的那两份（PrivacyGate.swift），随时能再看
+        case .terms: ProfileSheetFrame(title: L("服务协议")) { TermsNotice() }
+        case .privacy: ProfileSheetFrame(title: L("隐私说明")) { PrivacyNotice() }
         }
     }
 }

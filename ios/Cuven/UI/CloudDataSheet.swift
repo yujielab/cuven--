@@ -44,11 +44,15 @@ struct CloudDataSheet: View {
                 Kind(icon: "film.fill", title: L("新加入的影片"), lines: [L("影片名称和年份")]),
             ]),
             Purpose(title: L("封面和标志"), kinds: [
-                Kind(icon: "photo.fill", title: L("影片"), lines: [L("影片名称和年份")]),
+                Kind(icon: "photo.fill", title: L("影片"), lines: [L("影片名称和年份"), L("不与你的账户关联")]),
             ]),
             // 用户要求 2026-12-23：同一台服务器的别的用户，添加时可以直接拉（ExternalPool）
             Purpose(title: L("快速添加"), kinds: [
-                Kind(icon: "square.grid.2x2.fill", title: L("与同一台服务器的用户共享"), lines: [L("影片编号"), L("影片名称和年份")]),
+                Kind(icon: "square.grid.2x2.fill", title: L("与同一台服务器的用户共享"), lines: [L("影片编号"), L("影片名称和年份"), L("列表中不含你的账户")]),
+            ]),
+            // 用户要求 2026-12-24：没有中文字幕的综艺翻成中文（ExternalGloss、captions/worker.js）
+            Purpose(title: L("翻译综艺字幕"), kinds: [
+                Kind(icon: "captions.bubble.fill", title: L("没有中文字幕的综艺"), lines: [L("字幕文字，由 DeepL 和 Gemma 翻译"), L("没有字幕时，这台设备听写出来的文字，不含声音"), L("字幕的语言"), L("节目编号"), L("译文不与你的账户关联，超过 180 天无人使用即删除")]),
             ]),
             Purpose(title: L("一起看和分享"), kinds: [
                 Kind(icon: "film.stack.fill", title: L("分享的影片"), lines: [L("影片名称、简介和海报"), L("文件名、格式和大小"), L("字幕名称"), L("分享有效期")]),
@@ -71,7 +75,7 @@ struct CloudDataSheet: View {
                     .accessibilityHidden(true)
                 heading(L("与 Cuven Max Cloud 分享的数据"))
                     .padding(.top, 8)
-                Text(L("接入后，以下数据会加密存储到 Cuven Max Cloud、与你的 Cuven 账户关联，并用于以下用途："))
+                Text(L("接入后，以下数据会加密传输并存储到 Cuven Max Cloud，用于以下用途。除另有注明的以外，均与你的 Cuven 账户关联："))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.top, 2)
@@ -83,7 +87,7 @@ struct CloudDataSheet: View {
                         ForEach(p.kinds) { row($0) }
                     }
                 }
-                Text(L("一起看的成员和收到分享的人看不到你的服务器地址、账户和令牌。你可以随时在「Cuven Smart Library」中关闭 Cuven Max Cloud 并删除这些数据，已发出的分享会同时停止。"))
+                Text(L("一起看的成员和收到分享的人看不到你的服务器地址、账户和令牌。你可以随时在「Cuven Smart Library」中关闭 Cuven Max Cloud 并删除这些数据，已发出的分享会同时停止。已由其他用户更新过的影片列表，以及不与你的账户关联的译文，不会随之删除。"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.top, 46)
@@ -102,7 +106,7 @@ struct CloudDataSheet: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let answer { footer(answer) }
         }
-        .background(Color.white.ignoresSafeArea())
+        .pageGround(.white)
         .environment(\.colorScheme, .light)
         .accessibilityIdentifier("cloud-data")
     }

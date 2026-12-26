@@ -245,6 +245,9 @@ final class ExternalAhead: @unchecked Sendable {
         }
     }
 
+    /// 整截都在手上
+    func holds(_ range: Range<Int64>) -> Bool { sync { end > start && range.lowerBound >= start && range.upperBound <= end } }
+
     /// 整截都在手上就给（字幕一句一句的位置），不等
     func take(_ range: Range<Int64>) -> Data? {
         var out = Data(), at = range.lowerBound

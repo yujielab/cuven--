@@ -70,12 +70,13 @@ struct ActorPage: View {
                     VStack(spacing: 0) {
                         Color.clear.frame(height: photoH)
                         LinearGradient(colors: [palette.base, palette.deep], startPoint: .top, endPoint: .bottom)
+                            .sealed(palette.base, palette.deep)
                             .frame(height: max(900, fullH * 1.6))
                     }
                 }
             }
             .scrollIndicators(.hidden)
-            .background(palette.deep)
+            .pageGround(palette.deep)
             .ignoresSafeArea(edges: [.top, .horizontal])
             // 滚过名字才把名字接到导航栏里：开关放在一个小修饰器里（卡顿）——以前是这一页的状态，一翻过去整页连同
             // model.works（把整个片库过一遍）都要重算，滑过名字那一下会顿
@@ -508,12 +509,13 @@ struct ActorBioSheet: View {
                         VStack(spacing: 0) {
                             palette.base.frame(height: photoH)
                             LinearGradient(colors: [palette.base, palette.deep], startPoint: .top, endPoint: .bottom)
+                                .sealed(palette.base, palette.deep)
                                 .frame(height: max(700, geo.size.height))
                         }
                     }
                 }
                 .scrollIndicators(.hidden)
-                .background(palette.deep)
+                .pageGround(palette.deep)
                 .ignoresSafeArea(edges: [.top, .horizontal])
             }
             .toolbarBackground(.hidden, for: .navigationBar)

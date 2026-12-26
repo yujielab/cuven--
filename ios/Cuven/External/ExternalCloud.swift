@@ -1003,8 +1003,10 @@ final class ExternalCloud {
             for k in now.1.keys where state.dropped[k] != nil { state.dropped[k] = nil }
             save()
         }
+        // 点了「想看」、拿掉了几条的马上写；看到哪儿变了的慢慢来（CloudSync.touch）
+        let soon = now.1 != items || entries.keys.contains { now.0[$0] == nil }
         (entries, items) = now
-        if agreed { CloudSync.shared.touch(.external) }
+        if agreed { CloudSync.shared.touch(.external, soon: soon) }
     }
 
     /// 自己拍的、音乐视频的名字哪儿都不发；还说不准是不是的（清单没读到）先不交
@@ -1100,6 +1102,7 @@ final class ExternalCloud {
         (entries, items) = (next, list)
         m.playback.applyExternal(next)
         m.watchlist.applyExternal(Array(list.values))
+        store.refile()
         // 清单里还没有它们的：那几台各重读一轮，「继续观看」才列得出来
         for s in store.reachable where fresh.contains(s.id) { store.refresh(s.id) }
     }
@@ -1107,14 +1110,18 @@ final class ExternalCloud {
 
 /// 房间服务（watch.cuven.us）的 /v1/servers、/v1/shares、/v1/share、/v1/pool
 enum ExternalCloudAPI {
-    /// 这台设备在房间服务里的编号（一起看也用它）：装上 App 时生成一次，存在本机
-    static var device: String {
-        let key = "cuven_watch_device"
-        if let v = UserDefaults.standard.string(forKey: key), !v.isEmpty { return v }
+    /// 这台设备在房间服务里的编号（一起看也用它）：装上 App 时生成一次，放在钥匙串，只留在这一台。
+    /// 以前放在 UserDefaults，会跟着备份走：拿旧手机的备份设好的新手机和旧的成了同一个编号，两台互相看不见、叫一台放两台一起放。
+    /// 旧的那个不接着用，它可能已经是两台共用的了；钥匙串用不了的才照旧
+    static let device: String = {
+        let key = "cuven.watch.device", old = "cuven_watch_device", d = UserDefaults.standard
+        if let mine = Keychain.get(account: key).flatMap({ String(data: $0, encoding: .utf8) }), !mine.isEmpty { return mine }
         let v = UUID().uuidString
-        UserDefaults.standard.set(v, forKey: key)
+        if Keychain.set(Data(v.utf8), account: key) { d.removeObject(forKey: old); return v }
+        if let had = d.string(forKey: old), !had.isEmpty { return had }
+        d.set(v, forKey: old)
         return v
-    }
+    }()
 
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
@@ -1123,18 +1130,22 @@ enum ExternalCloudAPI {
         return URLSession(configuration: c)
     }()
 
-    /// 状态码（0 = 没连上）和回来的字节。换了账户的不发：手上是上一个人的东西
     static func send(_ user: String, _ method: String, _ path: String, _ body: Data?) async -> (Int, Data) {
-        guard !DemoData.enabled, !Hardening.blocksNetwork, let url = URL(string: Backend.watchBase + path) else { return (0, Data()) }
+        // 分享、交影片列表时云端要先连过去验一遍，慢的服务器得等一等
+        await reach(Backend.watchBase, user, method, path, body, seconds: method == "POST" && path == "/v1/shares" || method != "GET" && path.hasPrefix("/v1/pool/") ? 45 : 20)
+    }
+
+    /// 带着登录去问 base 那个服务，最多等 seconds 秒。回状态码（0 = 没连上）和回来的字节。换了账户的不发：手上是上一个人的东西
+    static func reach(_ base: String, _ user: String, _ method: String, _ path: String, _ body: Data?, seconds: Double) async -> (Int, Data) {
+        guard !DemoData.enabled, !Hardening.blocksNetwork, let url = URL(string: base + path) else { return (0, Data()) }
         for force in [false, true] {
             guard case .success(let token) = await TokenBroker.shared.token(force: force), TokenBroker.stored()?.userId == user else { return (0, Data()) }
-            // 分享、交影片列表时云端要先连过去验一遍，慢的服务器得等一等
-            var r = URLRequest(url: url, timeoutInterval: method == "POST" && path == "/v1/shares" || method != "GET" && path.hasPrefix("/v1/pool/") ? 45 : 20)
+            var r = URLRequest(url: url, timeoutInterval: seconds)
             r.httpMethod = method
             r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             r.setValue("application/json", forHTTPHeaderField: "Accept")
             // 改了什么，云端去叫别的设备来拿（CloudNudge），不叫这一台
-            r.setValue(device, forHTTPHeaderField: "X-Watch-Device")
+            if base == Backend.watchBase { r.setValue(device, forHTTPHeaderField: "X-Watch-Device") }
             if let body {
                 r.httpBody = body
                 r.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -317,7 +317,7 @@ cd ios && xcodegen generate && open Cuven.xcodeproj
   - 它的着色器编进框架自己的 `default.metallib`，运行时用 `makeDefaultLibrary(bundle:)` 加载。
 - **着色器校验**：编译期由 Metal 编译器检查。运行时 `MetalShaderLibrary` 一开始就建好全部 10 条管线（6 条计算、4 条渲染），有失败会记日志（`us.cuven.tv` / `lighting`），实验室里也会显示。
 - **CI**：
-  - `ios.yml` 推到 `main` / `claude/**`、改了 `ios/**` 时编 Release IPA，并把 IPA 推到 `refs/ci/ios-ipa/<分支>`。
+  - `ios.yml` 在提交说明里写着 `[编IPA]` 时编 Release IPA，并把 IPA 推到 `refs/ci/ios-ipa/<分支>`。
   - `ios-preview.yml` 只在手动运行时跑（用户要求不再自动截图），在 iPhone Duo 与 iPad mini 模拟器上跑 UI 测试。半折演示页的截图是 `duo-38*` / `duo-48*`，实验室的是 `duo-39*` / `duo-49*`：测试画面四段各一张，外加一张横屏。
 - **在手机上看**：
   - 半折播放：在 iPhone Duo 上放任意一部片子，展开竖拿再半折立起来。

@@ -74,7 +74,7 @@ struct AllFilmsView: View {
             .scrollIndicators(.hidden)
             .ignoresSafeArea(edges: .horizontal)
         }
-        .background(Theme.bg)
+        .pageGround()
         // 一打开就去问可申请的那几年（不等切过去）：切过去时已经是全的
         .task {
             _ = CatalogArt.shared     // 本机存的剧照、字标先读进来

@@ -441,7 +441,7 @@ struct LiveRegionPicker: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollDismissesKeyboard(.immediately)
-        .background(Color.white.ignoresSafeArea())
+        .pageGround(.white)
         .environment(\.colorScheme, .light)
     }
 
@@ -612,7 +612,7 @@ struct LiveHomeView: View {
             }
             .scrollDismissesKeyboard(.immediately)
         }
-        .background(Color.black)
+        .pageGround()
         .navigationTitle(L("直播"))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

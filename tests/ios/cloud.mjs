@@ -17,6 +17,11 @@ export default ({ code, cut, ok, swift }) => {
   ok(/CloudNudge\.shared\.clear\(\)/.test(cut(inbox, 'private func clear()')) && /await CloudSync\.shared\.wrote\(\)\s*CloudNudge\.shared\.flush\(\)/.test(cut(inbox, 'private func leave()')), '换了人清掉；退到后台：写完、叫过再断');
   ok(/if wrong == nil, s\.calls, let id/.test(cut(xp, 'private func send(_ event')) && /try await media\(s, body\); CloudNudge\.shared\.tell\(state: s\.id\)/.test(state), '看到哪儿：报上去了才叫别的设备去问那台服务器');
 
+  const prof = code('Cuven/Core/Profile.swift');
+  ok(/guard let saved, owner == key else \{ return \}\s*CloudNudge\.shared\.tell\("playback"\)/.test(cut(prof, 'private func flushSettings()')) && /settingsAt = nil\s*Task \{ await refreshSettings/.test(cut(prof, 'func nudged()')), '拖过网络速度：存成了就叫别的设备，那边马上再拉');
+  for (const [f, k] of [['Cuven/UI/Player/PlayerSkip.swift', 'autoKey'], ['Cuven/External/ExternalEase.swift', 'key']])
+    ok(cut(cs, 'final class CloudSync {').includes((new RegExp(`static let ${k} = ("[a-z_]+")`).exec(code(f)) || [, '?'])[1]), f + '：这一项开关跟到别的设备');
+
   // 等的时间都缩成百分之一
   const fast = s => s.replace('UInt64(seconds * 1e9)', 'UInt64(seconds * 1e7)').replace('nanoseconds: 200_000_000', 'nanoseconds: 2_000_000').replace(/for: \.seconds\(seconds\)/g, 'for: .seconds(seconds / 100)');
   const sync = plain(cut(cs, 'final class CloudSync {'))
@@ -236,6 +241,7 @@ export default ({ code, cut, ok, swift }) => {
     PlayerCoordinator.shared.isOpen = true; since = Net.log.count; CloudNudge.shared.heard(["progress", "state:aaaaaaaa", "watchlist"]); await settle()
     same(Net.log[since...].map(\\.path), ["/v1/data?include=watchlist"], "正放着影片：进度先不动"); same(b.model.playback.entries["/ram/二.mkv"]?.position, 100, "没动")
     PlayerCoordinator.shared.isOpen = false; CloudSync.shared.progressSettled(); await settle(); same(b.model.playback.entries["/ram/二.mkv"]?.position, 222, "关了播放器：拉来"); same(ExternalStore.shared.pulledStates, ["aaaaaaaa"], "那台服务器上看到哪儿：再问一次")
+    let speed = ProfileStore.shared.asked; CloudNudge.shared.heard(["playback"]); await settle(); same(ProfileStore.shared.asked, speed + 1, "播放设置变了：网络速度也再拉一次")
     // 比云端新的不会被盖掉
     b.model.playback.set(film("/ram/二.mkv", 333, at: 2e11)); CloudNudge.shared.heard(["progress"]); await settle(); same(b.model.playback.entries["/ram/二.mkv"]?.position, 333, "本机更新的留着")
     // 名单、分享变了：只去问那一样；断开了、换了人：不再说
@@ -244,6 +250,35 @@ export default ({ code, cut, ok, swift }) => {
     var px = emby; px.id = "pppppppp"; px.kind = .plex; ExternalStore.shared.servers.append(px); b.said = []; CloudNudge.shared.tell(state: px.id); CloudNudge.shared.flush(); same(b.said, [], "Plex 不进云端：一句都不说"); ExternalStore.shared.servers.removeLast(); b.said = [[]]
     CloudNudge.shared.alone(); CloudNudge.shared.tell("progress"); CloudNudge.shared.flush(); same(b.said.count, 1, "断开了不说")
     b.sync.lastPull = Date().addingTimeInterval(-15); since = Net.log.count; b.sync.appActive(); await settle(); ok(Net.log.count > since, "刚才还有别的设备开着：回到前台离上次十秒就再拉"); CloudNudge.shared.clear(); b.sync.lastPull = Date().addingTimeInterval(-15); since = Net.log.count; b.sync.appActive(); await settle(); same(Net.log.count, since, "只有一台的：照旧一分钟")
+    // 刚唤醒、网还没接上：第一次没拉到的不算数，收件箱一连上就再拉，没写成的也补上
+    CloudNudge.shared.clear(); b.sync.lastPull = Date().addingTimeInterval(-90); let was = b.sync.lastPull; Net.down = true; b.sync.appActive(); await settle(); same(b.sync.lastPull, was, "没拉到：不记成刚拉过")
+    b.model.watchlist.add("/ram/四.mkv"); b.model.watchlist.save(); try? await Task.sleep(nanoseconds: 40_000_000); await settle(); ok(b.sync.dirty.contains(.watchlist), "没网：还欠着"); Net.down = false
+    since = Net.log.count; b.sync.reconnected(); await settle(); ok(Net.log[since...].contains { $0.path.hasPrefix("/v1/data?include=watchlist,progress,playback") }, "网回来了：马上整份再拉")
+    ok(Net.text("watchlist").contains("四") && b.sync.dirty.isEmpty, "没写成的也写上去了")
+    since = Net.log.count; b.sync.reconnected(); await settle(); same(Net.log.count, since, "刚拉到的不重来")
+    b.sync.lastPull = Date().addingTimeInterval(-3); since = Net.log.count; b.sync.reconnected(); await settle(); same(Net.log.count, since + 1, "三秒前拉的：那台可能刚写上去，再拉一次")
+    b.sync.lastPull = Date().addingTimeInterval(-90); PlayerCoordinator.shared.isOpen = true; since = Net.log.count; b.sync.reconnected(); await settle()
+    same(Net.log[since...].map(\\.path), ["/v1/data?include=watchlist,preferences"], "正放着影片：看到哪儿先不动"); PlayerCoordinator.shared.isOpen = false; CloudNudge.shared.clear()
+    // 退出登录、换了人：还没回来的那一次不算新的这个人的
+    b.sync.lastPull = .distantPast; b.sync.appActive(); ok(b.sync.pulling != nil, "正在拉"); b.sync.appActive(); since = Net.log.count; await settle(); same(Net.log.count, since + 1, "同时又要拉的只去一趟")
+
+    // ── 「继续观看」快捷指令：先等别的设备上看到哪儿合进来 ──
+    b.use(); b.model.playback.set(film("/ram/五.mkv", 600, at: -90)); await b.pull(); a.use(); a.model.playback.set(film("/ram/五.mkv", 4800)); await a.pull(); b.use()
+    same(b.model.playback.entries["/ram/五.mkv"]?.position, 600, "这台记着的还是十分钟处")
+    b.sync.lastPull = Date().addingTimeInterval(-60); await b.sync.caughtUp(within: 2); same(b.model.playback.entries["/ram/五.mkv"]?.position, 4800, "等完就是另一台上看到的那儿"); await settle()
+    since = Net.log.count; var from0 = Date(); await b.sync.caughtUp(within: 2); ok(Net.log.count == since && Date().timeIntervalSince(from0) < 0.04, "刚拉过：不再拉、不等")
+    b.sync.lastPull = .distantPast; Net.down = true; from0 = Date(); await b.sync.caughtUp(within: 0.2); ok((0.15...1).contains(Date().timeIntervalSince(from0)), "拉不到：到点就放"); Net.down = false; await b.sync.caughtUp(within: 5); ok(Date().timeIntervalSince(b.sync.lastPull) < 5, "网接上了：再试就拉到了"); await settle()
+    NetworkAuto.shared.offline = true; b.sync.lastPull = .distantPast; from0 = Date(); await b.sync.caughtUp(within: 2); ok(Date().timeIntervalSince(from0) < 0.04, "没有网：不等"); NetworkAuto.shared.offline = false
+
+    // ── 等多久才写上去 ──
+    func waits(_ n: CloudSync.Name) async -> Bool { try? await Task.sleep(nanoseconds: 150_000_000); defer { b.sync.timers[n]?.cancel(); b.sync.timers[n] = nil }; return b.sync.timers[n] != nil }
+    b.sync.touch(.progress); same(await waits(.progress), false, "没在放片时清掉的：两秒就写")
+    PlayerCoordinator.shared.isOpen = true; b.sync.touch(.progress); same(await waits(.progress), true, "放着时：一分钟一次"); PlayerCoordinator.shared.isOpen = false
+    b.cloud.agreed = true; func outside() { ExternalCloud.shared.filmsChanged() }
+    b.model.playback.set(film("ext:aaaaaaaa/77", 100)); outside(); same(await waits(.external), true, "外接的看到哪儿变了（多半是别的设备在放）：一分钟一次")
+    b.model.watchlist.add("ext:aaaaaaaa/77"); outside(); same(await waits(.external), false, "外接的加「想看」：两秒就写")
+    b.model.playback.set(film("ext:aaaaaaaa/77", 200)); outside(); b.model.playback.finish("ext:aaaaaaaa/77"); outside(); same(await waits(.external), false, "刚变过、又清掉的：不跟着等一分钟")
+    b.model.watchlist.items.removeAll { $0.key == "ext:aaaaaaaa/77" }; outside(); await settle(); await settle()
     a.use()
 
     // ── 没网时关掉 ──
@@ -435,7 +470,7 @@ export default ({ code, cut, ok, swift }) => {
     ExternalCloud.shared.state.passed = nil; Prompt.answer = true; await ExternalCloud.shared.offer(); await settle(); same([Net.doc("external", "u10")?.terms ?? 0, Net.vault["u10"]?.terms ?? 0], [3, 2], "同意了第 3 版；后台只认到第 2 版：说第 2 版"); ok(ExternalCloud.shared.pools, "照样能用")
     ExternalCloud.version = 2
   `, `
-struct WatchEntry: Equatable { var path: String, name: String, title: String, subtitle: String? = nil, artwork: String? = nil, position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil, queued: Bool? = nil, hidden: Bool? = nil
+struct WatchEntry: Equatable { var path: String, name: String, title: String, subtitle: String? = nil, artwork: String? = nil, position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil, queued: Bool? = nil, hidden: Bool? = nil, hiddenAt: Int64? = nil
     var fraction: Double { duration > 0 ? position / duration : 0 } }
 struct WatchItem: Codable, Hashable { enum Kind: String, Codable { case movie, series }; var key: String, kind: Kind, added: Date }
 enum DemoData { static let enabled = false }
@@ -470,13 +505,13 @@ struct RequestStatus { ${cut(code('Cuven/Core/Requests.swift'), 'static func key
 final class UserDefaults { nonisolated(unsafe) static var standard = UserDefaults(); var all: [String: Any] = [:]
     func data(forKey k: String) -> Data? { all[k] as? Data }; func string(forKey k: String) -> String? { all[k] as? String }; func object(forKey k: String) -> Any? { all[k] }
     func set(_ v: Any?, forKey k: String) { all[k] = v }; func removeObject(forKey k: String) { all[k] = nil } }
-@MainActor enum Keychain { static func get(account: String) -> Data? { Phone.now.keys[account] }; static func set(_ d: Data, account: String) -> Bool { Phone.now.keys[account] = d; return true }; static func delete(account: String) { Phone.now.keys[account] = nil } }
+enum Keychain { static func get(account: String) -> Data? { MainActor.assumeIsolated { Phone.now.keys[account] } }; static func set(_ d: Data, account: String) -> Bool { MainActor.assumeIsolated { Phone.now.keys[account] = d }; return true }; static func delete(account: String) { MainActor.assumeIsolated { Phone.now.keys[account] = nil } } }
 @MainActor enum ExternalVault { static func load(_ u: String, _ id: String) -> ExternalSecret? { Phone.now.secrets[u + id] }; static func save(_ s: ExternalSecret, _ u: String, _ id: String) { Phone.now.secrets[u + id] = s } }
 enum DiskCache { static func load<T>(_ t: T.Type, _ n: String) -> T? { nil } }
 @MainActor enum Prompt { static var answer = true, asked = 0 }
 @MainActor enum ExternalCloudPrompt { static func ask() async -> Bool? { Prompt.asked += 1; return Prompt.answer } }
 struct Path { enum K { case wifi, cellular }; var kind = K.wifi }
-@MainActor final class NetworkAuto { static let shared = NetworkAuto(); var currentPath: Path? = Path() }
+@MainActor final class NetworkAuto { static let shared = NetworkAuto(); var currentPath: Path? = Path(), offline = false }
 final class ExternalHTTP { init(server: ExternalServer, secret: ExternalSecret) {}; func shutdown() {}; func send(_ r: URLRequest, limit: Int) async throws -> Int { 0 } }
 struct RemuxAudioTrack { var codec: String }
 struct FilmIndex { var audio: [RemuxAudioTrack] }
@@ -503,6 +538,8 @@ struct EmbyClient {
     /// 换设备恢复：叫谁登录过、哪几台好了、同时最多几台；连不上的（一直等着）、一次登录多久
     var tries: [String] = [], entered: [String] = [], most = 0, at = 0, dead: Set<String> = [], pause: UInt64 = 0
     func refresh(_ id: String) { refreshed.append(id) }
+    var filed = 0
+    func refile() { filed += 1 }
     func pullStates(least: Double, only: String) { pulledStates.append(only) }
     func look(_ id: String) async -> ExternalError? { looks.append(id); return answer }
     func place(_ s: ExternalServer, secret: ExternalSecret) { ExternalVault.save(secret, user!, s.id); servers.append(s); status[s.id] = .syncing; save() }
@@ -549,6 +586,7 @@ struct EmbyClient {
     func withdrawn() { withdrawals += 1 }
 }
 @MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var isOpen = false }
+@MainActor final class ProfileStore { static let shared = ProfileStore(); var asked = 0; func nudged() { asked += 1 } }
 @MainActor final class PlaybackStore {
     var entries: [String: WatchEntry] = [:], removed: [String: Int64] = [:]
     func set(_ e: WatchEntry) { entries[e.path] = e; persist(upload: !ExternalPath.isExternal(e.path)) }

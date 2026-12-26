@@ -11,7 +11,8 @@ import Foundation
 ///  · 杜比视界 7 档、4 档和基础层同轨的当普通 HEVC 放，不叫 dvh1（见 DolbyVision.unsupported）；
 ///  · 分片的也打开停用的视频轨：只改一个标志，大小不变；
 ///  · 样本入口一层一层按盒子读。那边是流式的，只在后面 600 字节里找，hvcC 长一点就看不见后面的杜比配置；
-///  · 有一条轨补不成时，别的轨照修；moov 末尾垫着 0 的、大过 24 MB 的也修
+///  · 有一条轨补不成时，别的轨照修；moov 末尾垫着 0 的、大过 24 MB 的也修；
+///  · 几条音轨里苹果解不了的（DTS、TrueHD）藏起来，免得选中了没有声音
 struct RemuxMP4: Codable, Equatable, Sendable {
     struct Track: Codable, Equatable, Sendable {
         /// 处理类型：vide、soun、text、sbtl、tmcd…
@@ -61,6 +62,8 @@ struct RemuxMP4: Codable, Equatable, Sendable {
     /// 视频轨的编码串（RFC 6381）：hvc1.2.4.L153.B0、dvh1.05.06、avc1.640028
     var codecs: String?
     var frameRate: Double?
+    /// 一打开就放的那条音轨苹果解不了（DTS、TrueHD…）：原样放的话，画面在动，没有声音
+    var silent = false
     /// 要顶替的那一截；nil = 不用修（或者修不了），整份照原样放
     var patch: Patch?
     /// 接在原文件末尾后面的：外挂字幕的内容（RemuxMP4Text）
@@ -191,7 +194,25 @@ struct RemuxMP4: Codable, Equatable, Sendable {
             changed = true
         }
 
+        // 音轨里有解得了的，也有解不了的：解不了的藏起来。留着的话，默认是它、按语言挑中它，画面照放，没有声音。
+        // 一条都解不了的不动，由 ExternalFilm 想办法；分片的也不动，每个分片里还写着那条轨。只读到开头的 moov 看不全，不认
+        let sounds = tracks.indices.filter { tracks[$0].kind == "soun" }, good = sounds.filter { tracks[$0].decodable }
+        let deaf = sounds.filter { !tracks[$0].decodable && !traks[$0].entries.isEmpty }
+        let silent = (sounds.first { tracks[$0].enabled } ?? sounds.first).map(deaf.contains) ?? false
+        if all, !fragmented, let first = good.first, !deaf.isEmpty {
+            for i in deaf {
+                out.name(traks[i].chain[0], "free")
+                tracks[i].kind = ""
+            }
+            if !good.contains(where: { tracks[$0].enabled }), let f = traks[first].flag {
+                out[f] |= 3
+                tracks[first].enabled = true
+            }
+            changed = true
+        }
+
         var file = RemuxMP4(size: size, virtualSize: size, tracks: tracks.filter { !$0.kind.isEmpty }, fragmented: fragmented, quicktime: quicktime)
+        file.silent = silent
         if changed {
             var data = Data(), at = found.at, from = 0
             // 前面那一截（ftyp 之类）已经在手里就一起放内存：播放器开头那一次请求整段不用回源

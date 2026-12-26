@@ -351,6 +351,12 @@ final class ProfileStore {
         return ok
     }
 
+    /// 别的设备刚改过网络速度（CloudNudge）：马上再拉一次，不看刚才拉过没有
+    func nudged() {
+        settingsAt = nil
+        Task { await refreshSettings(for: owner) }
+    }
+
     /// 云端的设置为准；本机还有没存上去的改动（防抖中）时，那两个共用设置不盖
     private func applyServer(_ s: ProfileSettings) {
         settings = s
@@ -408,6 +414,8 @@ final class ProfileStore {
         let body = outgoing(avatar: settings.avatar)
         let (_, saved) = await ProfileAPI.saveSettings(body)
         guard let saved, owner == key else { return }
+        // 算在播放设置里：别的设备正放着影片的，等关了播放器再换
+        CloudNudge.shared.tell("playback")
         settings = saved
         syncedSpeed = body.networkSpeed
         syncedTraffic = body.trafficExpanded

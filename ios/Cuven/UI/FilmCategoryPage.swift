@@ -10,7 +10,8 @@ import UIKit
 // · 专区顶上那一扇立体海报换成三张横滑的大卡（参考图：Apple TV App 那一排大圆角卡，用户给的图是 3 : 4）：手机上一张约占八成宽、
 //   下一张露出一截，停在左边线上；宽的屏三张都放得下。卡上是用户给的三张图（网上的，见 CategoryCardRemote），取不到才用这一页
 //   排在最前那三部的画面（点了进那一部），怎么换图见 CategoryCardRow
-// · 可立即播放：片库里的全部电影 / 全部剧集（一部剧一张卡），新的年份在前、同一年最新入库的在前（AppModel.playableEntries，按片库缓存）
+// · 可立即播放：片库里的全部电影 / 全部剧集（一部剧一张卡），新的年份在前、同一年最新入库的在前（AppModel.playableEntries，按片库缓存）；
+//   右上角和服务器的页面同一颗菜单：怎么排、只看没看过的、类型、随机（LibraryOrder.swift），每一页各记各的。顶上三张卡不跟着换
 // · 可申请：影片库索引里有、片库里没有的全部（不分年份，新的在前），滑到底接着取下一页；取的时候出骨架卡，没问成给「重试」。
 //   卡上右边那颗是请求的状态（和全部影片可申请那排同一条规矩：CatalogRequestState），长按电影可以放进请求中心
 
@@ -41,7 +42,39 @@ struct FilmCategoryPage: View {
 private struct PlayableCategoryPage: View {
     @Environment(AppModel.self) private var model
     let category: FilmCategory
-    var year: Int? = nil
+    let year: Int?
+    /// 怎么排、只看哪些：上次选的记在这台设备上
+    @State private var choice: LibraryMemory.Choice
+    /// 照选的排好的那一份，和菜单里的类型
+    @State private var made: Made?
+    /// 点开过菜单；剧的评分、类型取齐了
+    @State private var asked = false
+    @State private var filled = false
+    /// 「随机」：这一次的那一部、上一次的
+    @State private var rolled: Route?
+    @State private var last: String?
+
+    /// 照什么排的：这几样变了才重排
+    private struct Job: Equatable {
+        var entries: [HomeEntry], choice: LibraryMemory.Choice, films: String, english: Bool, filled: Bool
+    }
+
+    private struct Made {
+        var job: Job, list: [HomeEntry], genres: [String]
+    }
+
+    init(category: FilmCategory, year: Int? = nil) {
+        self.category = category; self.year = year
+        _choice = State(initialValue: LibraryMemory.shared.choice(Self.page(category, year), own: Self.own(year)))
+    }
+
+    private static func page(_ c: FilmCategory, _ year: Int?) -> String { c.rawValue + (year.map { "-\($0)" } ?? "") }
+
+    /// 只看一年的（「更早」不算：里面有好多年）
+    private static func single(_ year: Int?) -> Bool { year != nil && year != FilmYears.earlier }
+
+    /// 没动过时：全部的新上映的在前，某一年的新加入的在前
+    private static func own(_ year: Int?) -> LibraryMemory.Choice { LibraryMemory.Choice(sort: single(year) ? .added : .released) }
 
     var body: some View {
         // 按片库缓存好的：几千部也不在每次重画时排一遍；只看某一年的：这一年的，新加入的在前（和全部影片那一排一样）
@@ -52,11 +85,18 @@ private struct PlayableCategoryPage: View {
             if case .series(let s) = e { return s }
             return nil
         }
+        // 没动过的就是上面那一份，不用等；选过的在后台排，头一回排好之前先出骨架卡
+        let own = choice == Self.own(year)
+        let list: [HomeEntry]? = own ? entries : made?.list
+        let shown = own ? choice : made?.job.choice ?? choice
+        // 电影资料（评分、类型）换了的看 titleKey；剧的一张卡一张卡地到，不跟着重排，要用时一次取齐（filled）
+        let job = Job(entries: entries, choice: choice, films: category.series ? "" : model.titleKey, english: L10n.isEnglish, filled: filled)
+        let needs = asked || choice.sort == .rating || !choice.filter.genres.isEmpty
         CollectionScaffold(title: category.title(year: year), titleBottom: { CategoryHeader.titleBottom($0) }) { m in
             CategoryHeader(category: category, arts: headerArts(head),
-                           lead: head.first.flatMap { CollectionPage.cover($0, model: model) }, metrics: m, year: year)
-            if entries.isEmpty && model.movies.isEmpty && model.series.isEmpty && (model.phase == .loading || model.phase == .idle) {
-                // 片库还在载入（冷启动直接到这一页）：先出骨架卡，不先说「暂无电影」
+                           lead: head.first.flatMap { CollectionPage.cover($0, model: model) }, metrics: m, year: year, arranged: !own)
+            if (entries.isEmpty ? libraryLoading : list == nil) {
+                // 片库还在载入（冷启动直接到这一页）、选过的还没排好：先出骨架卡，不先说「暂无电影」
                 CollectionGrid(metrics: m) { w in
                     ForEach(0..<2, id: \.self) { i in SkeletonCollectionCard(width: w, label: i == 0 ? L("正在载入") : nil) }
                 }
@@ -65,16 +105,124 @@ private struct PlayableCategoryPage: View {
                                        description: Text(category.series ? L("片库中的剧集会显示在这里。") : L("片库中的电影会显示在这里。")))
                     .frame(maxWidth: .infinity)
                     .padding(.top, 12)
+            } else if let list, list.isEmpty {
+                // 筛得一部都不剩（和服务器的页面一样）
+                ContentUnavailableView {
+                    Label(L("没有影片"), systemImage: category.series ? "tv" : "film")
+                } actions: {
+                    Button(L("清除筛选")) { choice.filter = ExternalFilter() }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("library-filter-clear")
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 12)
             } else {
                 CollectionGrid(metrics: m) { w in
-                    ForEach(entries) { e in
-                        CollectionEntryCard(entry: e, width: w, slot: "category-" + category.rawValue + (year.map { "-\($0)" } ?? ""))
+                    ForEach(list ?? []) { e in
+                        CollectionEntryCard(entry: e, width: w, slot: "category-" + Self.page(category, year))
                     }
                 }
+                // 换了排法整列换新的：几千张一张张对着挪要顿一下
+                .id(shown)
             }
+        }
+        // 只放一颗按钮，随机也在菜单里：iPhone Duo 折起时那一列窄，两颗会挤着导航胶囊（和服务器的页面一样）
+        .toolbar {
+            if !entries.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) { menu(list ?? []) }
+            }
+        }
+        .navigationDestination(item: $rolled) { r in RouteView(route: r).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
+        .onChange(of: choice) { _, now in LibraryMemory.shared.keep(now, Self.page(category, year), own: Self.own(year)) }
+        .task(id: job) { await arrange(job) }
+        // 剧的评分、类型：点开了菜单、或者正照它排着筛着才取齐
+        .task(id: needs) {
+            guard needs, category.series, !filled else { return }
+            await model.fillSeriesMetas(entries)
+            if !Task.isCancelled { filled = true }
         }
         .task(id: headShows.map(\.path).joined(separator: ",")) {
             for s in headShows { await model.ensureSeriesMeta(s) }
+        }
+    }
+
+    private var libraryLoading: Bool {
+        model.movies.isEmpty && model.series.isEmpty && (model.phase == .loading || model.phase == .idle)
+    }
+
+    private func arrange(_ job: Job) async {
+        guard made?.job != job else { return }
+        // 换了排法的马上排；片库、资料一批批到的等它停一停，不每到一批排一遍
+        if let made, made.job.choice == job.choice {
+            try? await Task.sleep(for: .milliseconds(400))
+            if Task.isCancelled { return }
+        }
+        let c = job.choice, rows = await model.libraryRows(job.entries, for: c, exact: Self.single(year))
+        if Task.isCancelled { return }
+        var list = job.entries
+        if c != Self.own(year) {
+            let order = await LibrarySorter.shared.list(rows, by: c.sort, ascending: c.isAscending, unplayed: c.filter.unplayed, genres: c.filter.genres)
+            list = order.map { job.entries[$0] }
+        }
+        let genres = await LibrarySorter.shared.genres(rows)
+        if Task.isCancelled { return }
+        made = Made(job: job, list: list, genres: genres)
+    }
+
+    // MARK: 排序、筛选（样子和先后照 ServerLibraryView 的那一颗）
+
+    private func menu(_ list: [HomeEntry]) -> some View {
+        Menu {
+            Section {
+                // 又点一下正用着的：反过来排
+                ForEach(LibraryOrder.sorts, id: \.self) { s in
+                    Toggle(isOn: Binding(get: { choice.sort == s }, set: { _ in choice.pick(s) })) {
+                        if choice.sort == s {
+                            Label(s.title, systemImage: choice.isAscending ? "chevron.up" : "chevron.down")
+                        } else {
+                            Text(s.title)
+                        }
+                    }
+                }
+            }
+            Section {
+                Toggle(L("没看过"), isOn: $choice.filter.unplayed)
+            }
+            Section { genres }
+            Button(L("随机"), systemImage: "shuffle") { roll(list) }
+                .disabled(list.isEmpty)
+            if !choice.filter.isEmpty {
+                Button(L("清除筛选"), systemImage: "xmark") { choice.filter = ExternalFilter() }
+            }
+        } label: {
+            Image(systemName: choice.filter.isEmpty ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+        }
+        .simultaneousGesture(TapGesture().onEnded { if category.series { asked = true } })
+        .accessibilityLabel(L("排序和筛选"))
+        .accessibilityValue(choice.filter.isEmpty ? choice.sort.title : L("已筛选"))
+        .accessibilityIdentifier("library-sort")
+    }
+
+    @ViewBuilder private var genres: some View {
+        // 正筛着的那一种片库里没有了：还列着，看得出筛的是什么
+        let known = made?.genres ?? [], all = known + choice.filter.genres.filter { !known.contains($0) }
+        if !all.isEmpty {
+            Picker(L("类型", "genre"), selection: $choice.filter.genres) {
+                Text(L("全部")).tag([String]())
+                ForEach(all, id: \.self) { Text(L10n.t($0)).tag([$0]) }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+
+    /// 随便一部，照着筛的条件，直接打开
+    private func roll(_ list: [HomeEntry]) {
+        guard let i = LibraryOrder.roll(list.count, not: list.firstIndex { $0.id == last }) else { return }
+        Haptics.selection()
+        last = list[i].id
+        switch list[i] {
+        case .movie(let v): rolled = .movie(v)
+        case .series(let s): rolled = .series(s)
         }
     }
 
@@ -453,6 +601,8 @@ private struct CategoryHeader: View {
     let metrics: DSMetrics
     /// 只看某一年的那一页：大标题、灰字按这一年写；顶上三张卡是这一年排在最前的那三部（不用四页共用的那三张图）
     var year: Int? = nil
+    /// 换过排法、筛过：灰字不再说「全部」「新的在前」
+    var arranged = false
 
     /// 卡那一排上面留多少（排里上下各还有 4 点）：看上去和专区的立体海报离导航栏一样远（22）
     private static let rowTop: CGFloat = 18
@@ -462,8 +612,16 @@ private struct CategoryHeader: View {
         rowTop + CategoryCardRow.height(m) + 22 + (m.wide ? 52 : 43)
     }
 
+    private var arrangedBlurb: String {
+        guard let year else { return category.series ? L("片库中的剧集。") : L("片库中的电影。") }
+        if year == FilmYears.earlier {
+            return category.series ? L("片库中 \(FilmYears.oldest) 年以前上映的剧集。") : L("片库中 \(FilmYears.oldest) 年以前上映的电影。")
+        }
+        return category.series ? L("片库中 \(year) 年上映的剧集。") : L("片库中 \(year) 年上映的电影。")
+    }
+
     var body: some View {
-        CollectionHeader(title: category.title(year: year), blurb: category.blurb(year: year), lead: lead, metrics: metrics, page: true) {
+        CollectionHeader(title: category.title(year: year), blurb: arranged ? arrangedBlurb : category.blurb(year: year), lead: lead, metrics: metrics, page: true) {
             CategoryCardRow(category: category, arts: arts, metrics: metrics, itemsOnly: year != nil)
                 .padding(.top, Self.rowTop)
         }

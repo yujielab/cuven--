@@ -301,6 +301,11 @@ enum Offline {
         }
         same([await enter(Fake.Reply("账户被暂时锁定", 403)), await enter(Fake.Reply("<html>nginx", 403)), await enter(challenge(403)), await enter(Fake.Reply("", 429))],
              [ExternalError.denied, .blocked, .challenged, .server(429)].map(\.code), "403 是谁说的")
+        // 管理员只许指定的客户端：不说成账户的事，登录前后都一样
+        let barred = Fake.Reply(#"{"ErrorCode":"CLIENT_BLOCKED","Message":"this client is disabled by server administrator"}"#, 403)
+        same([await enter(barred), await enter(Fake.Reply("Client not allowed", 403)), await enter(Fake.Reply("管理员已禁用此客户端", 403)), await enter(Fake.Reply("不允许使用该客户端", 403)), await enter(Fake.Reply("client id missing", 403))],
+             [ExternalError.blocked, .blocked, .blocked, .blocked, .denied].map(\.code), "不许这个客户端")
+        same([await trap { try await client(.emby, Fake { _ in barred }).libraries() }, await trap { try await client(.emby, Fake { _ in Fake.Reply("Forbidden", 403) }).libraries() }], [ExternalError.blocked, .forbidden].map(\.code), "登录以后才说不许这个客户端")
         same(await trap { try await client(.emby, Fake { _ in challenge(403) }).libraries() }, ExternalError.challenged.code, "登录以后又要人机验证")
 
         // 用户自己的那一份：顺手记权限；服务器忙的时候照上次的
@@ -991,7 +996,7 @@ enum Offline {
         ok(both.map(\.slot).sorted() == ["23", "78", "79", "9", "tv/32", "tv/80"] && g.asks.map { $0["Ids"] } == ["78,23,80,没了,32,9,79", "78,80,没了,79", "没了,79", "没了"], "几个编号是同一部的，一个都不能少", g.asks.map { $0["Ids"] })
         g = Fake { _ in page([item("Movie", "1", "不相干", 1)]) }
         _ = try? await client(.emby, g).titles(["2", "3"])
-        same(g.asks.map(\.line), ["GET /emby/Users/USER/Items", "GET /emby/Users/USER/Items/2", "GET /emby/Users/USER/Items/3"], "不认编号、总给那几部的：换成一部部单独取，不一直问下去")
+        same(g.asks.map(\.line).sorted(), ["GET /emby/Users/USER/Items", "GET /emby/Users/USER/Items/2", "GET /emby/Users/USER/Items/3"], "不认编号、总给那几部的：换成一部部单独取，不一直问下去")
 
         // Jellyfin 上看到一半的那一份，后来添了更清楚的，它就不当头了：列表里不给，单独问才有。10.8 列表里给，种类写的是 Video，没有单独问的那一句
         let (low, high): (JSON, JSON) = (["Id": "b2", "Path": "/m/HD.mkv"], ["Id": "a1", "Path": "/m/4K.mkv"])
@@ -2285,6 +2290,25 @@ enum Offline {
         same([-1, 0, 299, 300, 5000].map { c.chapter(at: $0) }, [nil, 0, 0, 1, 5], "正在放第几章")
         ok(ch([(0, "全片")]).chapters.isEmpty, "只有一章：不列")
         same(ExternalMarks(intro(30, 95) + [C(kind: .chapter, start: 0, name: "甲"), C(kind: .chapter, start: 95, name: "乙")], duration: 2700).chapters.count, 2, "片头片尾不混进章节")
+
+        // 服务器没标的：照章节自己的名字认，一截到下一章为止
+        func shows(_ l: [(Double, String?)], _ at: [Double]) -> [ExternalMarks.Prompt?] { let m = ch(l); return at.map { m.prompt(at: $0) } }
+        func leaps(_ l: [(Double, String?)], _ t: Double) -> ClosedRange<Double>? { var a = ExternalAutoSkip(); return a.skip(at: t, ch(l)) }
+        let anime: [(Double, String?)] = [(0, "Avant"), (60, "Opening"), (150, "Part A"), (1300, "Part B"), (2520, "Ending"), (2610, "Preview")]
+        same(shows(anime, [59, 60, 147, 148.5, 1000, 2519, 2520, 2620]), [nil, .intro(150), .intro(150), nil, nil, nil, .credits, .credits], "章节叫 Opening、Ending、Preview")
+        same(leaps(anime, 60), 60...150, "叫 Opening 的自己跳")
+        for n in ["OP", "op1", "片头", "片头曲", "主题曲"] { same([ch([(0, "甲"), (60, n), (150, "乙")]).prompt(at: 60)], [.intro(150)], "片头：\(n)"); same(leaps([(0, "甲"), (60, n), (150, "乙")], 60), 60...150, "自己跳：\(n)") }
+        let intro = [(0.0, "Intro" as String?), (90, "Act 1")]
+        same(shows(intro, [1, 89]), [.intro(90), nil], "叫 Intro 的出按钮"); same(leaps(intro, 0), nil, "叫 Intro 的可能是引子：不自己跳")
+        same(shows([(0, "前情提要"), (60, "片头"), (150, "正片")], [1]), [.recap(150)], "前情提要连着片头：一次跳过两截"); same(leaps([(0, "Previously On"), (60, "OP"), (150, "A")], 0), 0...150, "前情提要也自己跳")
+        same(shows([(0, "Recap"), (60, "Intro"), (150, "A")], [1]), [.recap(150)], "连着 Intro 的照样一颗按钮"); same(leaps([(0, "Recap"), (60, "Intro"), (150, "A")], 0), nil, "一跳会跳过 Intro 的：等人点")
+        same(shows([(0, "A"), (60, "OP"), (70, "B"), (300, "OP"), (500, "C"), (1400, "OP"), (1490, "D")], [60, 300, 1400]), [nil, nil, nil], "太短、太长、在后半部的不是片头")
+        same(shows([(0, "The Opening"), (90, "Opening Night"), (180, "Intro to Physics"), (300, "B")], [1, 91, 181]), [nil, nil, nil], "名字里碰巧有这几个字的不算")
+        same([ch([(0, "A"), (2400, "ED"), (2490, "Part C")]).credits, ch([(0, "A"), (2400, "ED"), (2490, "Part C"), (2670, "Preview")]).credits], [nil, 2670], "片尾曲后面还有正片：不当片尾，后面的下集预告才算")
+        same([ch([(0, "A"), (2400, "End Credits")]).credits, ch([(0, "A"), (2400, "片尾")]).credits, ch([(0, "A"), (2100, "Ending")]).credits, ch([(0, "A"), (900, "Credits")]).credits], [2400, 2400, nil, nil], "最后一章叫片尾；太长的 Ending 是最后一场戏；前半部的不算")
+        // 服务器标过的那一种照它的，没标的才补
+        let marked = ExternalMarks([C(kind: .introStart, start: 30), C(kind: .introEnd, start: 95)] + anime.map { C(kind: .chapter, start: $0.0, name: $0.1) }, duration: 2700)
+        same([marked.prompt(at: 40), marked.prompt(at: 100), marked.prompt(at: 2530)], [.intro(95), nil, .credits], "服务器标了片头：不再照名字另认一段，片尾没标的照样补")
     }
 
     private static func timeline() async {

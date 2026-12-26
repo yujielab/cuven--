@@ -308,7 +308,7 @@ struct LiveListView: View {
                 .padding(.bottom, 40)
             }
         }
-        .background(Color.black)
+        .pageGround()
         .navigationTitle(filter.title)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -401,7 +401,7 @@ struct LiveWatchView: View {
                 .background(wide ? Color(white: 0.06) : Color.clear)
             }
         }
-        .background(Color.black)
+        .pageGround()
         .navigationTitle(store.channel(currentID)?.name ?? L("直播"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)

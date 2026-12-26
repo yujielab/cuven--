@@ -6,7 +6,7 @@ public class UNNotificationContent: @unchecked Sendable {
     public var sound: UNNotificationSound?
 }
 public final class UNNotificationSound: @unchecked Sendable { public class var `default`: UNNotificationSound { UNNotificationSound() } }
-public struct UNAuthorizationOptions: OptionSet, Sendable { public let rawValue: Int; public init(rawValue: Int) { self.rawValue = rawValue }; public static let alert = Self(rawValue: 1), sound = Self(rawValue: 2) }
+public struct UNAuthorizationOptions: OptionSet, Sendable { public let rawValue: Int; public init(rawValue: Int) { self.rawValue = rawValue }; public static let alert = Self(rawValue: 1), sound = Self(rawValue: 2), badge = Self(rawValue: 4) }
 public struct UNNotificationPresentationOptions: OptionSet, Sendable { public let rawValue: Int; public init(rawValue: Int) { self.rawValue = rawValue }; public static let banner = Self(rawValue: 1), list = Self(rawValue: 2), sound = Self(rawValue: 4) }
 public final class UNNotificationSettings: @unchecked Sendable { public enum S { case notDetermined, denied, authorized }; public var authorizationStatus: S { .denied } }
 public final class UNNotificationTrigger {}

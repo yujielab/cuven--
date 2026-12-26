@@ -54,6 +54,7 @@ const streams = part => [
 
 export function plexServer(L, S, account) {
   const log = [], odd = [], sessions = new Map(), all = () => [...L.movies, ...L.home, ...L.shows, ...L.seasons, ...L.episodes, ...L.extras];
+  let spin = 1;
   const find = id => all().find(i => i.ratingKey === id);
   const known = new Set(['type', 'sort', 'includeGuids', 'limit', 'unwatched', 'unwatchedLeaves', 'resolution', 'episode.resolution', 'year', 'genre', 'checkFiles', 'includeMarkers', 'includeChapters', 'includeExtras', 'query', 'sectionId', 'excludeAllLeaves', 'count',
     'identifier', 'key', 'ratingKey', 'state', 'time', 'duration', 'offline', 'updated', 'X-Plex-Session-Identifier', 'url', 'width', 'height', 'minSize', 'upscale', 'format', 'quality',
@@ -104,6 +105,8 @@ export function plexServer(L, S, account) {
       end(200, { MediaContainer: { size: cut.length, offset: start, totalSize: l.length, allowSync: true, ...more, [key]: cut } });
     };
     const plain = i => { const { Guid, ...x } = i; return a.get('includeGuids') === '1' && Guid ? { ...x, Guid } : x; };
+    if (a.has('sort') && !/^(random|(titleSort|addedAt|episode\.addedAt|originallyAvailableAt|audienceRating|lastViewedAt|duration)(:desc)?)$/.test(a.get('sort'))) odd.push(`sort ${a.get('sort')}`);
+    if (a.get('sort') === 'random' && S.norandom) return end(400);
     const query = l => {
       const t = +a.get('type'), n = { 1: 'movie', 2: 'show', 4: 'episode' }[t];
       l = l.filter(i => i.type === n);
@@ -113,6 +116,7 @@ export function plexServer(L, S, account) {
       if (a.has('year')) l = l.filter(i => a.get('year').split(',').includes(String(i.year)));
       if (a.has('genre')) l = l.filter(i => i.Genre?.some(g => a.get('genre').split(',').includes(String(g.id))));
       if (a.has('resolution')) l = l.filter(i => i.Media?.some(x => x.videoResolution === a.get('resolution')));
+      if (a.get('sort') === 'random') { spin = (spin * 7 + 3) % 1009; const i = l.length ? spin % l.length : 0; return [...l.slice(i), ...l.slice(0, i)].map(plain); }
       const [by, dir] = (a.get('sort') ?? 'titleSort').split(':'), k = { titleSort: 'title', 'episode.addedAt': 'addedAt' }[by] ?? by;
       return [...l].sort((x, y) => (x[k] < y[k] ? -1 : x[k] > y[k] ? 1 : 0) * (dir === 'desc' ? -1 : 1)).map(plain);
     };

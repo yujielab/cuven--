@@ -49,7 +49,7 @@ struct ShortPlatformView: View {
                 await load(reset: true)
             }
         }
-        .background(Color.black)
+        .pageGround()
         .hidesNavChrome()
         .duoHidesTabBar()
         .navigationTitle(platform?.name ?? L("短剧"))

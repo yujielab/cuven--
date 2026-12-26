@@ -19,7 +19,7 @@ extension ExternalStore {
         (e.position, e.updated, e.queued) = (max(0, position), Date(), nil)
         model.playback.absorb([e], dropping: [])
         Perf.log("external \(s.kind.rawValue) asked this device to play")
-        PlayerCoordinator.shared.summoned(e, model: model)
+        PlayerCoordinator.shared.summoned(e, model: model, by: "")
     }
 }
 

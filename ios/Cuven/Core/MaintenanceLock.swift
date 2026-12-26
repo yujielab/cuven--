@@ -13,7 +13,7 @@ import UIKit
 //
 // 强制更新闸门（用户要求 2026-12-20：「后台可以强制所有用户升级最新版本」）：
 //   · /v1/app/status 另带 update { minBuild, title, message, url }；本机 CFBundleVersion < minBuild 就整屏拦住、
-//     给一个「前往更新」按钮开 url（默认 share.cuven.us）；比较在本机做，后端只下发门槛。
+//     给一个「前往更新」按钮开 url（后端给的，2026-12-26 起是 www.cuven.us/download；旧的 share.cuven.us 会转过去）；比较在本机做，后端只下发门槛。
 //   · 更新闸门优先于数据迁移锁（版本太旧，等迁移也没用）。两样共用同一套盖屏窗口，一次只盖一个。
 //
 // 冻结账号（用户要求 2026-12-20：控制台用户详情「冻结账号」）：带着这个账户的令牌问，/v1/app/status 多回 frozen
@@ -260,7 +260,7 @@ struct MaintenanceScreen: View {
     }
 }
 
-/// 整屏：版本太旧，拦住去更新。黑底 + 糊开的 Cuven max 做底，标题 + 说明，下面一个白色「前往更新」按钮开 share.cuven.us
+/// 整屏：版本太旧，拦住去更新。黑底 + 糊开的 Cuven max 做底，标题 + 说明，下面一个白色「前往更新」按钮开下载页
 struct UpdateScreen: View {
     let update: MaintenanceLock.Update
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

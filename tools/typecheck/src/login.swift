@@ -3,6 +3,33 @@ import Foundation
 import FoundationNetworking
 
 @MainActor enum LoginCheck {
+    /// 平时空着手要图；不给的才带上自己的登录，以后直接带着；带着也不给的不反复试；跳到别的主机不带
+    static func art(_ store: ExternalStore, _ id: String, _ set: (String) async -> [String], _ same: ([String], [String], String) -> Void) async {
+        let base = store.server(id)!.base
+        func get(_ n: Int) async -> String { await ExternalImageTrust.fetch(URL(string: "\(base)/Items/\(n)/Images/Primary?tag=x")!, limit: 1 << 20).map { "\($0.1.statusCode)" } ?? "-" }
+        func asked(_ q: String = "") async -> [String] { await set(q).filter { $0.contains(" 图 ") }.map { String($0.dropFirst(2)) } }
+        _ = await asked()
+        same([await get(1)] + (await asked("art=login")), ["200", "图 空着手"], "原版的：空着手就给")
+        same([await get(2)] + (await asked()), ["200", "图 空着手", "图 带着登录"], "要登录的：不给，带上自己的再要一次")
+        same([await get(3)] + (await asked()), ["200", "图 带着登录"], "这台以后直接带着")
+        /// 重新登录一次：名单跟着重摆。clean：连记着的「这台要登录」也忘掉
+        func again(clean: Bool) async {
+            if clean { ExternalImageTrust.set([]) }
+            store.add(store.server(id)!, secret: ExternalSecret(password: "p", token: "t0"))
+            _ = await T.wait(20) { store.status[id] != .syncing }
+        }
+        await again(clean: false)
+        _ = await asked("art=shut")
+        same([await get(4)] + (await asked()), ["403", "图 带着登录"], "带着也不给：不再多要一次")
+        await again(clean: true)
+        _ = await asked()
+        same([await get(5)] + (await asked()), ["403", "图 空着手", "图 带着登录"], "头一回就两样都不给")
+        same([await get(6)] + (await asked("art=away")), ["403", "图 空着手"], "十分钟里只空着手要")
+        await again(clean: true)
+        _ = await asked()
+        same([await get(7)] + (await set("art=")).filter { $0.hasPrefix("别处") }, ["401", "别处 图 空着手", "别处 图 空着手"], "跳到别的主机：登录不跟过去")
+    }
+
     /// 真的服务器：中间隔着两个计数的反代（两条线路），账户的样子由 tests/login.mjs 拿管理员去改
     static func real(_ env: [String: String]) async {
         let ctl = env["LOGIN"]!, a = env["LINE_A"]!, b = env["LINE_B"]!, kind = ExternalKind(rawValue: env["REAL"]!)!, store = ExternalStore.shared, who = env["WHO"]!
@@ -282,6 +309,9 @@ import FoundationNetworking
         store.remove(line: a + "/emby", from: id); same(now().routes.count, 3, "正在用的不能删")
         store.remove(line: c + "/emby", from: id); store.remove(line: b + "/emby", from: id); same(now().lines, nil, "只剩一条就不记了")
         same(await store.offered(id).map { "\($0.name ?? "-") \($0.base)" }, ["乙 \(b)"], "服务器列着的，已经有的不算")
+
+        // ── 取图要登录的服务器 ──
+        await art(store, id, set, same)
 
         // ── 改地址不用重输密码 ──
         let at = try! await ExternalConnect.find(.emby, address: b, device: device), stranger = try! await ExternalConnect.find(.emby, address: c, device: device)

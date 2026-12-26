@@ -268,6 +268,7 @@ final class PlexBridge: @unchecked Sendable {
             guard let s = rooms.first(where: { $0.key == room }) else { throw Odd(reply: (Data(), Self.reply(a.r.url!, 404))) }
             types = types.filter { $0 == (s.type == "movie" ? 1 : 2) || $0 == 4 && s.type == "show" }
         }
+        if a.q["sortby"] == "Random" { return try await lucky(types, room, rooms, size, a) }
         var out: [[String: Any]?] = [], from = at
         // 两种一起问的（年份页、类型页）：Plex 一次只列一种。电影列完了接着列剧，位置一路往下数
         for (n, t) in types.enumerated() {
@@ -281,6 +282,20 @@ final class PlexBridge: @unchecked Sendable {
         return Self.page(out)
     }
 
+    /// 随便一部。没说哪个库的先随便挑一个库：合在一起问，总是先列电影，还会碰上藏起来的、自己拍的。碰上空的换一个，最多三个
+    private func lucky(_ types: [Int], _ room: String?, _ rooms: [PlexItem], _ size: Int, _ a: Ask) async throws -> Any? {
+        // 全藏起来了的，就在里面挑
+        let films = rooms.filter { !Self.isPersonal($0) }, open = films.filter { !$0.isHidden }
+        let places: [(type: Int, key: String)] = room.map { r in types.map { ($0, r) } }
+            ?? (open.isEmpty ? films : open).map { ($0.type == "movie" ? 1 : 2, $0.key) }.filter { types.contains($0.0) }
+        for p in places.shuffled().prefix(3) {
+            guard let q = try await query(p.type, p.key, a) else { continue }
+            let l = try await list(p.type, p.key, q, a, at: 0, size: size, counted: false).items
+            if !l.isEmpty { return Self.page(shape(l)) }
+        }
+        return Self.page([])
+    }
+
     /// but：主人藏起来的库，「最新加入」里不列；位置留着，翻页才数得对
     private func shape(_ l: [PlexItem], but hidden: Set<String> = []) -> [[String: Any]?] {
         let clips = clips()
@@ -291,6 +306,13 @@ final class PlexBridge: @unchecked Sendable {
     private func list(_ type: Int, _ room: String?, _ q: [(String, String)], _ a: Ask, at: Int, size: Int, counted: Bool) async throws -> PlexBox {
         let path = room.map { "/library/sections/\(EmbyClient.escape($0))/all" } ?? "/library/all"
         do { return try await get(path, q + (counted ? [] : [("limit", String(at + size))]), a, range: (at, size)) } catch let o as Odd where o.reply.1.statusCode == 400 {
+            // 不会随便挑的：看一共多少，自己挑一个位置
+            if let i = q.firstIndex(where: { $0.0 == "sort" && $0.1 == "random" }) {
+                var plain = q
+                plain[i].1 = "titleSort"
+                let first = try await get(path, plain, a, range: (0, size)), n = first.total ?? 0
+                return n > size ? try await get(path, plain, a, range: (Int.random(in: 0...(n - size)), size)) : first
+            }
             // 老的服务器不认「最近添了集」这种排法
             guard let i = q.firstIndex(where: { $0.0 == "sort" && $0.1.hasPrefix("episode.") }) else { throw o }
             var plain = q
@@ -303,8 +325,8 @@ final class PlexBridge: @unchecked Sendable {
     private func query(_ type: Int, _ room: String?, _ a: Ask) async throws -> [(String, String)]? {
         let by = a.q["sortby"]?.split(separator: ",").first.map(String.init) ?? "SortName", down = a.q["sortorder"] == "Descending" ? ":desc" : ""
         let sorts = ["DateCreated": "addedAt", "DateLastContentAdded": type == 2 ? "episode.addedAt" : "addedAt", "PremiereDate": "originallyAvailableAt",
-                     "CommunityRating": "audienceRating", "DatePlayed": "lastViewedAt"]
-        var q = [("type", String(type)), ("sort", (sorts[by] ?? "titleSort") + down), ("includeGuids", "1")]
+                     "CommunityRating": "audienceRating", "DatePlayed": "lastViewedAt", "Runtime": "duration"]
+        var q = [("type", String(type)), ("sort", by == "Random" ? "random" : (sorts[by] ?? "titleSort") + down), ("includeGuids", "1")]
         if a.q["isplayed"]?.lowercased() == "false" { q.append((type == 2 ? "unwatchedLeaves" : "unwatched", "1")) }
         if a.q["filters"] == "IsPlayed" { q.append(("unwatched", "0")) }
         if a.flag("is4k") { q.append((type == 2 ? "episode.resolution" : "resolution", "4k")) }

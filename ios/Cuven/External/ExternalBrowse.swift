@@ -304,6 +304,7 @@ extension ExternalStore {
         }, now: Date().timeIntervalSince1970)
         let shelf = ExternalShelf.build([(server: s, catalog: more)], book: book, english: ContentLanguage.current != nil)
         model.host(shelf)
+        model.spotlightSaw(shelf.videos, on: s)
         if !kept { dress(more) }
         let films = Dictionary(shelf.videos.map { ($0.path, $0) }) { a, _ in a }, shows = Dictionary(shelf.series.map { ($0.path, $0) }) { a, _ in a }
         var seen = Set<String>()
@@ -609,6 +610,26 @@ final class ServerFeed {
         } catch {
             failed = ExternalStore.plain(error)
         }
+    }
+
+    /// 往下拉的：从头一页重问。来了再换，一样的不动；问不到的，手上的留着
+    func renew() async {
+        // 上一次的还没收完：等它，不然这一排就停在灰框上
+        while loading, !Task.isCancelled { try? await Task.sleep(nanoseconds: 50_000_000) }
+        guard !Task.isCancelled else { return }
+        loading = true
+        defer { loading = false }
+        let now = ServerFeed(scope, size: size)
+        for _ in 0..<3 where now.isEmpty && !now.done && now.failed == nil && !Task.isCancelled { await now.more() }
+        guard !Task.isCancelled else { return }
+        guard now.failed == nil, !now.isOld else {
+            if isEmpty { failed = now.failed }
+            return
+        }
+        (sources, seen, later, checked, isOld, failed, done) = (now.sources, now.seen, now.later, now.checked, false, nil, now.done)
+        turn += 1
+        if entries != now.entries { entries = now.entries }
+        if sets != now.sets { sets = now.sets }
     }
 
     /// 上次看到的先画上。从云端拉来的只有编号，片名问到一批画一批

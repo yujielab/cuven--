@@ -65,6 +65,10 @@ final class Gate: FolderGate, @unchecked Sendable {
         try fm.createDirectory(at: d, withIntermediateDirectories: true)
         try fm.copyItem(atPath: film, toPath: d.appendingPathComponent("Dune (2021).mkv").path)
         try put(d, "Heat (1995).mkv"); try put(d, "Show (2020)/S01E01.mkv"); try put(d, "Show (2020)/S01E02.mkv")
+        // 修改日期：Heat 最新，剧第二，Dune 最早
+        for (rel, y) in [("Dune (2021).mkv", 1.0), ("Show (2020)/S01E01.mkv", 2), ("Show (2020)/S01E02.mkv", 2), ("Heat (1995).mkv", 3)] {
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_600_000_000 + y * 86400)], ofItemAtPath: d.appendingPathComponent(rel).path)
+        }
         store.attach(model, user: "u1")
         ok(await T.wait(3) { store.ready }, "开始了", nil)
 
@@ -91,6 +95,27 @@ final class Gate: FolderGate, @unchecked Sendable {
         func has(_ t: String) -> Bool { model.videos.contains { $0.name.hasPrefix(t) } }
         ok(await T.wait(5) { has("Dune") && has("Heat") && store.status[id] == .idle }, "并进片库", (model.videos.map(\.name), store.status))
         let s = store.server(id)!, dune = model.videos.first { $0.name.hasPrefix("Dune") }!.path
+        func row(_ l: [HomeEntry]?) -> [String] { (l ?? []).map { e in switch e { case .movie(let v): return String(v.name.prefix(4)); case .series(let x): return ExternalPath.isExternal(x.path) ? "Show" : "?" } } }
+        ok(row(store.listed(on: id)) == ["Heat", "Show", "Dune"], "它的页面：电影和剧合在一起，新的在前", row(store.listed(on: id)))
+        ok(row(store.newcomers[id]) == ["Heat", "Show", "Dune"] && row(store.listed(on: id, most: 1)) == ["Heat"], "主页也有它的一排", store.newcomers)
+        let bare = top.appendingPathComponent("空的")
+        try fm.createDirectory(at: bare, withIntermediateDirectories: true)
+        let none = try await add(bare)
+        ok(await T.wait(5) { store.catalogs[none] != nil && store.status[none] == .idle } && store.newcomers[none]?.isEmpty != false, "什么都没有的：主页上没有它的一排", store.newcomers)
+        store.remove(none)
+        ok(await T.wait(5) { store.newcomers[none] == nil }, "移除了就不留")
+        // 头一次读得慢的：读到一半就有得看，存着的只有整份
+        let big = top.appendingPathComponent("大的")
+        for i in 0..<1500 { try put(big, "片\(i) (2020)/x.mkv") }
+        WebDAVClient.lead = 0
+        let slow = try await add(big)
+        ok(await T.wait(20) { store.partly.contains(slow) && !store.listed(on: slow).isEmpty }, "还没读完，先看得到一部分", (store.status[slow] as Any, store.catalogs[slow]?.movies.count as Any))
+        ok(DiskCache.load(ExternalCatalog.self, "external-\(slow).json") == nil || !store.partly.contains(slow), "一部分的不存")
+        do { _ = try await store.open(ExternalPath.file(slow, "还没读到"), name: ""); ok(false, "没读到的") } catch { ok(!store.partly.contains(slow) || ExternalStore.plain(error) == .unreachable, "还没读到的，不说没了", error) }
+        ok(await T.wait(60) { store.status[slow] == .idle && store.listed(on: slow).count == 1500 } && store.partly.isEmpty && store.catalogs[slow]?.truncated == false, "读完换成整份", store.catalogs[slow]?.movies.count as Any)
+        WebDAVClient.lead = 5
+        store.remove(slow)
+        ok(await T.wait(5) { store.newcomers[slow] == nil }, "移除了")
         ok(s.kind == .folder && s.name == "移动硬盘" && !s.base.contains(top.path), "名单里那一条", s)
         ok(await T.wait(2) { String(decoding: store.secret(id).bookmark ?? Data(), as: UTF8.self).hasSuffix("|new") }, "旧书签换来的新的存回去了")
         let saved = UserDefaults.standard.dictionaryRepresentation().filter { $0.key.hasPrefix("cuven") }.map { v in (v.value as? Data).map { String(decoding: $0, as: UTF8.self) } ?? "\(v.value)" }.joined()

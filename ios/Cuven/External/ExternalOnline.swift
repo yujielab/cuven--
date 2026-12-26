@@ -51,6 +51,8 @@ final class ExternalOnline: @unchecked Sendable {
     private var ahead: Task<Data?, Never>?
     /// 上次放这一份时问到的（ExternalNotes）：先拿来用，不等；这回算出来的指纹、问到的几条交给 heard 记着
     private var saved: [Line]?
+    /// 那边说查完了
+    private var done = false
     var heard: (@Sendable (_ hash: String?, _ lines: [Line]?) -> Void)?
 
     /// name：文件名，只在这里看出是蓝光还是网络版，不发
@@ -101,6 +103,22 @@ final class ExternalOnline: @unchecked Sendable {
             var main: Bool?
         }
         var subs: [Sub]?
+        /// 还没查完
+        var pending: Bool?
+    }
+
+    /// 有没有找来的中文，说得准了没有：没问到、那边还没查完的是 false
+    var isSettled: Bool { sync { done } }
+
+    /// 打开时没说准的：接着问到说准为止。有中文的回那一份（清洗好的整份 WebVTT）；没有、一直问不到的是 nil
+    func late() async -> Data? {
+        var list = await lines(nil, within: 20), left = [2.0, 4, 8, 15]
+        while true {
+            if let main = list.first(where: \.isMain) { return await text(main) }
+            if isSettled || left.isEmpty || Task.isCancelled { return nil }
+            guard (try? await Task.sleep(nanoseconds: UInt64(left.removeFirst() * 1e9))) != nil else { return nil }
+            list = await look(nil)
+        }
     }
 
     private func look(_ file: ExternalFileReader?) async -> [Line] {
@@ -110,8 +128,13 @@ final class ExternalOnline: @unchecked Sendable {
             sync { hash = h }
             if h != nil { heard?(h, nil) }
         }
-        guard hash != nil || work.tmdb != nil || work.imdb != nil,
-              let r = await ask("/api/subs/ext", query, nil, 8), r.code == 200, let a = try? JSONDecoder().decode(Answer.self, from: r.data) else { return [] }
+        // 认不出是哪一部的，没有地方可问
+        guard sync({ hash }) != nil || work.tmdb != nil || work.imdb != nil else { sync { done = true }; return [] }
+        guard let r = await ask("/api/subs/ext", query, nil, 8) else { return [] }
+        // 片库服务还没有这个接口：不用再问
+        if r.code == 404 { sync { done = true } }
+        guard r.code == 200, let a = try? JSONDecoder().decode(Answer.self, from: r.data) else { return [] }
+        if a.pending != true { sync { done = true } }
         let l = (a.subs ?? []).compactMap { s -> Line? in
             guard let lang = s.srclang, !lang.isEmpty, let label = s.label, !label.isEmpty else { return nil }
             let code = s.main == true ? "" : s.id ?? ""

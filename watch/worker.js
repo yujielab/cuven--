@@ -299,7 +299,7 @@ function landingPage(request, { info, busy = false, shared = false, open }) {
     ? `${quiet ? `<h1 class="only">${esc(t.guarded)}</h1>` : `${poster}<h1>${esc(t.heading(host))}</h1><p class="film">${esc(t.film(info.title))}</p>`}
        ${inApp ? `<p class="tip">${esc(t.tip)}</p>` : ''}
        <a class="open" href="${esc(open)}">${esc(t.open)}</a>
-       <p class="hint">${inApp ? '' : `${esc(t.hint)}<br>`}<a href="https://share.cuven.us">${esc(t.download)}</a></p>`
+       <p class="hint">${inApp ? '' : `${esc(t.hint)}<br>`}<a href="https://www.cuven.us/download">${esc(t.download)}</a></p>`
     : `<h1>${esc(t.gone)}</h1><p class="hint">${esc(t.goneHint)}</p>`;
   const html = `<!doctype html><html lang="${t.html}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -401,7 +401,20 @@ async function shareFor(env, user, key, path) {
   const share = await readKey(env, key);
   if (!share) throw invalid();
   const r = await toVault(env, share.owner, 'share-open', { sid: share.sid, who: user, path });
-  return r.ok ? { share: { owner: share.owner, sid: share.sid } } : { res: r };
+  if (!r.ok) return { res: r };
+  if ((await r.json()).fresh) await noted(env, user.id, share);
+  return { share: { owner: share.owner, sid: share.sid } };
+}
+
+/** 对方那边刚写上 TA 打开过：TA 的收件箱也记一条，「朋友分享的」列得出来，注销时找得到。就在这当中注销了的，马上去拿掉 */
+async function noted(env, uid, at, dev = '') {
+  const r = await inbox(env, uid).fetch('https://inbox/gift', { method: 'POST', body: JSON.stringify({ owner: at.owner, sid: at.sid, dev }) });
+  if (!(await r.json()).closed) return;
+  for (let i = 0; i < 3; i++) {
+    const x = await toVault(env, at.owner, 'share-leave', { sid: at.sid, who: uid, closed: true }).catch(() => null);
+    if (x && x.ok) break;
+  }
+  throw gone();
 }
 
 /** 在保管那边写上这一份正在哪个房间里放（停止分享时告诉他们）。就在这当中停了的：这就告诉 */
@@ -552,7 +565,7 @@ export default {
       if (url.pathname === '/v1/inbox/ws') {
         if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required', '需要 WebSocket');
         const user = await whoami(env, request);
-        const q = new URLSearchParams(['x', 'n', 'd'].filter(k => url.searchParams.has(k)).map(k => [k, url.searchParams.get(k).slice(0, 64)]));
+        const q = new URLSearchParams(['x', 'n', 'd', 'm', 'e'].filter(k => url.searchParams.has(k)).map(k => [k, url.searchParams.get(k).slice(0, 64)]));
         return await inbox(env, user.id).fetch(new Request('https://inbox/ws?' + q, { headers: request.headers }));
       }
       return json({ error: 'not_found', message: '没有这个接口' }, 404);
@@ -1490,19 +1503,37 @@ function cleanID(v) {
 // App 在前台时连着（GET /v1/inbox/ws）：有人 @ 邀请就马上收到 invite；连上时先收到还有效的那些（invites）。
 // 进了房间或点「×」：dismiss → 这个账户所有设备上的那一条都收起来（removed）；「×」带 declined，房间里会看到「这次来不了」。
 // 一起看结束了 / 到期了：房间叫 /remove，也收起来；带着分享的钥匙（key）的留着，写上 over：那一份还看得了，点开就是那部影片。
-// gifts：打开过的别人的分享（谁的、编号）。换一台设备、重装了，「朋友分享的」还在。
+// gifts：打开过的别人的分享（谁的、编号）。换一台设备、重装了，「朋友分享的」还在。太早的不列了（past），只为了注销时找得到。
+// 账户注销了（/closing）：收件箱清空，打开过的那些，从对方的「谁打开过」里把名字拿掉（见 closed）。
 // 自己的几台设备互相叫一声（带 n=1、d=设备 的那几条连接，老版本的 App 收不到这两样）：
 // · peers{n}：还有几台别的设备连着，有人来、有人走时说；是 0 的不用发 changed；
 // · changed{what}：刚写过哪几份（进度、想看、服务器……），转给别的设备，它们马上去拉。只有这几个固定的词和服务器的 8 位编号，
 //   没有片名、路径、地址，也不存。服务器、分享变了的由保管那边来说（/nudge）。
+// 一台叫另一台放片、当它的遥控器（再带上 m=名字：这台能被叫到）：
+// · peers 里多一份 list：现在叫得到的是哪几台（编号、名字；e 是它在 Emby、Jellyfin 那里的设备编号，App 用来不把同一台列两遍）；
+// · cast{to, do, …}：转给那一台，to 换成 from。do 是 play（放哪一部、从第几秒）、pause、resume、seek、stop、ask（放到哪儿了）、state（回话）。
+//   只在这个账户自己的几台之间转，不存、不写日志；那台不在了回 do: gone。
 // 心跳 {"t":"ping"} 由运行时直接回 {"t":"pong"}，不叫醒这个对象：一直连着也几乎不花钱。
 
 const INBOX_KEEP = 20;
 const GIFTS_MAX = 50;
+const PAST_MAX = 1000;                  // 不再列的那些记多少份
+const SHUT_KEEP = 10 * 60_000;          // 注销以后，这么久以内什么都不再收
 const INBOX_ALIVE = 90_000;             // App 15 秒一次心跳：这么久没有的那条早断了，不算「还有别的设备」
 const NUDGES_MIN = 30;                  // 一条连接一分钟最多叫几次
 /** 说得出口的只有这几样；state：这台媒体服务器上看到哪儿变了 */
 const NUDGE_RE = /^(?:watchlist|progress|playback|preferences|external|servers|shares|gifts|state:[0-9a-f]{8})$/;
+const CASTS_MIN = 90;                   // 一条连接一分钟最多转几句：遥控着的隔 3 秒问一次，拖进度、连着按也够
+const CASTS = new Set(['play', 'pause', 'resume', 'seek', 'stop', 'ask', 'state']);
+
+/** 一台对另一台说的那一句，只留认得的几样。写得不对的回 null */
+function castOf(m) {
+  const path = v => (typeof v === 'string' && v && v.length <= 1000 && !/\p{Cc}/u.test(v) ? v : undefined);
+  const time = v => (Number.isFinite(v) && v >= 0 && v < 1e6 ? v : undefined);
+  if (!CASTS.has(m.do) || (m.do === 'play' && !path(m.path))) return null;
+  return { do: m.do, k: whole(m.k, 1e9) ?? undefined, s: whole(m.s, 1e9) ?? undefined, path: path(m.path), series: path(m.series), ep: whole(m.ep, 1e6) ?? undefined,
+    at: time(m.at), len: time(m.len), on: is(/^[a-z]{2,12}$/, m.on) ? m.on : undefined };
+}
 
 export class WatchInbox {
   constructor(ctx, env) {
@@ -1510,18 +1541,26 @@ export class WatchInbox {
     this.env = env;
     this.invites = [];
     this.gifts = [];
-    this.said = new WeakMap();   // 连接 → 这一分钟叫过几次。睡着了就忘掉也不要紧：睡得着说明没在一直叫
+    this.said = new WeakMap();   // 连接 → 这一分钟说过几次（一种话一格）。睡着了就忘掉也不要紧：睡得着说明没在一直说
     try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}')); } catch {}
     ctx.blockConcurrencyWhile(async () => {
-      const v = await ctx.storage.get(['invites', 'gifts']);
+      const v = await ctx.storage.get(['invites', 'gifts', 'shut']);
       this.invites = v.get('invites') || [];
       this.gifts = v.get('gifts') || [];
+      this.shut = v.get('shut') || 0;       // 账户注销的时刻
     });
   }
 
   live() {
     const now = Date.now();
     return this.invites.filter(i => i.expires > now);
+  }
+
+  /** 存下列着的，连同不再列的（add：让出位置的、早过期了的、TA 说不要了的）：对方那边还记着 TA，注销时要去拿掉。again：又打开了的不用另记 */
+  async file(add, again) {
+    const s = this.ctx.storage, had = (await s.get('past')) || [];
+    const past = [...add.map(({ owner, sid }) => ({ owner, sid })), ...had.filter(g => g.sid !== again && !add.some(x => x.sid === g.sid))].slice(0, PAST_MAX);
+    await Promise.all([s.put({ gifts: this.gifts, ...(past.length ? { past } : {}) }), ...(had.length && !past.length ? [s.delete('past')] : [])]);
   }
 
   /** 给这条连接看的样子。老版本的 App（不带 x=2）不认得分享：只有 2 小时内的、没结束的 */
@@ -1533,6 +1572,9 @@ export class WatchInbox {
 
   async fetch(request) {
     const { pathname: path, searchParams } = new URL(request.url);
+    // 注销了的：正在路上的邀请、刚打开的分享都不再收（刚打开的那一份，叫的人去把名字拿掉）
+    if (this.shut && path === '/push') return json({ ok: true, online: 0 });
+    if (this.shut && path === '/gift') return json({ closed: true });
     if (path === '/push') {
       const card = await request.json();
       this.invites = [card, ...this.live().filter(i => i.code !== card.code)].slice(0, INBOX_KEEP);
@@ -1556,18 +1598,40 @@ export class WatchInbox {
     if (path === '/gift') {
       const { owner, sid, dev } = await request.json();
       if (!this.gifts.some(g => g.sid === sid)) {
-        this.gifts = [{ owner, sid, at: Date.now() }, ...this.gifts].slice(0, GIFTS_MAX);
-        await this.ctx.storage.put('gifts', this.gifts);
+        const all = [{ owner, sid, at: Date.now() }, ...this.gifts];
+        this.gifts = all.slice(0, GIFTS_MAX);
+        await this.file(all.slice(GIFTS_MAX), sid);
         this.relay(['gifts'], dev);
       }
       return json({ ok: true });
     }
+    if (path === '/closing') {
+      // 账户注销了。先问（不带 done）打开过的是哪几份，邀请当场清掉，从这一刻起什么都不再收；从对方那边拿掉了的（done）再划掉。
+      // 一份不剩：只留注销的时刻，十分钟后也删掉
+      const { done } = await request.json(), s = this.ctx.storage, past = (await s.get('past')) || [];
+      if (!done) {
+        this.invites = [];
+        this.shut = Date.now();
+        await Promise.all([s.delete('invites'), s.put('shut', this.shut)]);
+        return json({ gifts: [...this.gifts, ...past].map(({ owner, sid }) => ({ owner, sid })) });
+      }
+      const rest = past.filter(g => !done.includes(g.sid));
+      this.gifts = this.gifts.filter(g => !done.includes(g.sid));
+      const left = this.gifts.length + rest.length;
+      if (left) await s.put({ gifts: this.gifts, past: rest });
+      else {
+        await Promise.all([s.deleteAlarm(), s.deleteAll()]);
+        await Promise.all([s.put('shut', this.shut), s.setAlarm(this.shut + SHUT_KEEP)]);
+        for (const ws of this.ctx.getWebSockets()) try { ws.close(1000, 'closed'); } catch {}
+      }
+      return json({ left });
+    }
     if (path === '/gifts') {
-      // drop：不要了的、对方停止分享了的
-      const { drop = [], left, dev } = await request.json(), gone = this.gifts.filter(g => drop.includes(g.sid));
+      // drop：不要了的（left）、对方停止分享了的、早过期了的（past：那一份还在，对方那边还记着 TA）
+      const { drop = [], past = [], left, dev } = await request.json(), gone = this.gifts.filter(g => drop.includes(g.sid));
       if (gone.length) {
         this.gifts = this.gifts.filter(g => !gone.includes(g));
-        await this.ctx.storage.put('gifts', this.gifts);
+        await this.file(gone.filter(g => left || past.includes(g.sid)));
         // left：人自己说不要了的
         if (left) this.relay(['gifts'], dev);
       }
@@ -1582,8 +1646,8 @@ export class WatchInbox {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
-      const dev = searchParams.get('n') === '1' ? deviceID(searchParams.get('d')) : '';
-      server.serializeAttachment({ full: searchParams.get('x') === '2', ...(dev ? { dev, at: Date.now() } : {}) });
+      const dev = searchParams.get('n') === '1' ? deviceID(searchParams.get('d')) : '', name = dev && word(searchParams.get('m'), 40), e = searchParams.get('e');
+      server.serializeAttachment({ full: searchParams.get('x') === '2', ...(dev ? { dev, at: Date.now() } : {}), ...(name ? { name, ...(is(/^[0-9a-f]{16}$/, e) ? { e } : {}) } : {}) });
       server.send(JSON.stringify({ t: 'invites', list: this.live().map(i => this.shown(server, i)).filter(Boolean) }));
       if (dev) this.peers();
       return new Response(null, { status: 101, webSocket: client });
@@ -1593,9 +1657,12 @@ export class WatchInbox {
 
   async webSocketMessage(ws, raw) {
     let msg;
-    if ((raw.byteLength ?? raw.length) > 1000) return;
+    const size = raw.byteLength ?? raw.length;
+    if (size > 3000) return;
     try { msg = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch { return; }
     if (!msg || typeof msg !== 'object') return;
+    if (msg.t === 'cast') return this.cast(ws, msg);
+    if (size > 1000) return;
     if (msg.t === 'changed') return this.changed(ws, msg.what);
     if (msg.t === 'dismiss' && typeof msg.code === 'string') {
       const card = this.invites.find(i => i.code === msg.code);
@@ -1620,22 +1687,44 @@ export class WatchInbox {
     if ((ws.deserializeAttachment() || {}).dev) this.peers(ws);
   }
 
-  /** 认得 changed 的那几条连接，各是哪台设备。早断了、只是还没关的不算 */
+  /** 认得 changed 的那几条连接，各是哪台设备，后连上的在后。早断了、只是还没关的不算 */
   near(gone) {
     const now = Date.now(), out = [];
     for (const ws of this.ctx.getWebSockets()) {
-      const { dev, at } = ws.deserializeAttachment() || {};
+      const { dev, at, name, e } = ws.deserializeAttachment() || {};
       if (!dev || ws === gone || ws.readyState > 1) continue;
       const heard = this.ctx.getWebSocketAutoResponseTimestamp(ws);
-      if (now - Math.max(at, heard ? heard.getTime() : 0) < INBOX_ALIVE) out.push({ ws, dev });
+      if (now - Math.max(at, heard ? heard.getTime() : 0) < INBOX_ALIVE) out.push({ ws, dev, at, name, e });
     }
-    return out;
+    return out.sort((a, b) => a.at - b.at);
   }
 
-  /** 告诉每台设备还有几台别的连着 */
+  /** 告诉每台设备还有几台别的连着；叫得动的（带了名字的）再说是哪几台 */
   peers(gone) {
     const all = this.near(gone);
-    for (const { ws, dev } of all) try { ws.send(JSON.stringify({ t: 'peers', n: new Set(all.map(x => x.dev).filter(d => d !== dev)).size })); } catch {}
+    for (const { ws, dev, name } of all) {
+      const rest = all.filter(x => x.dev !== dev), n = new Set(rest.map(x => x.dev)).size;
+      // 同一台重连、断的那条还没关：只列一次，用后来的那条
+      const list = name && [...new Map(rest.filter(x => x.name).map(x => [x.dev, { id: x.dev, name: x.name, e: x.e }])).values()].slice(0, 20);
+      try { ws.send(JSON.stringify({ t: 'peers', n, ...(list ? { list } : {}) })); } catch {}
+    }
+  }
+
+  /** 这条连接这一分钟里，这种话说得太多了没有 */
+  much(ws, kind, max) {
+    const now = Date.now(), all = this.said.get(ws) || {}, one = all[kind] && now - all[kind].at < 60_000 ? all[kind] : { at: now, times: 0 };
+    this.said.set(ws, { ...all, [kind]: one });
+    return ++one.times > max;
+  }
+
+  /** 一台叫另一台放片、当它的遥控器：转一句，不存、不写日志 */
+  cast(ws, msg) {
+    const me = ws.deserializeAttachment() || {}, to = deviceID(msg.to), say = castOf(msg);
+    if (!me.name || !to || to === me.dev || !say || this.much(ws, 'cast', CASTS_MIN)) return;
+    const there = this.near().filter(x => x.dev === to && x.name), line = JSON.stringify({ t: 'cast', from: me.dev, ...say });
+    for (const x of there) try { x.ws.send(line); } catch {}
+    // 那台不在了（关了 App、断了网）：马上说，不让人干等
+    if (!there.length && say.do !== 'state') try { ws.send(JSON.stringify({ t: 'cast', from: to, do: 'gone', k: say.k })); } catch {}
   }
 
   /** 叫一声别的设备。dev：是哪台改的，不叫它自己 */
@@ -1646,13 +1735,10 @@ export class WatchInbox {
   }
 
   changed(ws, what) {
-    const { dev } = ws.deserializeAttachment() || {}, now = Date.now();
+    const { dev } = ws.deserializeAttachment() || {};
     if (!dev || !Array.isArray(what) || what.length > 20) return;
-    const list = [...new Set(what.filter(x => is(NUDGE_RE, x)))].slice(0, 12), n = this.said.get(ws);
-    if (!list.length) return;
-    const said = n && now - n.at < 60_000 ? n : { at: now, times: 0 };
-    this.said.set(ws, said);
-    if (++said.times > NUDGES_MIN) return;
+    const list = [...new Set(what.filter(x => is(NUDGE_RE, x)))].slice(0, 12);
+    if (!list.length || this.much(ws, 'changed', NUDGES_MIN)) return;
     // 别的都走了：告诉它，别再发了
     if (!this.relay(list, dev)) try { ws.send('{"t":"peers","n":0}'); } catch {}
   }
@@ -1663,6 +1749,12 @@ export class WatchInbox {
   }
 
   async alarm() {
+    // 注销过的，到时候连这个记号也不留
+    if (this.shut && !this.gifts.length && Date.now() >= this.shut + SHUT_KEEP) {
+      this.shut = 0;
+      await this.ctx.storage.deleteAll();
+      return;
+    }
     this.invites = this.live();
     if (this.invites.length) {
       await this.ctx.storage.put('invites', this.invites);
@@ -1693,7 +1785,8 @@ export class WatchInbox {
 //                                      （改名单、分享的几个请求带 X-Watch-Device：叫别的设备来拿时不叫它自己）
 //   POST   /v1/servers/events          遥测（最多 50 条）
 //   GET    /v1/admin/servers[/:账户]    后台界面用（X-Watch-Admin-Key）：只有种类、版本、状态、错误码
-//   DELETE /v1/admin/servers/:账户      这个账户注销了：和 TA 自己关掉一样，全部删掉
+//   DELETE /v1/admin/servers/:账户      这个账户注销了：和 TA 自己关掉一样，全部删掉；收件箱清空，别人的分享里不再写着 TA 打开过。
+//                                      503 是还有没说成的，隔一会儿再叫一次
 //   POST   /v1/shares                  分享一部（一季）{ share: { consent: 1, server, film, items }, days } → { share }。同一部还有效的接着用那一份，
 //                                      只补新的几集。409 login_needed：App 另外登录一次，带上令牌（server.token）再来；没有 film 的只换令牌
 //   GET    /v1/shares                  我分享的（带链接、有效期、谁打开过）
@@ -1754,6 +1847,8 @@ const LOGIN_TRUST = 10 * 60_000;        // 刚验过的登录，这么久以内�
 const TICKET_MAX = 12 * 3600_000;       // 一张票用多久（到了再换一张）
 const GIFT_CARD = 30 * 86400_000;       // 带着分享的邀请最多留多久
 const OVER_KEEP = 30 * 86400_000;       // 过期这么久的，收到的人那边不再问
+const CLOSE_MAX = 400;                  // 一个账户注销，一次最多去跟几份分享说
+const CLOSE_TIME = 5000;                // …最多说多久（账户服务等 8 秒）
 const FILM_ITEMS = 200;                 // 一次交几条
 const ITEMS_KEEP = 400;                 // 一份里最多几条、多少字节（一季一季地补）：先丢最早交的
 const ITEMS_TEXT = 300_000;
@@ -2091,10 +2186,30 @@ async function servers(env, request, url, tail) {
   return missing();
 }
 
+/** 账户注销了：保管着的全部删掉，收件箱清空，TA 打开过的别人的分享里把名字、用量、在哪个房间放过都拿掉。
+ *  没说完、有没说成的回 503：账户服务隔一小时再叫一次。说完一批就划掉一批，下次从剩下的接着来 */
+async function closed(env, uid) {
+  const r = await toVault(env, uid, 'withdraw'), from = Date.now();
+  if (!r.ok) return r;
+  const box = async b => (await inbox(env, uid).fetch('https://inbox/closing', { method: 'POST', body: JSON.stringify(b) })).json();
+  const { gifts } = await box({});
+  // 别人的分享都是封着的：机密不在的时候解不开，不能当成已经拿掉了
+  if (gifts.length) needCloud(env);
+  let left = gifts.length;
+  for (let i = 0; i < gifts.length && i < CLOSE_MAX && Date.now() - from < CLOSE_TIME; i += 20) {
+    const some = gifts.slice(i, i + 20), told = await Promise.all(some.map(g => toVault(env, g.owner, 'share-leave', { sid: g.sid, who: uid, closed: true }).then(x => x.ok, () => false)));
+    left = (await box({ done: some.filter((_, k) => told[k]).map(g => g.sid) })).left;
+  }
+  if (!gifts.length) left = (await box({ done: [] })).left;
+  if (left) throw new HttpError(503, 'busy', '还有没清完的，请稍后再试');
+  return r;
+}
+
 async function adminServers(env, request, uid) {
   const gone = uid && request.method === 'DELETE';
   if (!(await adminOK(env, request)) || (request.method !== 'GET' && !gone) || !env.VAULT) return json({ error: 'not_found', message: '没有这个接口' }, 404);
-  if (uid) return await toVault(env, uid, gone ? 'withdraw' : 'admin');
+  if (gone) return await closed(env, uid);
+  if (uid) return await toVault(env, uid, 'admin');
   return await env.SERVERS.get(env.SERVERS.idFromName('servers')).fetch('https://servers/view');
 }
 
@@ -2410,25 +2525,28 @@ export class ServerVault {
       }
       case 'share-open': {
         // 有人打开：记下是谁（分享的人看得到，影片只给记着的人）
-        const h = await this.live(uid, b.sid), { id, name } = b.who, known = own(h.guests, id);
+        const h = await this.live(uid, b.sid, b.again), { id, name } = b.who, known = own(h.guests, id);
         if (b.path && !h.items.some(i => i.path === b.path)) throw invalid();
         if (id !== uid && (!known || h.guests[id].name !== name)) {
           if (!known && Object.keys(h.guests).length >= GUESTS_MAX) throw new HttpError(403, 'share_full', '打开这个分享的人太多了');
           await this.keep(uid, { ['h:' + h.sid]: { ...h, guests: { ...h.guests, [id]: { name, at: known ? h.guests[id].at : now } } } });
         }
-        return json({ own: id === uid, share: { id: h.sid, server: h.server, kind: h.kind, by: h.by, film: h.film, items: h.items.map(listed), days: h.days, expires: h.expires } });
+        return json({ own: id === uid, fresh: id !== uid && !known, share: { id: h.sid, server: h.server, kind: h.kind, by: h.by, film: h.film, items: h.items.map(listed), days: h.days, expires: h.expires } });
       }
       case 'share-leave': {
-        const h = await this.peek(uid, 'h:' + b.sid);
-        if (h && own(h.guests, b.who)) {
+        // closed：TA 注销了，在哪个房间里放过、用了多少也不留（不管名字还在不在）。自己说不要了的照记：退出去再打开，用量不能从头算
+        const h = await this.peek(uid, 'h:' + b.sid), rooms = h && b.closed ? h.rooms.filter(r => r.who !== b.who) : h && h.rooms;
+        if (h && (own(h.guests, b.who) || rooms.length !== h.rooms.length)) {
           const { [b.who]: left, ...guests } = h.guests;
-          await this.keep(uid, { ['h:' + h.sid]: { ...h, guests } });
+          await this.keep(uid, { ['h:' + h.sid]: { ...h, guests, rooms } });
         }
+        if (h && b.closed) await this.unuse(b.sid, b.who);
         return json({ ok: true });
       }
       case 'share-room': {
-        // 正在哪个房间里放：停止分享时去说一声
+        // 正在哪个房间里放：停止分享时去说一声。就在这当中注销了的，不再写
         const h = await this.live(uid, b.sid);
+        if (b.who !== uid && !own(h.guests, b.who)) throw gone();
         const all = [...h.rooms.filter(r => r.code !== b.code && now - r.at < MAX_AGE), { code: b.code, at: now, who: b.who }];
         const rooms = all.filter((r, i) => all.slice(i).filter(x => x.who === r.who).length <= ROOMS_ACCOUNT).slice(-ROOMS_KEEP);
         await this.keep(uid, { ['h:' + h.sid]: { ...h, rooms } });
@@ -2541,10 +2659,10 @@ export class ServerVault {
     return `${consent.at}|${((await this.ctx.storage.get('removed')) || {})[server] || 0}`;
   }
 
-  /** 还有效的那一份 */
-  async live(uid, sid) {
+  /** 还有效的那一份。again：收件箱来问的，早过期了、可这一份还在的（kept）说一声 */
+  async live(uid, sid, again) {
     const h = await this.peek(uid, 'h:' + sid), now = Date.now();
-    if (!h || over(h, now)) throw gone(!!h && now - h.expires < OVER_KEEP);
+    if (!h || over(h, now)) throw gone(!!h && now - h.expires < OVER_KEEP, !!h && again === true);
     return h;
   }
 
@@ -2594,6 +2712,14 @@ export class ServerVault {
     return u;
   }
 
+  /** 注销了的：这一份的用量里不留 TA，记着的是哪一天的都一样 */
+  async unuse(sid, who) {
+    const key = 'u:' + sid, kept = await this.ctx.storage.get(key), u = this.usage.get(sid) || kept;
+    if (!u || !(own(u.each, who) || own(kept ? kept.each : {}, who))) return;
+    delete u.each[who];
+    await this.ctx.storage.put(key, u);
+  }
+
   /** 取影片的来问去哪儿取（film）、报用了多少（film-meter）。每一次都重新看这一份还在不在、过期没有、这个人打开过没有 */
   async film(op, b) {
     const { uid, sid, who, dev } = b;
@@ -2611,7 +2737,9 @@ export class ServerVault {
       if (b.done || !may) this.flows.delete(b.flow); else this.flows.set(b.flow, { sid, who, dev, at: now });
       // 停止分享了：什么也不再写
       if (!h || this.shut) return json({ ok: false }, 403);
-      const n = whole(b.bytes, 1e13) || 0, mine = own(u.each, who) ? u.each[who] : (u.each[who] = { reqs: 0, bytes: 0 });
+      // 名字已经不在了的（正看着的时候注销）：只算进合计，不再替 TA 记一条
+      const n = whole(b.bytes, 1e13) || 0, mine = own(u.each, who) ? u.each[who] : { reqs: 0, bytes: 0 };
+      if (who === uid || own(h.guests, who)) u.each[who] = mine;
       mine.bytes += n; u.bytes += n; q.film = (q.film || 0) + n;
       // 要跳去别的网站（网盘的直链）：一天只去这么多家
       const far = !b.out || u.outs.includes(b.out) || (u.outs.length < FILM_SITES && !!u.outs.push(b.out));
@@ -2848,7 +2976,7 @@ export class ServerIndex {
 
 const invalid = () => new HttpError(400, 'share_invalid', '无法分享这部影片');
 /** expired：只是过期了（对方改一下有效期，又能看） */
-const gone = expired => Object.assign(new HttpError(410, 'share_gone', '这个分享已失效'), { extra: expired ? { expired } : {} });
+const gone = (expired, kept) => Object.assign(new HttpError(410, 'share_gone', '这个分享已失效'), { extra: { ...(expired ? { expired } : {}), ...(kept ? { kept } : {}) } });
 const over = (h, now) => h.expires != null && now >= h.expires;
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -2986,31 +3114,32 @@ async function gifts(env, request, url, sid) {
   needCloud(env);
   await slowly(env, 'share:' + user.id);
   const d = url.searchParams.get('d') || '', dev = /^[A-Za-z0-9-]{8,64}$/.test(d) ? d : '';
-  const open = async at => {
-    const r = await toVault(env, at.owner, 'share-open', { sid: at.sid, who: user });
+  const open = async (at, again) => {
+    const r = await toVault(env, at.owner, 'share-open', { sid: at.sid, who: user, again });
     if (!r.ok) return { r };
-    const { share, own } = await r.json();
-    return { own, share: { ...share, own, key: await shareKey(env, at), ticket: await pack(env, '*tickets', { o: at.owner, s: at.sid, u: user.id, d: dev, e: Date.now() + TICKET_MAX }) } };
+    const { share, own, fresh } = await r.json();
+    // 点开链接的每次都记（收件箱里可能已经不列了）；刷新时名字本来就在，又写了一遍的才要看是不是正在注销
+    if (again ? fresh : !own) await noted(env, user.id, at, dev);
+    return { share: { ...share, own, key: await shareKey(env, at), ticket: await pack(env, '*tickets', { o: at.owner, s: at.sid, u: user.id, d: dev, e: Date.now() + TICKET_MAX }) } };
   };
   if (url.searchParams.has('key')) {
     const at = await readKey(env, url.searchParams.get('key'));
     if (!at) throw gone();
-    const { r, own, share } = await open(at);
-    if (r) return r;
-    if (!own) await box('gift', { ...at, dev });
-    return json({ share });
+    const { r, share } = await open(at);
+    return r || json({ share });
   }
-  const list = await Promise.all((await box('gifts')).gifts.map(async g => {
+  const past = [], list = await Promise.all((await box('gifts')).gifts.map(async g => {
     try {
-      const { r, share } = await open(g);
+      const { r, share } = await open(g, true);
       if (share) return share;
-      // 对方停止分享了的，不再问；过期的留着（对方可能改有效期）；别的是这会儿问不出来
+      // 对方停止分享了的、过期很久的，不再问；刚过期的留着（对方可能改有效期）；别的是这会儿问不出来
       const e = r.status === 410 ? await r.json() : null;
+      if (e && e.kept) past.push(g.sid);
       return { id: g.sid, ...(e ? { gone: e.expired ? 'expired' : 'stopped' } : {}) };
     } catch { return { id: g.sid }; }
   }));
   const drop = list.filter(x => x.gone === 'stopped').map(x => x.id);
-  if (drop.length) await box('gifts', { drop });
+  if (drop.length) await box('gifts', { drop, past });
   return json({ shares: list });
 }
 

@@ -152,7 +152,7 @@ final class OfflineKit {
         // 片头、字幕放最后：一部的字幕可能要好几分钟，刚按下载的那一部不能等它
         for (k, w) in seen.sorted(by: { $0.key < $1.key }) {
             for p in w.whole.sorted() {
-                if ExternalPath.isExternal(p) { await ExternalStore.shared.keepMarks(p) } else { await OfflineSubs.keep(k) }
+                if ExternalPath.isExternal(p) { await ExternalStore.shared.keepMarks(p) } else if let id = Precache.shared.item(path: p)?.id { await OfflineSubs.keep(id, of: k) }
                 guard Self.online, !again else { return }
             }
         }
@@ -278,7 +278,7 @@ final class OfflineKit {
 
 // MARK: - 主页「已下载」那一排
 
-/// 没有网时有哪几张卡：电影一部一张，下载了几集的一季一张，新下的在前。要整部下齐了的
+/// 没有网时有哪几张卡：电影一部一张，下载了几集的一季一张，新下的在前。要整部下齐了的；「我的 › 已下载」那一页连没下完的也列（partial）
 struct OfflinePick: Equatable, Sendable {
     /// 点开哪一页（电影的路径，或者哪一季）
     var path: String
@@ -287,9 +287,9 @@ struct OfflinePick: Equatable, Sendable {
     var at: Double
 
     /// servers：现在的名单。已经移除了的、别的账户加的那几台上的不列（账户页里照样找得到、删得掉）
-    static func all(_ items: [Precache.Item], servers: Set<String>) -> [OfflinePick] {
+    static func all(_ items: [Precache.Item], servers: Set<String>, partial: Bool = false) -> [OfflinePick] {
         var out: [String: OfflinePick] = [:]
-        for it in items where it.isWhole {
+        for it in items where partial ? it.isFull : it.isWhole {
             if it.isExternal, ExternalPath.server(of: it.path).map(servers.contains) != true { continue }
             let key = it.series.map { "s" + PrecacheFiles.id(for: $0) } ?? it.id
             out[key] = OfflinePick(path: it.series ?? it.now ?? it.path, key: key, isSeason: it.series != nil, at: max(it.created, out[key]?.at ?? 0))
@@ -349,26 +349,27 @@ struct OfflineDoor: Equatable, Sendable {
 /// 片库的影片下下来的只有画面和默认的声音，字幕是播放器放到哪儿要到哪儿：没有网时菜单里有，放出来是空的。
 /// 整部下好以后，把会用的那一条也一段段存在旁边（本机代理先看本机的）。没有对白的几段是空的，不用存
 enum OfflineSubs {
-    /// 存哪一条：首选字幕对得上的 → 标了默认的 → 中文的 → 头一条。选了「关闭」的不存
+    /// 存哪一条：首选字幕对得上的 → 标了默认的 → 中文的 → 头一条。选了「关闭」的不存。
+    /// 两种语言并成的那条（d-…）不存：没有网时菜单里不列它，选了「双语」的放的是平常的中文那条
     static func pick(_ master: String, want: TrackPrefs.Subtitle) -> String? {
         guard want != .off else { return nil }
-        let all = master.split(whereSeparator: \.isNewline).map(String.init).filter { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=SUBTITLES") && !$0.contains("FORCED=YES") }
-            .compactMap { l in PrecacheHLS.attr(l, "URI").map { (uri: $0, lang: PrecacheHLS.attr(l, "LANGUAGE") ?? "", main: l.contains("DEFAULT=YES")) } }
-        let ranked = all.compactMap { s in want.rank(s.lang).map { (s.uri, $0) } }.min { $0.1 < $1.1 }?.0
+        let all = master.split(whereSeparator: \.isNewline).map(String.init).filter { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=SUBTITLES") && !$0.contains("FORCED=YES") && !$0.contains("/d-") }
+            .compactMap { l in PrecacheHLS.attr(l, "URI").map { (uri: $0, lang: PrecacheHLS.attr(l, "LANGUAGE") ?? "", name: PrecacheHLS.attr(l, "NAME") ?? "", main: l.contains("DEFAULT=YES")) } }
+        let ranked = all.compactMap { s in want.rank(s.lang, name: s.name).map { (s.uri, $0) } }.min { $0.1 < $1.1 }?.0
         return ranked ?? all.first(where: \.main)?.uri ?? all.first { $0.lang.lowercased().hasPrefix("zh") }?.uri ?? all.first?.uri
     }
 
-    /// 一次打开 App 最多补几部：以前下载好的一堆，不一口气全要
+    /// 一次打开 App 最多补几部（一季算一部）：以前下载好的一堆，不一口气全要
     @MainActor private static var begun = Set<String>()
 
-    /// 只在不按流量计费的网络上、没有在放片时存；断在半路的下次接着来
-    @MainActor static func keep(_ id: String) async {
-        guard !DemoData.enabled, begun.contains(id) || begun.count < 2, let master = try? String(contentsOf: PrecacheFiles.file(id, "master.m3u8"), encoding: .utf8),
+    /// 只在不按流量计费的网络上、没有在放片时存；断在半路的下次接着来。card：是哪部电影、哪一季的（OfflineCard.key）
+    @MainActor static func keep(_ id: String, of card: String) async {
+        guard !DemoData.enabled, begun.contains(card) || begun.count < 2, let master = try? String(contentsOf: PrecacheFiles.file(id, "master.m3u8"), encoding: .utf8),
               let rel = pick(master, want: TrackPrefs.subtitle), PrecacheFiles.safe(rel), rel.hasSuffix(".m3u8") else { return }
         let mark = PrecacheFiles.file(id, String(rel.dropLast(5)) + ".done")
         guard !FileManager.default.fileExists(atPath: mark.path), ready(id), let base = await Precache.shared.renewBase(id, like: nil),
               let list = await text(base.appendingPathComponent(rel))?.body, PrecacheCheck.playlist(list, master: false) else { return }
-        begun.insert(id)
+        begun.insert(card)
         let parts = PrecacheHLS.media(list, dir: PrecacheHLS.dir(of: rel)).segments.map(\.rel)
             .filter { PrecacheFiles.safe($0) && PrecacheFiles.size(PrecacheFiles.file(id, $0)) <= 0 }
         var pace = OfflinePace()

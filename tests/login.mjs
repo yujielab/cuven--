@@ -27,6 +27,15 @@ const emby = (name, serverId) => (q, r) => {
       if (JSON.parse(body).Pw !== S.pass) return send(r, 401, 'Invalid username or password entered.');
       return send(r, 200, { User: user(), AccessToken: S.token });
     }
+    // 图：平时不用登录；login 要登录才给，shut 带着登录也不给，away 跳到别的主机
+    if (p.includes('/Images/')) {
+      const known = q.headers['x-emby-token'] === S.token && /Client="Cuven max"/.test(q.headers['x-emby-authorization'] ?? '');
+      log[log.length - 1] = `${name} 图 ${known ? '带着登录' : q.headers['x-emby-token'] || q.headers.authorization ? '带错了' : '空着手'}`;
+      if (S.art === 'away') return send(r, 302, '', { location: process.env.MOVED + '/x.jpg' });
+      if (S.art === 'shut' || S.art === 'login' && !known) return send(r, 403, { ErrorCode: 'CLIENT_BLOCKED', Message: 'this client is disabled by server administrator' });
+      r.writeHead(200, { 'content-type': 'image/jpeg' });
+      return r.end('jpg');
+    }
     if (q.headers['x-emby-token'] !== S.token) return send(r, 401, 'Access token is invalid or expired.');
     // 影片的一截：slow 说的那几条一点点地给
     if (p === '/emby/Videos/1/stream') {
@@ -51,7 +60,7 @@ const control = http.createServer((q, r) => { for (const [k, v] of new URL(q.url
 const list = [control];
 for (const n of ['A', 'B', 'C']) { const s = http.createServer(emby(n, n === 'C' ? 'E2' : 'E1')); list.push(s); lines[n] = await up(s, 'localhost'); }
 // 搬去的那台：同一个端口，主机的写法不同，就是「别的主机」
-const there = http.createServer((q, r) => send(r, 401, '')); list.push(there);
+const there = http.createServer((q, r) => { if (q.url === '/x.jpg') log.push(`别处 图 ${Object.keys(q.headers).some(h => /token|authorization|cookie/.test(h)) ? '带着登录' : '空着手'}`); send(r, 401, ''); }); list.push(there);
 process.env.MOVED = await up(there);
 
 // 强制 https：当场签一张证书。Linux 的 URLSession 只认系统那份证书名单：在这个进程自己的挂载空间里换掉，系统的不动；开不了的跳过这一段

@@ -1,14 +1,17 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 数据与隐私：和网页版的「隐私同意闸门」一样（web/index.html 的 #pgSheet / __privacyGate）
+// MARK: - 服务协议与隐私：登录以后先请人看过、同意，才开始使用
 //
-// 什么时候出：登录以后、欢迎页退场以后（网页版在欢迎页淡出 0.5 秒后调 __privacyGate），没同意过就整屏盖上。
-// 同意记在 cuven_privacy_consent_v1（与网页版同一个键、同一份 JSON：{ v, at, scopes }），
-// 存的版本号对不上（政策换了版本）就重新问。
+// 什么时候出：登录以后、欢迎页退场以后，没同意过就整屏盖上。样子照网页版的「隐私同意闸门」（web/index.html 的 #pgSheet），
+// 文字从 2026-12-25 起是 App 自己的：照代码逐条核对过，每一句都要真（用户要求 2026-12-25：立场、支持的国家和地区、其他政策与 Anthropic 一致）。
+// 2026-12-26 起先请人看《服务协议》、也要勾（用户要求：同意页改成和官网一致）：全文和官网一字不差，在 TermsNotice.swift。
+// 同意记在 cuven_privacy_consent_v1（{ v, at, scopes, users }），按账户分：版本号对不上（说明换了版本）、这个账户没同意过，都重新问。
+// 没同意以前，使用情况和流量一样也不报（PrivacyGate.agreed：Telemetry、UsageReporter）。不同意的可以退出登录。
 // 这一屏：深色压暗 + 模糊的底，下面推上来一张 92% 屏高的玻璃弹层（顶边圆角 28，没有关闭钮，不能下滑关掉）：
-// 数据和隐私图标、「数据与隐私」、四条要点、「阅读完整隐私说明」（展开是全文），
-// 「您的选择」：隐私三项（勾选），三项都勾上「同意并继续」才亮；点了按钮变绿「已同意」，0.62 秒后弹层退下去。
+// 图标、「服务协议与隐私」、五条要点、两份文件（「服务协议」「隐私说明」，点开各是一整页；「我的」里随时能再看）、四项要勾的。
+// 文件不在这一页里展开：协议有七千字，展开了，要勾的几格就被推到很远的下面。看完关掉，回到原处接着勾。
+// 四项都勾上「同意并继续」才亮；点了按钮变绿「已同意」，0.62 秒后弹层退下去。
 // 弹层顶上不画把手：把手表示能拖动改高度，这张弹层拖不动（C51）。
 // 整屏只有一颗醒目的按钮「同意并继续」（C35、C81）。
 // 通知不在这里问，也不是放行的条件：权限挪到有人打开「账户」里「新片上架通知」的那一刻再向系统要（C78、C79）。
@@ -17,10 +20,15 @@ import UIKit
 /// 网页版 hasConsent / onAgree 的那一份记录
 enum PrivacyGate {
     static let key = "cuven_privacy_consent_v1"
-    static let version = "2026-07-18"
+    /// 同意页是哪一版：协议、说明、要勾的几格，改了哪一样都换一个新的，每个人重新看、重新勾一次
+    static let version = "2026-12-28"
+    /// 其中《服务协议》是哪一版：和 Resources/Terms.json 里的 v、官网写的生效日期同一个
+    static let terms = "2026-12-28"
 
     struct Record: Codable {
         struct Scopes: Codable {
+            /// 《服务协议》。2026-12-26 以前没有这一项
+            var terms: Bool?
             var privacy: Bool
             var crossBorder: Bool
             var age: Bool
@@ -29,26 +37,37 @@ enum PrivacyGate {
         var v: String
         var at: String
         var scopes: Scopes
+        /// 这台设备上哪几个账户同意过这一版。以前不分账户，没有这一项：重新问
+        var users: [String]?
     }
 
-    /// 存的那一份是不是当前这一版政策的同意
-    static func hasConsent(_ raw: String) -> Bool {
-        guard let d = raw.data(using: .utf8), let r = try? JSONDecoder().decode(Record.self, from: d) else { return false }
-        return r.v == version
+    private static func read() -> Record? {
+        UserDefaults.standard.string(forKey: key)?.data(using: .utf8).flatMap { try? JSONDecoder().decode(Record.self, from: $0) }
+    }
+
+    /// 现在登录着的这个账户，在这台设备上同意过现在这一版没有。几个人共用一台设备的，各问各的
+    static var agreed: Bool { agreed(by: TokenBroker.stored()?.userId) }
+
+    static func agreed(by user: String?) -> Bool {
+        guard let user, let r = read(), r.v == version else { return false }
+        return r.users?.contains(user) == true
     }
 
     /// 打开 App / 登录以后要不要先问。-CuvenPrivacy YES：测试 / 截图强制显示；演示数据、跳过登录时不出（免得挡住别的测试）
     @MainActor static func shouldShow(_ account: AccountStore) -> Bool {
         if UserDefaults.standard.bool(forKey: "CuvenPrivacy") { return true }
         guard account.loginRequired, account.isLoggedIn else { return false }
-        return !hasConsent(UserDefaults.standard.string(forKey: key) ?? "")
+        return !agreed(by: account.session?.userId)
     }
 
-    static func record(privacy: Bool, crossBorder: Bool, age: Bool, notifications: Bool) -> String {
+    /// user：是谁点的同意
+    static func record(user me: String?, terms: Bool, privacy: Bool, crossBorder: Bool, age: Bool, notifications: Bool) -> String {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let old = read(), before = old?.v == version ? old?.users ?? [] : []
         let r = Record(v: version, at: f.string(from: Date()),
-                       scopes: .init(privacy: privacy, crossBorder: crossBorder, age: age, notifications: notifications))
+                       scopes: .init(terms: terms, privacy: privacy, crossBorder: crossBorder, age: age, notifications: notifications),
+                       users: before.filter { $0 != me } + (me.map { [$0] } ?? []))
         guard let d = try? JSONEncoder().encode(r) else { return "" }
         return String(decoding: d, as: UTF8.self)
     }
@@ -57,17 +76,20 @@ enum PrivacyGate {
 struct PrivacyGateView: View {
     let onDone: () -> Void
 
+    @Environment(AccountStore.self) private var account
     @AppStorage(PrivacyGate.key) private var consent = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 字号跟着系统的「文字大小」走（整页能滚，放大不会挤掉内容）；最多放到 1.6 倍，底部按钮里的字还放得下
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 100
     private var ts: CGFloat { min(1.6, max(0.85, textScale / 100)) }
 
+    @State private var terms = false
     @State private var privacy = false
     @State private var crossBorder = false
     @State private var age = false
 
-    @State private var expanded = false
+    /// 正在看哪一份：服务协议、隐私说明
+    @State private var reading: ProfileSheet?
     @State private var agreed = false
     @State private var pulse = false
     @State private var sheetIn = false
@@ -83,9 +105,9 @@ struct PrivacyGateView: View {
     private static let pop = Animation.timingCurve(0.33, 0.40, 0.12, 1.23, duration: 0.241)
     private static let dismiss = Animation.timingCurve(0.32, 0.72, 0, 1, duration: 0.42)
 
-    /// 还差几项：只算隐私三项（通知不是放行条件：C78、C79）
+    /// 还差几项（通知不是放行条件：C78、C79）
     private var missing: Int {
-        [privacy, crossBorder, age].filter { !$0 }.count
+        [terms, privacy, crossBorder, age].filter { !$0 }.count
     }
 
     var body: some View {
@@ -126,6 +148,9 @@ struct PrivacyGateView: View {
                       y: geo.size.height / 2 + (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
         }
         .environment(\.colorScheme, .dark)
+        .sheet(item: $reading) { ProfileSheetView(sheet: $0) }
+        // 盖着的时候这台设备被登出了（登录过期、改过密码、账户停用）：收起来，让登录页和上面说的原因露出来。登录以后再问
+        .onChange(of: account.isLoggedIn) { _, now in if !now { leave() } }
         .onAppear {
             withAnimation(reduceMotion ? .easeOut(duration: 0.01) : Self.present) { sheetIn = true }
             appeared = true
@@ -141,7 +166,7 @@ struct PrivacyGateView: View {
                 VStack(spacing: 0) {
                     head
                     points
-                    details
+                    papers
                     choices
                     Color.clear.frame(height: 8)
                 }
@@ -161,7 +186,7 @@ struct PrivacyGateView: View {
         .accessibilityIdentifier("privacy-gate")
     }
 
-    /// 图标（0.32 秒后弹出来）、「数据与隐私」（28 粗体）、一句说明（16 号 65% 白），依次升上来
+    /// 图标（0.32 秒后弹出来）、「服务协议与隐私」（28 粗体）、一句说明（16 号 65% 白），依次升上来
     private var head: some View {
         VStack(spacing: 0) {
             Image("PrivacyIcon")
@@ -173,13 +198,13 @@ struct PrivacyGateView: View {
                 .scaleEffect(shown ? 1 : 0.78)
                 .animation(reduceMotion ? nil : Self.pop.delay(0.32), value: appeared)
                 .accessibilityHidden(true)
-            Text(L("数据与隐私"))
+            Text(L("服务协议与隐私"))
                 .font(.system(size: 28 * ts, weight: .bold))
                 .tracking(-0.62)
                 .foregroundStyle(.white)
                 .modifier(Rise(on: shown, delay: 0.42, reduce: reduceMotion))
                 .accessibilityAddTraits(.isHeader)
-            Text(L("Cuven max 在为你呈现高画质影片的同时，也用心保护你的个人信息。"))
+            Text(L("开始使用以前，请了解您与 Cuven 之间的约定，以及 Cuven Max 如何处理您的信息。"))
                 .font(.system(size: 16 * ts))
                 .lineSpacing(16 * 0.55 - 4)
                 .foregroundStyle(Self.text2)
@@ -196,9 +221,9 @@ struct PrivacyGateView: View {
 
     private var shown: Bool { appeared || reduceMotion }
 
-    /// 四条要点：16 号 500，行间一条白 8% 的线，依次升上来（0.56 / 0.62 / 0.68 / 0.74 秒）
+    /// 五条要点：16 号 500，行间一条白 8% 的线，从 0.56 秒起依次升上来
     private var points: some View {
-        let items = [L("只收集必需的信息"), L("仅在有正当依据时使用"), L("你始终掌控自己的信息"), L("传输全程加密")]
+        let items = [L("没有广告，也不出售您的信息"), L("您自己服务器的密码，经您同意才会存储到云端"), L("相机的画面，只在您的设备上处理"), L("发送给 Cuven 的信息，传输时全程加密"), L("仅供个人使用。片库、Cloud 等均为赠送，可能更改或收回")]
         return VStack(spacing: 0) {
             ForEach(items.indices, id: \.self) { i in
                 Text(items[i])
@@ -217,170 +242,85 @@ struct PrivacyGateView: View {
         .padding(.top, 40)
     }
 
-    /// 「阅读完整隐私说明」：白 5% 的圆角 14 的条，右边 ›（展开时转成朝下、变蓝），下面滑出全文
-    private var details: some View {
+    /// 两份文件：白 5% 的圆角 14 的卡，一行一份，右边 ›
+    private var papers: some View {
         VStack(spacing: 0) {
-            Button {
-                withAnimation(reduceMotion ? nil : Self.present) { expanded.toggle() }
-            } label: {
-                HStack(spacing: 12) {
-                    Text(L("阅读完整隐私说明"))
-                        .font(.system(size: 15 * ts, weight: .medium))
-                        .tracking(-0.15)
-                        .foregroundStyle(.white)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 15 * ts, weight: .semibold))
-                        .foregroundStyle(expanded ? Self.blue : Self.text3)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .frame(width: 18, height: 18)
-                }
-                .padding(16)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(GlassEdge(radius: 14))
-                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(PressTint(radius: 14))
-            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .hoverEffect(.highlight)
-            .accessibilityIdentifier("pg-disclose")
-            .accessibilityValue(expanded ? L("已展开") : L("已收起"))
-
-            if expanded {
-                prose
-                    .padding(.top, 8)
-                    .padding(.horizontal, 2)
-                    .padding(.bottom, 2)
-                    .transition(.opacity.combined(with: .offset(y: 6)))
-            }
+            paper(L("服务协议"), .terms, id: "pg-read-terms")
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1).padding(.leading, 16)
+            paper(L("隐私说明"), .privacy, id: "pg-read-privacy")
         }
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(GlassEdge(radius: 14))
         .padding(.top, 24)
     }
 
-    /// 全文（网页版 .pg-prose：14.5 号、行高 1.64、65% 白；小标题 16 半粗白字）
-    private var prose: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            proseHeading(L("个人信息跨境传输"), first: true)
-            proseText(L("您的个人信息可能会被传输到世界各地的实体或被其访问；此类实体包括 Cuven 附属公司，例如："))
-            VStack(spacing: 8) {
-                recipient("Cuven Inc.", L("美国"))
-                recipient("Cuven International Limited", L("香港"))
+    private func paper(_ title: String, _ which: ProfileSheet, id: String) -> some View {
+        Button { reading = which } label: {
+            HStack(spacing: 12) {
+                Text(title)
+                    .font(.system(size: 16 * ts))
+                    .tracking(-0.19)
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13 * ts, weight: .semibold))
+                    .foregroundStyle(Self.text3)
+                    .accessibilityHidden(true)
             }
-            .padding(.top, 10)
-            proseText(L("您的个人信息将仅出于向您提供产品或服务、履行我们与您达成的协议，在中国大陆以外的国家/地区进行传输或被访问。Cuven 和 Cuven 附属公司还可能聘请第三方担任我们的服务提供商并代表我们执行某些任务，例如出于上述目的处理或存储个人信息。Cuven 服务提供商有义务仅按照本隐私政策的规定和我们的指示处理个人信息。"))
-            proseHeading(L("您的权利"))
-            proseText(L("在 Cuven，我们尊重中国大陆消费者根据《中华人民共和国个人信息保护法》享有的获知、访问、更正、传输、限制处理和删除其个人信息的权利。中国大陆消费者还有权要求 Cuven 提供其个人信息的副本、解释 Cuven 隐私政策和本披露，以及其他相关的个人信息处理规则。"))
-            proseHeading(L("数据和隐私图标"))
-            // 整句一起译（英文里图标落在句子的另一处）：图标的位置先用一个字符占着，再从那里切开
-            let iconLine = L("Cuven 会在其隐私政策中提供有关我们隐私惯例的声明；此外，针对某些会要求使用您个人信息的产品和功能，Cuven 会嵌入包含此类声明的数据和隐私信息。这些特定于产品的信息会随我们的数据和隐私图标\(Self.iconMark)一并显示。")
-                .components(separatedBy: Self.iconMark)
-            (Text(iconLine[0])
-             + Text(Image(uiImage: Self.inlineIcon)).baselineOffset(-3.5)
-             + Text(iconLine.count > 1 ? iconLine[1] : ""))
-                .font(.system(size: 14.5 * ts))
-                .lineSpacing(14.5 * 0.64 - 5)
-                .foregroundStyle(Self.text2)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 12)
-            proseHeading(L("儿童个人信息"))
-            proseText(L("Cuven 深知保护儿童个人信息的重要性；在中国大陆，我们对儿童的定义是未满 14 周岁的个人。Cuven 将根据其隐私权政策处理儿童个人信息。Cuven 还将儿童个人信息视为敏感个人信息，依法遵守敏感个人信息的特定规则。"))
-            // 只有加了自己的服务器、又点了「同意」的人才有（ExternalCloud）
-            proseHeading(L("Cuven Smart Library 与 Cuven Max Cloud"))
-            proseText(L("如果你在 Cuven Smart Library 中添加了自己的服务器并同意接入 Cuven Max Cloud，服务器的地址、登录凭证、你选择的媒体库、观看进度、运行状况，以及你分享的影片和打开过它的人，会加密传输并存储到 Cuven Max Cloud，仅用于多设备同步、后台监控、一起看和分享，不会提供给第三方。服务器没有提供的封面和标志，会凭影片名称和年份查找。服务器的影片列表也会存储到 Cuven Max Cloud，供能登录同一台服务器的其他用户快速添加，其中不含你的账户、观看记录和家庭视频。收到分享的人看不到你的服务器地址、账户和令牌。你可以随时在「Cuven Smart Library」中关闭，关闭后云端存储的这些数据会被删除，已发出的分享也会停止。"))
-            proseHeading(L("数据传输安全"))
-            proseText(L("您的个人信息在传输过程中全程加密。"))
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(PressTint(radius: 0))
+        .contentShape(.hoverEffect, Rectangle())
+        .hoverEffect(.highlight)
+        .accessibilityIdentifier(id)
     }
 
-    private func proseHeading(_ t: String, first: Bool = false) -> some View {
-        Text(t)
-            .font(.system(size: 16 * ts, weight: .semibold))
-            .tracking(-0.19)
-            .foregroundStyle(.white)
-            .padding(.top, first ? 4 : 24)
-            .padding(.bottom, 8 - 12)   // 下面紧跟的段落自带 12 的上间距；网页版小标题下沿 8
-    }
-
-    private func proseText(_ t: String) -> some View {
-        Text(t)
-            .font(.system(size: 14.5 * ts))
-            .lineSpacing(14.5 * 0.64 - 5)
-            .foregroundStyle(Self.text2)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 12)
-    }
-
-    /// 跨境接收方：白 5%、圆角 12 的一条，左边公司名（14.5 号 500），右边地区（12.5 号 40% 白）
-    private func recipient(_ name: String, _ region: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(name).font(.system(size: 14.5 * ts, weight: .medium)).foregroundStyle(.white)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(region).font(.system(size: 12.5 * ts)).foregroundStyle(Self.text3)
-        }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 13)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(GlassEdge(radius: 12))
-    }
-
-    /// 那一句里图标的位置（Unicode 的「对象替换符」，正文里不会有）
-    private static let iconMark = "\u{FFFC}"
-
-    /// 正文里那枚小图标（1.2 倍字高）
-    private static let inlineIcon: UIImage = {
-        let side: CGFloat = 17
-        guard let src = UIImage(named: "PrivacyIcon") else { return UIImage() }
-        let r = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
-        return r.image { _ in
-            let a = src.size.width / max(1, src.size.height)
-            let w = a >= 1 ? side : side * a
-            let hh = a >= 1 ? side / a : side
-            src.draw(in: CGRect(x: (side - w) / 2, y: (side - hh) / 2, width: w, height: hh))
-        }
-    }()
-
-    // MARK: 您的选择
+    // MARK: 请您确认
 
     private var choices: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(L("你的选择"))
+            Text(L("请您确认"))
                 .font(.system(size: 21 * ts, weight: .bold))
                 .tracking(-0.38)
                 .foregroundStyle(.white)
                 .padding(.bottom, 4)
-            Text(L("以下各项均为使用 Cuven max 所必需，请逐项勾选。"))
+                .accessibilityAddTraits(.isHeader)
+            Text(L("开始使用 Cuven Max 以前，请逐项勾选。"))
                 .font(.system(size: 13 * ts))
                 .lineSpacing(2)
                 .foregroundStyle(Self.text2)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, 16 - 24)   // 下面分组标签自带 24 的上间距；网页版说明下沿 16
-
-            groupLabel(L("隐私"))
+                .padding(.bottom, 16)
             VStack(spacing: 0) {
-                checkRow(isOn: $privacy, title: L("我已阅读并同意上述个人信息处理规则"), note: nil, id: "pg-privacy", first: true)
-                checkRow(isOn: $crossBorder, title: L("我单独同意个人信息跨境传输"),
-                         note: L("同意 Cuven 将我的个人信息传输至中国大陆境外，由上述接收方处理。依《个人信息保护法》第三十九条需单独同意。"),
-                         id: "pg-cross", first: false)
-                checkRow(isOn: $age, title: L("我已年满 14 周岁"), note: L("未满 14 周岁的，须由监护人阅读本页并代为同意。"), id: "pg-age", first: false)
+                checkRow(isOn: $terms, title: L("我已阅读并同意服务协议"), note: nil, id: "pg-terms", first: true)
+                checkRow(isOn: $privacy, title: L("我已阅读并同意隐私说明"), note: nil, id: "pg-privacy", first: false)
+                checkRow(isOn: $crossBorder, title: L("我同意我的信息可能在我所在的国家或地区以外处理"),
+                         note: L("由 Cuven 与说明中的服务商处理，用途以说明所述为限。"), id: "pg-cross", first: false)
+                checkRow(isOn: $age, title: L("我已年满 18 岁"), note: L("当地法律要求更高年龄的，以当地法律为准。"), id: "pg-age", first: false)
             }
             .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(GlassEdge(radius: 14))
             // 「开启新片上架通知」不再放在这里：挪到「账户」，有人打开时才问系统（C78、C79）
+
+            // 不同意的也有路可走：退出登录。只是一行字，不和「同意并继续」抢（C81）
+            Button(action: decline) {
+                Text(L("不同意，退出登录"))
+                    .font(.system(size: 14 * ts, weight: .medium))
+                    .foregroundStyle(Self.text2)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScale())
+            .disabled(agreed)
+            .padding(.top, 12)
+            .accessibilityIdentifier("pg-decline")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 40)
-    }
-
-    private func groupLabel(_ t: String) -> some View {
-        Text(t)
-            .font(.system(size: 12 * ts, weight: .medium))
-            .tracking(0.24)
-            .foregroundStyle(Self.text3)
-            .padding(.horizontal, 4)
-            .padding(.top, 24)
-            .padding(.bottom, 8)
     }
 
     /// 一行勾选：24 的圆圈（勾上变蓝、白色对勾弹出来）、标题 16 号、说明 12.5 号；行间线从文字那一列起头
@@ -441,7 +381,7 @@ struct PrivacyGateView: View {
 
     private func footer(bottomInset: CGFloat, sideL: CGFloat, sideR: CGFloat) -> some View {
         let ready = missing == 0
-        let hint = agreed ? L("欢迎使用 Cuven max") : (ready ? L("已全部勾选") : L("还有 \(missing) 项未勾选"))
+        let hint = agreed ? L("欢迎使用 Cuven Max") : (ready ? L("已全部勾选") : L("还有 \(missing) 项未勾选"))
         return VStack(spacing: 0) {
             Text(hint)
                 .font(.system(size: 12 * ts))
@@ -491,7 +431,7 @@ struct PrivacyGateView: View {
     private func agree() {
         guard missing == 0, !agreed else { return }
         // 通知不在这里问：scopes.notifications 记 false（键与 JSON 的样子不变）
-        consent = PrivacyGate.record(privacy: privacy, crossBorder: crossBorder, age: age, notifications: false)
+        consent = PrivacyGate.record(user: account.session?.userId, terms: terms, privacy: privacy, crossBorder: crossBorder, age: age, notifications: false)
         Haptics.success()
         withAnimation(.easeOut(duration: 0.2)) { agreed = true }
         // 按钮轻轻鼓一下（网页版 pgPulse）；减弱动态效果时不鼓
@@ -501,11 +441,167 @@ struct PrivacyGateView: View {
                 withAnimation(.timingCurve(0.30, 0.52, 0.07, 1, duration: 0.36)) { pulse = false }
             }
         }
-        // 0.62 秒后弹层退下去，再交回去
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.62) {
-            withAnimation(reduceMotion ? .easeOut(duration: 0.01) : Self.dismiss) { sheetIn = false }
-            DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.05 : 0.42)) { onDone() }
+        // 0.62 秒后弹层退下去，再交回去；从这时起才开始记使用情况
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 620_000_000)
+            leave()
+            UsageReporter.shared.appActive()
+            Telemetry.shared.appActive()
         }
+    }
+
+    /// 不同意：退出登录，什么都不记
+    private func decline() {
+        guard !agreed else { return }
+        account.signOut()
+        leave()       // 没有登录（测试时强制显示）的，上面那一下不会带着它收
+    }
+
+    private func leave() {
+        reading = nil
+        withAnimation(reduceMotion ? .easeOut(duration: 0.01) : Self.dismiss) { sheetIn = false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.05 : 0.42)) { onDone() }
+    }
+}
+
+// MARK: - 隐私说明（全文）
+
+/// 同意页里点开看的、「我的」里随时再看的，是同一份。
+/// 每一句都照代码核对过（2026-12-25）。App 里多收、多发一样，或者换一家服务商，先改这里，再把 PrivacyGate.version 换成新的一版。
+/// 影片资料从哪家来，界面上不写名字（用户要求，docs/ios-design.md「不出现 TMDB」），说明里指到官网的「登录与隐私」。
+struct PrivacyNotice: View {
+    /// 字号跟着系统的「文字大小」走，和同意页一样最多放到 1.6 倍
+    @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 100
+    private var ts: CGFloat { min(1.6, max(0.85, textScale / 100)) }
+
+    private struct Row: Identifiable {
+        let name: String
+        let text: String
+        var id: String { name }
+    }
+
+    private struct Part: Identifiable {
+        let title: String
+        /// 一项一项列之前的那一句
+        var lead: String?
+        var rows: [Row] = []
+        var texts: [String] = []
+        var id: String { title }
+    }
+
+    /// 一段一段加：整个写成一个大数组，编译器要算很久
+    private var parts: [Part] {
+        var all: [Part] = []
+        all.append(Part(title: L("我们处理哪些信息"), rows: [
+            Row(name: L("账户"), text: L("电子邮件、姓名、用户名与头像，以及登录过的设备与地点。")),
+            Row(name: L("观看", "privacy"), text: L("在 Cuven Max 片库、直播与短剧中播放了什么、看到哪里；您的想看、收藏与设置；搜索时输入的文字。")),
+            Row(name: L("使用情况"), text: L("使用时长、流量、出现过的错误，以及开启了哪些功能。播放您自己服务器上的影片，只计时长，不附带片名。这些在您同意这份说明之后才会发送。")),
+            Row(name: L("设备与网络"), text: L("设备编号、型号、系统版本、屏幕尺寸、内存大小、语言与时区；IP 地址与网络状况，包括是否正在使用 VPN 或代理。")),
+            Row(name: L("大致位置"), text: L("根据 IP 地址、时区、语言与网络状况，推算您所在的国家、地区与城市。App 不使用系统的定位服务。")),
+            Row(name: L("订单"), text: L("在付款页购买的，会记录订单号、金额、时间与链上的那一笔，您同意的协议版本、勾选的选项与时间，居住在欧盟的还有居住的国家，用于对账与退款。付款页记录的全部内容，见 www.cuven.us/policies/privacy。")),
+            Row(name: L("邮件"), text: L("满意度调查等邮件会记录您是否打开，打开时的 IP 地址、大致地点与设备，以及您在调查中的选择与意见。")),
+        ]))
+        all.append(Part(title: L("我们如何使用"), texts: [
+            L("用于提供与改进 Cuven Max、保护账户，以及识别异常，例如在不支持的国家或地区使用（中国大陆的豁免见服务协议）、短时间内在多个国家或地区使用、以脚本访问，或流量、设备数量明显高于平常。识别到异常时，系统可能会自动停用账户，并以邮件说明原因。若有疑问，请写信至 customer@cuven.us。"),
+            L("我们也会用您的电子邮件地址发送账户通知、使用指南、新版本消息、满意度调查，以及久未使用时的问候。除账户通知外，都可以在邮件中退订。"),
+        ]))
+        all.append(Part(title: L("您主动发送的"), texts: [
+            L("以下内容只在您操作时发送：申请账户时填写的内容；请求添加的影片；一起看的影片、播放位置、聊天与您邀请的人；报告问题时的描述、当前页面的截图（可以去掉）、姓名、设备与 App 的状态，以及最近的日志。"),
+        ]))
+        all.append(Part(title: L("只在设备上处理的"), texts: [
+            L("视差观影与光学扫描会使用相机。画面只在您的设备上处理，不会保存，也不会发送。视线校准的结果保存在这台设备上。面容 ID 由系统管理，App 只知道是否通过。"),
+        ]))
+        all.append(Part(title: L("您自己的服务器与文件"), texts: [
+            L("未经您同意，服务器的地址、用户名与密码不会发送给我们。连接时是否加密，取决于服务器本身：以 http 连接的，用户名、密码与影片在传输时不加密。"),
+            L("您添加的服务器，其管理者可以看到您的 IP 地址、App 版本，以及您读取了哪些文件。Emby、Jellyfin 与 Plex 服务器的管理者，还可以看到设备名称与编号，以及您在其中播放了什么、看到哪里。"),
+            L("为识别影片、查找封面与字幕，App 会发送所需的信息，例如影片编号、片名、年份、季数与集数、片长，以及用于匹配字幕的文件指纹，不附带您的账户。未开启 Cuven Max Cloud 时也是如此。"),
+            L("WebDAV 与文件夹中的影片，片名由文件名或文件夹名整理得出。整理不出片名的，例如由手机或相机自动命名的视频，不会发送名称进行识别；您自己命名的视频，名称会被当作片名。"),
+        ]))
+        all.append(Part(title: "Cuven Max Cloud",
+            lead: L("您在 Cuven Smart Library 中添加自己的服务器，并同意接入 Cuven Max Cloud 之后，以下信息会加密传输并存储到云端，与您的账户关联，用于多设备同步、后台监控、一起看、分享、诊断与改进。"), rows: [
+            Row(name: L("服务器"), text: L("地址、名称、类型与版本；登录所用的用户名、密码与令牌；您选择的媒体库。")),
+            Row(name: L("观看", "privacy"), text: L("观看进度、想看，以及相应的片名与文件名。")),
+            Row(name: L("服务器状态"), text: L("是否在线、响应时间，以及新加入的影片。")),
+            Row(name: L("分享", "privacy"), text: L("您分享的影片，以及打开过它的人与时间。")),
+            Row(name: L("诊断"), text: L("登录、载入影片列表、播放与下载是否成功，以及错误代码、用时、影片格式与 App 版本。")),
+        ], texts: [
+            L("服务器没有提供的封面与标志，会凭片名与年份查找。服务器的影片列表也会存储到云端，供能够登录同一台服务器的其他用户快速添加，其中不含您的账户与观看记录，也不含标为家庭视频的媒体库。"),
+            L("打开您分享的链接的人，可以看到您的姓名、片名，以及文件名、大小等影片信息，看不到服务器的地址、用户名与登录令牌。经云端分享 http 服务器上的影片时，云端与该服务器之间的连接不加密。"),
+            L("您可以随时关闭 Cuven Max Cloud。关闭之后，上述信息会从云端删除，已发出的分享随之停止；已由其他用户更新过的影片列表除外。关闭时没有网络的，恢复连接后删除；在此之前，请不要退出登录或删除 App。"),
+        ]))
+        all.append(Part(title: L("翻译综艺字幕"), texts: [
+            L("开启 Cuven Max Cloud 后，播放您自己服务器上或他人分享的综艺，若没有中文字幕，字幕文字、语言与节目编号会发送给 Cuven 的字幕服务，由 DeepL 和 Gemma 翻译成中文。没有任何字幕的，发送的是这台设备听写出的文字，声音不会离开设备。译文不与您的账户关联，超过 180 天无人使用即删除。关闭 Cuven Max Cloud 后，随即停止发送。"),
+        ]))
+        all.append(Part(title: L("由谁处理，在哪里处理"), texts: [
+            L("Cuven 是一个团队，Cuven Max 的所有者是一位个人开发者。为我们运行服务器与发送邮件的服务商，代我们处理您的信息。您的账户信息存储在北美，其他信息也可能在您所在的国家或地区以外处理。"),
+            L("查询影片资料与字幕时，Cuven 会将影片编号、片名或文件指纹转交 Apple 与提供影片资料、字幕的服务；在短剧中搜索时，输入的文字会转交内容的提供方。两者都不附带您的账户。部分图片、预告片与短剧，由 App 直接向 Apple、提供影片资料的服务或内容的提供方获取；添加或使用 Plex 服务器时，App 会直接连接 Plex，并提供设备编号、设备名称与系统版本。App 直接连接的这些服务，可以得知您的 IP 地址。影片资料与字幕来自哪些服务，见 www.cuven.us/policies/privacy。"),
+            L("知道您用户名或电子邮件的人，可以看到您的姓名与用户名。一起看时，同伴可以看到您的姓名、头像、设备类型与聊天内容；拿到邀请链接的人，可以看到发起人的姓名与片名。打开他人分享的链接时，分享的人可以看到您的姓名。"),
+            L("除这份说明所述与法律要求外，我们不会将您的信息提供给他人，也不会出售。"),
+        ]))
+        all.append(Part(title: L("保留多久"), texts: [
+            L("观看进度、想看、收藏与设置，在账户存续期间保留。设备信息、使用情况与安全记录，自最后一次使用起，通常保留不超过一年。请求添加影片的记录会长期保留。一起看的播放位置与聊天，在结束后清除，最长保留 12 小时。"),
+        ]))
+        all.append(Part(title: L("传输安全"), texts: [
+            L("您发送给 Cuven 的信息，在传输过程中全程加密。"),
+        ]))
+        all.append(Part(title: L("您的权利"), texts: [
+            L("姓名、用户名、头像、电子邮件与密码，可以在 App 中更改。若要查看、更正或删除其他信息，请用登录所用的电子邮件写信至 customer@cuven.us，确认为您本人后办理。"),
+            L("注销账户，同样写信办理。账户、同步的观看记录、设备信息，以及存储在 Cuven Max Cloud 中的内容，会一并删除；账户安全与服务运行所需的少量记录会继续保留，通常不超过一年，其中可能含有您的电子邮件地址。退订记录会一直保留，只用于不再向您发送这类邮件。"),
+            L("您所在地的法律赋予您的权利，不受这份说明影响。"),
+        ]))
+        all.append(Part(title: L("谁可以使用"), texts: [
+            L("您须年满 18 岁；当地法律要求更高年龄的，以当地法律为准。Cuven Max 仅在支持的国家和地区提供，名单见 www.cuven.us/policies/trust；中国大陆另有豁免，见服务协议。在其他国家或地区使用的，账户可能会被停用。"),
+        ]))
+        return all
+    }
+
+    var body: some View {
+        let all = parts
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(all) { p in
+                Text(p.title)
+                    .font(.system(size: 16 * ts, weight: .semibold))
+                    .tracking(-0.19)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, p.id == all.first?.id ? 4 : 32)
+                    .accessibilityAddTraits(.isHeader)
+                if let lead = p.lead { paragraph(lead).padding(.top, 8) }
+                ForEach(p.rows) { r in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(r.name)
+                            .font(.system(size: 14.5 * ts, weight: .medium))
+                            .foregroundStyle(.white)
+                        paragraph(r.text)
+                    }
+                    .padding(.top, 12)
+                    .accessibilityElement(children: .combine)
+                }
+                ForEach(p.texts, id: \.self) { t in
+                    paragraph(t).padding(.top, t == p.texts.first ? 8 : 12)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 正文：14.5 号、行高 1.64、65% 白（网页版 .pg-prose）；邮箱和网址能点
+    private func paragraph(_ t: String) -> some View {
+        Text(Self.linked(t))
+            .font(.system(size: 14.5 * ts))
+            .lineSpacing(14.5 * 0.64 - 5)
+            .foregroundStyle(PrivacyGateView.text2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private static func linked(_ t: String) -> AttributedString {
+        var a = AttributedString(t)
+        let site = CuvenSite.root
+        for (s, to) in [("customer@cuven.us", "mailto:customer@cuven.us"), ("www.cuven.us/policies/trust", site + "/policies/trust#places"), ("www.cuven.us/policies/privacy", site + "/policies/privacy")] {
+            guard let r = a.range(of: s) else { continue }
+            a[r].link = URL(string: to)
+        }
+        return a
     }
 }
 

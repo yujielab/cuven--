@@ -21,6 +21,8 @@ extension ExternalSort {
 /// 两页共用的外框：大标题、边距、整页铺满（和文件夹页同一套）
 private struct ServerFrame<Content: View>: View {
     let title: String
+    /// 往下拉的时候做什么；不给就不能拉
+    var refresh: (() async -> Void)?
     @ViewBuilder var content: (DSMetrics) -> Content
 
     var body: some View {
@@ -37,10 +39,19 @@ private struct ServerFrame<Content: View>: View {
             }
             .scrollIndicators(.hidden)
             .ignoresSafeArea(edges: .horizontal)
+            .modifier(ServerRefresh(action: refresh))
         }
-        .background(Theme.bg)
+        .pageGround()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.large)
+    }
+}
+
+private struct ServerRefresh: ViewModifier {
+    let action: (() async -> Void)?
+
+    func body(content: Content) -> some View {
+        if let action { content.settledRefreshable(action) } else { content }
     }
 }
 
@@ -50,6 +61,7 @@ private struct ServerProblem: View {
     let server: String
     let retry: () -> Void
     @State private var signingIn: ExternalServer?
+    @State private var picking = false
 
     var body: some View {
         ContentUnavailableView {
@@ -59,7 +71,8 @@ private struct ServerProblem: View {
         } actions: {
             // 口令、地址的事重试也没用：直接去改
             if error.needsSignIn, let s = ExternalStore.shared.server(server) {
-                Button(L("登录信息")) { signingIn = s }
+                // 文件夹没有登录：请人再选一次
+                Button(s.kind == .folder ? L("重新选取文件夹") : L("登录信息")) { if s.kind == .folder { picking = true } else { signingIn = s } }
                     .buttonStyle(.bordered)
             } else {
                 Button(L("重试"), action: retry)
@@ -69,6 +82,11 @@ private struct ServerProblem: View {
         .frame(maxWidth: .infinity)
         .padding(.top, 40)
         .sheet(item: $signingIn, onDismiss: { if !ExternalStore.shared.needsHand(server) { retry() } }) { ServerSheet(mode: .signIn($0)) }
+        .modifier(FolderPicking(isPresented: $picking, id: server) { d in
+            d.close()
+            ExternalStore.shared.add(d.server, secret: d.secret)
+            Haptics.success()
+        })
     }
 }
 
@@ -91,6 +109,76 @@ private struct ServerEmpty: View {
     }
 }
 
+/// 「随机」：正在问、问到的那一部、没问成。服务器的页面和一个库的整页共用
+@MainActor
+@Observable
+private final class ServerDice {
+    private(set) var rolling = false
+    var rolled: Route?
+    var unlucky: (title: String, message: String)?
+    @ObservationIgnored private var job: Task<Void, Never>?
+
+    /// 随便一部，问到了直接打开
+    func roll(_ server: String, _ ask: @escaping () async throws -> HomeEntry?) {
+        guard !rolling else { return }
+        rolling = true
+        Haptics.selection()
+        job = Task {
+            defer { rolling = false }
+            do {
+                let e = try await ask()
+                // 人已经走开了：不再推一页上来
+                guard !Task.isCancelled else { return }
+                switch e {
+                case .movie(let v)?: rolled = .movie(v)
+                case .series(let s)?: rolled = .series(s)
+                case nil: unlucky = (L("没有影片"), "")
+                }
+            } catch {
+                let e = ExternalStore.plain(error)
+                if !Task.isCancelled, e != .cancelled { unlucky = (L("无法载入"), ExternalStore.shared.message(e, server)) }
+            }
+        }
+    }
+
+    func stop() { job?.cancel() }
+}
+
+/// 右上角那一颗：大服务器要问好几秒，问着的时候转圈
+private struct ServerDiceButton: View {
+    let dice: ServerDice
+    let roll: () -> Void
+
+    var body: some View {
+        Button(action: roll) {
+            // 换成转圈时大小不变，旁边那颗不挪
+            Image(systemName: "shuffle")
+                .opacity(dice.rolling ? 0 : 1)
+                .overlay { if dice.rolling { ProgressView().controlSize(.small) } }
+        }
+        .disabled(dice.rolling)
+        .accessibilityLabel(L("随机"))
+        .accessibilityValue(dice.rolling ? L("正在载入") : "")
+        .accessibilityIdentifier("server-random")
+    }
+}
+
+/// 问到了推进去，没问成说一声
+private struct ServerDiceResult: ViewModifier {
+    @Bindable var dice: ServerDice
+
+    func body(content: Content) -> some View {
+        content
+            .navigationDestination(item: $dice.rolled) { r in RouteView(route: r).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
+            .alert(dice.unlucky?.title ?? "", isPresented: Binding(get: { dice.unlucky != nil }, set: { if !$0 { dice.unlucky = nil } }), presenting: dice.unlucky) { _ in
+                Button(L("好"), role: .cancel) {}
+            } message: { u in
+                Text(u.message)
+            }
+            .onDisappear { dice.stop() }
+    }
+}
+
 /// 一台服务器
 struct ServerView: View {
     let id: String
@@ -105,6 +193,10 @@ struct ServerView: View {
     /// 收藏了的那一排：取到了、有东西才出现
     @State private var liked: ServerFeed?
     @State private var likedAt = Date.distantPast
+    @State private var dice = ServerDice()
+    /// 往下拉过几回：露出来的那几排跟着重问；上一回是什么时候
+    @State private var round = 0
+    @State private var pulled = Date.distantPast
 
     var body: some View {
         // 不写服务器的名字（用户要求 2026-12-23，真机截图：改成「Cuven Max Cloud」）
@@ -113,21 +205,24 @@ struct ServerView: View {
             if let l = libraries, l.count == 1 {
                 ServerLibraryView(server: id, root: l[0], title: name).id(l[0].id)
             } else {
-                ServerFrame(title: name) { m in
+                ServerFrame(title: name, refresh: { await reload() }) { m in
                     if let l = libraries {
                         if l.isEmpty {
                             ServerEmpty()
                         } else {
-                            LazyVStack(alignment: .leading, spacing: m.shelfGap) {
-                                ServerContinueRow(server: id, metrics: m)
+                            // 间距由出现了的各排自己带着：中间没有东西的那几排不多空一截
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ServerContinueRow(server: id, metrics: m, gap: m.shelfGap)
                                 if let liked, !liked.isEmpty { ServerShelf(server: id, root: .favorites, metrics: m, feed: liked).id(ObjectIdentifier(liked)) }
-                                ForEach(home ?? l) { ServerShelf(server: id, root: $0, metrics: m) }
-                                // 仿 Emby 的服务没有这两样
-                                if ExternalStore.shared.server(id)?.loose != true {
-                                    ServerPicks(server: id, metrics: m)
-                                    ServerShelf(server: id, root: .playlists, metrics: m)
+                                ForEach(ServerRow.rows(l, home: home, extras: ExternalStore.shared.server(id)?.loose != true)) { row in
+                                    switch row {
+                                    case .library(let root): ServerShelf(server: id, root: root, metrics: m, round: round)
+                                    case .playlists: ServerShelf(server: id, root: .playlists, metrics: m, round: round)
+                                    case .picks: ServerPicks(server: id, metrics: m, round: round)
+                                    }
                                 }
                             }
+                            .padding(.bottom, -m.shelfGap)
                         }
                     } else if let failed {
                         ServerProblem(error: failed, server: id) { self.failed = nil; attempt += 1 }
@@ -135,6 +230,14 @@ struct ServerView: View {
                         ProgressView().frame(maxWidth: .infinity, minHeight: 240)
                     }
                 }
+                .toolbar {
+                    if offersDice {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            ServerDiceButton(dice: dice) { dice.roll(id) { try await ExternalStore.shared.surprise(id) } }
+                        }
+                    }
+                }
+                .modifier(ServerDiceResult(dice: dice))
             }
         }
         .onAppear { ServerNotice.check(id) }
@@ -152,6 +255,11 @@ struct ServerView: View {
             isArranged = true
             if mine != home { home = mine }
         }
+    }
+
+    /// 仿 Emby 的服务不会随便挑；只放着录像、合集的没有可挑的
+    private var offersDice: Bool {
+        ExternalStore.shared.server(id)?.loose != true && libraries?.contains { $0.holds(movies: true) || $0.holds(movies: false) } == true
     }
 
     /// 上次列着的那几个库马上画出来，再去问一遍
@@ -176,6 +284,16 @@ struct ServerView: View {
         }
     }
 
+    /// 往下拉：有哪几个库、怎么排的、收藏、露出来的几排、看到哪儿了都重问。十秒里连着拉的不再问
+    private func reload() async {
+        guard Date().timeIntervalSince(pulled) > 10 else { return }
+        pulled = Date()
+        (isFresh, isArranged, likedAt, failed) = (false, false, .distantPast, nil)
+        round += 1
+        await load()
+        if (libraries?.count ?? 0) > 1 { await like() }
+    }
+
     /// 刚取过的不再取；从别的页退回来、隔了一会儿的重取一次（收藏可能改过）。没取到就照旧，不说
     private func like() async {
         guard Date().timeIntervalSince(likedAt) > 60 else { return }
@@ -185,6 +303,40 @@ struct ServerView: View {
         guard !feed.loading, feed.failed == nil, !Task.isCancelled, feed.done || !feed.isEmpty else { return }
         likedAt = Date()
         if liked?.entries != feed.entries { liked = feed }
+    }
+}
+
+/// 一处文件夹、WebDAV：里面的电影和剧合在一起，新的在前。手上的清单就是全部，不另外去问
+struct ServerPlaceView: View {
+    @Environment(AppModel.self) private var model
+    let id: String
+    @State private var entries: [HomeEntry] = []
+
+    private var store: ExternalStore { .shared }
+
+    var body: some View {
+        let s = store.server(id), status = store.status[id] ?? .idle
+        // 文件夹写它自己的名字：它不进 Cuven Max Cloud
+        ServerFrame(title: s?.kind == .folder ? s?.name ?? "" : "Cuven Max Cloud", refresh: { store.refresh(pulled: true) }) { m in
+            if !entries.isEmpty {
+                VStack(spacing: m.gridRowGap) {
+                    ServerContinueRow(server: id, metrics: m)
+                    EntryGrid(entries: entries, metrics: m, slot: "server-grid", movieID: "server-movie", seriesID: "server-series")
+                }
+            } else if case .failed(let e) = status {
+                ServerProblem(error: e, server: id) { store.refresh(id) }
+            } else if status == .idle, store.catalogs[id].map({ $0.movies.isEmpty && $0.shows.isEmpty }) == true {
+                ServerEmpty()
+            } else {
+                // 还在读
+                SearchSkeletonGrid(metrics: m)
+            }
+        }
+        // 读到新的、认出了片名：跟着变
+        .onChange(of: model.titleKey, initial: true) { _, _ in
+            let now = store.listed(on: id)
+            if now != entries { entries = now }
+        }
     }
 }
 
@@ -198,42 +350,57 @@ private struct ServerShelf: View {
     let server: String
     let root: ExternalRoot
     let metrics: DSMetrics
+    /// 往下拉过几回；手上的是哪一回取的
+    let round: Int
+    @State private var drawn: Int
     @State private var feed: ServerFeed
 
     /// feed：已经取好的
-    init(server: String, root: ExternalRoot, metrics: DSMetrics, feed: ServerFeed? = nil) {
-        self.server = server; self.root = root; self.metrics = metrics
+    init(server: String, root: ExternalRoot, metrics: DSMetrics, round: Int = 0, feed: ServerFeed? = nil) {
+        self.server = server; self.root = root; self.metrics = metrics; self.round = round
+        _drawn = State(initialValue: round)
         _feed = State(initialValue: feed ?? ServerFeed(.library(server: server, root: root, sort: .added), size: 20))
     }
 
     var body: some View {
-        if root.isPlaylists, feed.isEmpty {
-            // 多半没有：取到了才出现，没取到也不说
-            Color.clear.frame(height: 1)
-                .task {
-                    // 头一页可能全是歌单：往后再看两页
-                    for _ in 0..<3 where feed.isEmpty && !feed.done && feed.failed == nil { await feed.more() }
-                }
-        } else if feed.isEmpty && feed.done && feed.failed == nil {
-            Color.clear.frame(height: 0)
-        } else {
-            DSSection(title: root.title, metrics: metrics, route: .serverLibrary(server, root)) {
-                if feed.isEmpty, feed.failed != nil {
-                    ServerRetry { Task { await feed.retry() } }
-                        .frame(height: size.height)
-                } else {
-                    DSShelf(metrics: metrics) {
-                        if feed.isEmpty {
-                            ForEach(0..<8, id: \.self) { _ in ServerBlank(size: size) }
-                        } else if root.isSets {
-                            ForEach(feed.sets) { ServerSetCard(server: server, set: $0, width: size.width, slot: "server-shelf-\(root.id)") }
-                        } else {
-                            ForEach(feed.entries) { e in ServerCard(entry: e, metrics: metrics, slot: "server-shelf-\(root.id)").onAppear { ExternalStore.shared.showing(e) } }
+        Group {
+            if root.isPlaylists, feed.isEmpty {
+                // 多半没有：取到了才出现，没取到也不说
+                Color.clear.frame(height: 1)
+            } else if feed.isEmpty && feed.done && feed.failed == nil {
+                Color.clear.frame(height: 0)
+            } else {
+                DSSection(title: root.title, metrics: metrics, route: .serverLibrary(server, root)) {
+                    if feed.isEmpty, feed.failed != nil {
+                        ServerRetry { Task { await feed.retry() } }
+                            .frame(height: size.height)
+                    } else {
+                        DSShelf(metrics: metrics) {
+                            if feed.isEmpty {
+                                ForEach(0..<8, id: \.self) { _ in ServerBlank(size: size) }
+                            } else if root.isSets {
+                                ForEach(feed.sets) { ServerSetCard(server: server, set: $0, width: size.width, slot: "server-shelf-\(root.id)") }
+                            } else {
+                                ForEach(feed.entries) { e in ServerCard(entry: e, metrics: metrics, slot: "server-shelf-\(root.id)").onAppear { ExternalStore.shared.showing(e) } }
+                            }
                         }
                     }
                 }
+                .padding(.bottom, metrics.shelfGap)
             }
-            .task { if feed.isWaiting { await feed.more() } }
+        }
+        .task(id: round) {
+            if drawn != round {
+                await feed.renew()
+                guard !Task.isCancelled else { return }
+                drawn = round
+            }
+            if root.isPlaylists {
+                // 头一页可能全是歌单：往后再看两页
+                for _ in 0..<3 where feed.isEmpty && !feed.done && feed.failed == nil { await feed.more() }
+            } else if feed.isWaiting {
+                await feed.more()
+            }
         }
     }
 
@@ -277,6 +444,8 @@ private struct ServerCard: View {
 private struct ServerContinueRow: View {
     let server: String
     let metrics: DSMetrics
+    /// 底下空多少（出现了才空）
+    var gap: CGFloat = 0
 
     var body: some View {
         let entries = ExternalStore.shared.watching(server)
@@ -286,35 +455,42 @@ private struct ServerContinueRow: View {
                     ForEach(entries) { ContinueCard(entry: $0, metrics: metrics) }
                 }
             }
+            .padding(.bottom, gap)
         }
     }
 }
 
-/// 服务器自己推荐的：「因为你看过《…》」。滚到了才问，一天一次；没有的整块不出现
+/// 服务器自己推荐的：「因为你看过《…》」。滚到了才问（多久问一次见 ServerMemory.picks）；没有的整块不出现
 private struct ServerPicks: View {
     let server: String
     let metrics: DSMetrics
+    let round: Int
     @State private var rows: [(name: String, entries: [HomeEntry])] = []
+    /// 画着的是哪一次问到的
+    @State private var got: [ServerMemory.Pick] = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: metrics.shelfGap) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(rows, id: \.name) { row in
                 DSSection(title: L("因为你看过《\(row.name)》"), metrics: metrics) {
                     DSShelf(metrics: metrics) {
                         ForEach(row.entries) { e in ServerCard(entry: e, metrics: metrics, slot: "server-picks-\(row.name)").onAppear { ExternalStore.shared.showing(e) } }
                     }
                 }
+                .padding(.bottom, metrics.shelfGap)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 1, alignment: .leading)
-        .task {
-            guard rows.isEmpty else { return }
+        .task(id: round) {
+            // 每回露出来都看一眼：看完一部退回来，换成照新的那部推的
+            let now = await ServerMemory.shared.picks(server)
+            guard !Task.isCancelled, now != got else { return }
             var out: [(name: String, entries: [HomeEntry])] = []
-            for p in await ServerMemory.shared.picks(server) {
+            for p in now {
                 let l = await ExternalStore.shared.host(server, p.titles)
                 if l.count >= 3 { out.append((p.name, l)) }
             }
-            if !Task.isCancelled { rows = out }
+            if !Task.isCancelled { (rows, got) = (out, now) }
         }
     }
 }
@@ -355,10 +531,9 @@ struct ServerLibraryView: View {
     /// 怎么排、只看哪些：上次选的记在这台设备上
     @State private var choice: ServerMemory.Choice
     @State private var feed: ServerFeed
-    /// 「随机」：正在问、问到的那一部、没问成
-    @State private var rolling = false
-    @State private var rolled: Route?
-    @State private var unlucky: (title: String, message: String)?
+    @State private var dice = ServerDice()
+    /// 上一回往下拉是什么时候
+    @State private var pulled = Date.distantPast
 
     init(server: String, root: ExternalRoot, title: String? = nil) {
         self.server = server; self.root = root; self.title = title
@@ -368,7 +543,7 @@ struct ServerLibraryView: View {
     }
 
     var body: some View {
-        ServerFrame(title: title ?? root.title) { m in
+        ServerFrame(title: title ?? root.title, refresh: { await reload() }) { m in
             if feed.isEmpty, let e = feed.failed {
                 ServerProblem(error: e, server: server) { Task { await feed.retry() } }
             } else if feed.isEmpty, feed.done {
@@ -390,15 +565,16 @@ struct ServerLibraryView: View {
         .toolbar {
             // 合集照服务器排好的先后，不换、不筛
             if !root.sorts(on: ExternalStore.shared.server(server)).isEmpty {
+                // 随便一部，照着筛的条件
+                if !loose, !root.isClips {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ServerDiceButton(dice: dice) { dice.roll(server) { [filter = choice.filter] in try await ExternalStore.shared.surprise(server, root, filter) } }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) { menu }
             }
         }
-        .navigationDestination(item: $rolled) { r in RouteView(route: r).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
-        .alert(unlucky?.title ?? "", isPresented: Binding(get: { unlucky != nil }, set: { if !$0 { unlucky = nil } }), presenting: unlucky) { _ in
-            Button(L("好"), role: .cancel) {}
-        } message: { u in
-            Text(u.message)
-        }
+        .modifier(ServerDiceResult(dice: dice))
         .onChange(of: choice) { _, now in
             ServerMemory.shared.keep(now, server, root)
             feed = ServerFeed(.library(server: server, root: root, sort: now.sort, filter: now.filter, reversed: now.reversed))
@@ -406,6 +582,14 @@ struct ServerLibraryView: View {
         // 第一页（退回来时已经有的不再取）；后面几页由网格翻到底时取
         .task(id: choice) { if feed.isWaiting { await feed.more() } }
         .listens(toServer: server)
+    }
+
+    /// 往下拉：从头一页重问，看到哪儿了也问一声。十秒里连着拉的不再问
+    private func reload() async {
+        guard Date().timeIntervalSince(pulled) > 10 else { return }
+        pulled = Date()
+        ExternalStore.shared.pullStates(least: 10, only: server)
+        await feed.renew()
     }
 
     // MARK: 排序、筛选
@@ -443,10 +627,6 @@ struct ServerLibraryView: View {
                     if !loose { years }
                 }
             }
-            if !loose, !root.isClips {
-                Button(L("随机"), systemImage: "shuffle", action: roll)
-                    .disabled(rolling)
-            }
             if !choice.filter.isEmpty {
                 Button(L("清除筛选"), systemImage: "xmark") { choice.filter = ExternalFilter() }
             }
@@ -458,26 +638,6 @@ struct ServerLibraryView: View {
         .accessibilityLabel(L("排序和筛选"))
         .accessibilityValue(choice.filter.isEmpty ? choice.sort.title : L("已筛选"))
         .accessibilityIdentifier("server-sort")
-    }
-
-    /// 随便一部，照着筛的条件，直接打开
-    private func roll() {
-        guard !rolling else { return }
-        rolling = true
-        Haptics.selection()
-        Task {
-            defer { rolling = false }
-            do {
-                switch try await ExternalStore.shared.surprise(server, root, choice.filter) {
-                case .movie(let v)?: rolled = .movie(v)
-                case .series(let s)?: rolled = .series(s)
-                case nil: unlucky = (L("没有影片"), "")
-                }
-            } catch {
-                let e = ExternalStore.plain(error)
-                if e != .cancelled { unlucky = (L("无法载入"), ExternalStore.shared.message(e, server)) }
-            }
-        }
     }
 
     private var loose: Bool { ExternalStore.shared.server(server)?.loose == true }

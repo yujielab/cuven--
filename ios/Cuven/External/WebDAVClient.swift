@@ -326,6 +326,9 @@ struct WebDAVClient: Sendable {
 
     // MARK: 整棵收成清单
 
+    /// 头一次收：读了这么多秒还没完，先把手上的交出来（测试里改小）
+    nonisolated(unsafe) static var lead = 5.0
+
     /// 要列的一个文件夹
     private struct Stop: Sendable {
         var place: Place
@@ -347,8 +350,10 @@ struct WebDAVClient: Sendable {
 
     /// 从 roots（空的 = base）往下收。一次最多三个请求（本机的文件夹一个：硬盘来回找更慢）；一层一层来，结果和哪个请求先回来无关。
     /// 中间有文件夹没列成：上次在它下面的照旧留着，这份不给凭据（stamp），下次整份重来。
-    /// 选中的文件夹自己列不成、或者中途连不上了：抛错，上次那份由调用方留着用
-    func catalog(roots: [ExternalRoot], previous: ExternalCatalog?, progress: (@Sendable (Double) -> Void)?) async throws -> ExternalCatalog {
+    /// 选中的文件夹自己列不成、或者中途连不上了：抛错，上次那份由调用方留着用。
+    /// partial：还没收完就先交出来的（头一次收才给）：等过 lead 秒，往后每次等到三倍那么久，最多四次。每交一次整个片库要重算
+    func catalog(roots: [ExternalRoot], previous: ExternalCatalog?, progress: (@Sendable (Double) -> Void)?,
+                 partial: (@Sendable (ExternalCatalog) -> Void)? = nil) async throws -> ExternalCatalog {
         var tops: [Place] = []
         for p in (roots.isEmpty ? [home] : roots.map { place($0.id) }).sorted(by: { $0.path.utf8.count < $1.path.utf8.count })
         where !tops.contains(where: { $0.path == p.path || $0.path == "/" || p.path.hasPrefix($0.path + "/") }) { tops.append(p) }
@@ -356,6 +361,15 @@ struct WebDAVClient: Sendable {
         var level = tops.map { Stop(place: $0, weight: 1 / Double(tops.count)) }
         var visited = Set(tops.map(\.path)), files: [Entry] = [], failed: Set<String> = []
         var truncated = false, listed = 0, done = 0.0, said = 0.0
+        let began = DispatchTime.now().uptimeNanoseconds
+        var due = Self.lead, handed = 0
+        /// 收了这么多的一份
+        func build(_ files: [Entry]) -> ExternalCatalog {
+            var (movies, shows) = ExternalNaming.build(files, roots: tops.map(\.path), picked: lister != nil), over = false
+            if movies.count > ExternalLimits.movies { over = true; movies = Self.newest(movies, ExternalLimits.movies) { ($0.bare != true && $0.clip != true, $0.added) } }
+            if shows.count > ExternalLimits.shows { over = true; shows = Self.newest(shows, ExternalLimits.shows) { ($0.bare != true, $0.added) } }
+            return ExternalCatalog(movies: movies, shows: shows, truncated: over, naming: ExternalNaming.version)
+        }
         while !level.isEmpty {
             if listed + level.count > ExternalLimits.folders {
                 level = Array(level.prefix(ExternalLimits.folders - listed))
@@ -383,6 +397,20 @@ struct WebDAVClient: Sendable {
                     }
                     if done - said >= 0.005 { said = min(done, 1); progress?(said * 0.98) }
                     if Task.isCancelled { throw ExternalError.cancelled }
+                    if let partial, previous == nil, handed < 4 {
+                        let past = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9
+                        if past >= due {
+                            // 一层里可能就是几百部：不等这一层列完
+                            let got = files + answers.flatMap { a -> [Entry] in if case .success(let f) = a { return f.files } else { return [] } }
+                            var c = build(got.sorted { $0.path < $1.path })
+                            if !c.movies.isEmpty || !c.shows.isEmpty {
+                                c.truncated = true
+                                partial(c)
+                                handed += 1
+                                due = past * 3
+                            }
+                        }
+                    }
                     if streak >= 6 {
                         for k in next..<max(next, stops.count) { answers[k] = r }
                         next = stops.count
@@ -423,12 +451,11 @@ struct WebDAVClient: Sendable {
             progress?(1)
             return previous
         }
-        var (movies, shows) = ExternalNaming.build(files, roots: tops.map(\.path))
+        var all = build(files)
         if Task.isCancelled { throw ExternalError.cancelled }
-        if movies.count > ExternalLimits.movies { truncated = true; movies = Self.newest(movies, ExternalLimits.movies) { $0.added } }
-        if shows.count > ExternalLimits.shows { truncated = true; shows = Self.newest(shows, ExternalLimits.shows) { $0.added } }
         progress?(1)
-        return ExternalCatalog(movies: movies, shows: shows, truncated: truncated, stamp: stamp)
+        (all.truncated, all.stamp) = (all.truncated || truncated, stamp)
+        return all
     }
 
     /// 列一个文件夹，挑出要的。连不上的隔一会儿再试一次（手机换网、NAS 的硬盘刚转起来）
@@ -498,9 +525,10 @@ struct WebDAVClient: Sendable {
         return ExternalPath.hash(s)
     }
 
-    /// 超了上限：留最近收进来的，次序不变
-    private static func newest<T>(_ l: [T], _ n: Int, _ added: (T) -> String?) -> [T] {
-        let keep = Set(l.indices.sorted { (added(l[$0]) ?? "", l.count - $0) > (added(l[$1]) ?? "", l.count - $1) }.prefix(n))
+    /// 超了上限：先留有片名的，再留最近收进来的，次序不变。自己拍的几千段不把片子挤出去
+    static func newest<T>(_ l: [T], _ n: Int, _ rank: (T) -> (named: Bool, added: String?)) -> [T] {
+        let marks = l.map(rank)
+        let keep = Set(l.indices.sorted { a, b in (marks[a].named ? 1 : 0, marks[a].added ?? "", b) > (marks[b].named ? 1 : 0, marks[b].added ?? "", a) }.prefix(n))
         return l.indices.filter { keep.contains($0) }.map { l[$0] }
     }
 

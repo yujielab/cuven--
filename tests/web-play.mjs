@@ -193,7 +193,7 @@ if (pw) {
         sessionStorage.setItem('__in', '1');
         localStorage.setItem('cuven_login', '1');
         localStorage.setItem('cuven_login_ts', String(Date.now()));
-        localStorage.setItem('cuven_privacy_consent_v1', JSON.stringify({ v: '2026-07-18', ts: Date.now() }));
+        localStorage.setItem('cuven_privacy_consent_v1', JSON.stringify({ v: '2026-12-25', ts: Date.now() }));
         localStorage.setItem('cuven_edge_v1', JSON.stringify({ host: edge || 'stream.cuven.online', ts: Date.now() }));
         for (const k in seed) localStorage.setItem(k, JSON.stringify(seed[k]));
       }

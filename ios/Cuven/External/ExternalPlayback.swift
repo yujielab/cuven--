@@ -23,6 +23,8 @@ final class ExternalPlayback {
         var converted: Bool
         /// 下载在本机的那一份
         var local = false
+        /// 有翻成中文的那条字幕（ExternalGloss）：播放器自己少往前要一点，字幕晚些来要，等得到定稿
+        var glossed = false
     }
 
     @MainActor
@@ -105,7 +107,7 @@ final class ExternalPlayback {
     /// 影片的内容还在网上，正请系统下到这台设备（true）；下完了、不等了（false）
     var onFetching: ((String, Bool) -> Void)?
 
-    /// 哪台服务器、哪条线路，在哪个网络上一秒只来得了几个字节（ease）。两小时里再放那上面的大片子，一打开就请它压小，不用又卡三回
+    /// 哪台服务器、哪条线路，在哪个网络上一秒只来得了几个字节（ease）。二十分钟里再放那上面的大片子，一打开就请它压小，不用又卡三回；网好了就忘掉（isBack）
     private var slow: (server: String, base: String, net: String?, pace: Double, at: Date)?
     /// 那台服务器答应压的一份，等播放器重新打开时来拿
     private var granted: (path: String, cap: Int, master: URL, at: Date)?
@@ -142,7 +144,10 @@ final class ExternalPlayback {
     }
 
     /// 没有网也还有的放：手上往前读着的还够一阵
-    func hasReserve(_ path: String) -> Bool { followed?.path == path && ((followed?.reel as? ExternalReel)?.ahead.reserve ?? 0) > 20 }
+    func hasReserve(_ path: String) -> Bool { reserve(path) ?? 0 > 20 }
+
+    /// 往前多读着、存在本机的还有几秒（播放器自己缓冲的在外）。没在放、不多存的是 nil
+    func reserve(_ path: String) -> Double? { followed?.path == path ? (followed?.reel as? ExternalReel)?.ahead.reserve : nil }
 
     // MARK: 打开
 
@@ -167,7 +172,7 @@ final class ExternalPlayback {
         guard let port = await PrecacheServer.shared.start(), let url = URL(string: "http://127.0.0.1:\(port)/e/\(s.token)/\(s.entry)") else {
             throw URLError(.cannotLoadFromNetwork)
         }
-        return Ready(url: url, isHLS: s.isHLS, video: s.video, converted: s.converted, local: s.opened.stream.url?.isFileURL == true)
+        return Ready(url: url, isHLS: s.isHLS, video: s.video, converted: s.converted, local: s.opened.stream.url?.isFileURL == true, glossed: (s.reel as? ExternalReel)?.gloss != nil)
     }
 
     /// 先打开着的、关了还留着的，这会儿里出了门、换了线路：手上还是原来那条，多半不通了，等它一次次超时要好久。
@@ -195,11 +200,11 @@ final class ExternalPlayback {
 
     /// 在详情页上停了一下：把「播放」要放的那一份先打开好（问地址、读文件头、建索引、找字幕），点下去直接开播。
     /// 只读几百 KB，也不跟服务器说在放。一次只留一份，换一部就收掉上一部；页面离开时还没开好的停下。
-    /// 这几种不做：按流量计费、开了低数据模式；正在放着、正在打开别的；朋友分享来的（流量算在云端）；下载好了的（本来就快）；
+    /// 蜂窝、个人热点上只备 MKV（makesEarly）。这几种不做：开了低数据模式；正在放着、正在打开别的；朋友分享来的（流量算在云端）；下载好了的（本来就快）；
     /// Plex 的（先问让不让放，就占着它的带宽了）；服务器自己还没探过的（.strm：一问播放信息，它就要去把整个文件探一遍）、刚说过太忙的；要它转码的、要引擎先试解一段的（见 make）
     func ready(_ path: String, name: String) async {
         guard reporting == nil, opening.isEmpty, early?.path != path, !sessions.contains(where: { $0.path == path }),
-              let net = NetworkAuto.shared.currentPath, net.online, !net.metered, !net.constrained,
+              let net = NetworkAuto.shared.currentPath, net.online, !net.constrained,
               let s = ExternalStore.shared.server(ExternalPath.server(of: path)), s.kind != .plex, !ExternalShare.shared.isBorrowed(path), ExternalStore.shared.isProbed(path),
               ExternalBusy.recent(ExternalBusy.origin(s.base)) == nil, await ExternalStore.shared.kept(path) == nil, !Task.isCancelled else { return }
         early?.job.cancel()
@@ -208,6 +213,11 @@ final class ExternalPlayback {
         early = e
         _ = await withTaskCancellationHandler { try? await e.job.value } onCancel: { Task { @MainActor in if !e.wanted { e.job.cancel() } } }
         if early === e { early = nil }
+    }
+
+    /// 先备哪几种：本机直接换封装的、原样放的。按流量计费的网上只有 MKV：它的索引几百 KB；MP4 的文件头长片有好几 MB，不看就白下了
+    private static func makesEarly(_ container: String, metered: Bool) -> Bool {
+        (metered ? ["mkv", "webm"] : ["mkv", "webm", "mp4", "m4v", "mov"]).contains(container.lowercased())
     }
 
     /// 点下去的正是先打开着的那一份，还差一点：等它开完。没开成是 nil，照平常再开一遍
@@ -274,7 +284,7 @@ final class ExternalPlayback {
             opened = try await ExternalShare.shared.open(path, name: name)
             if let warm { _ = await ExternalOnline.value(of: warm, within: 3) }
         }
-        if ahead, opened.stream.isList || opened.stream.url == nil || !["mkv", "webm", "mp4", "m4v", "mov"].contains(opened.stream.container.lowercased())
+        if ahead, opened.stream.isList || opened.stream.url == nil || !Self.makesEarly(opened.stream.container, metered: NetworkAuto.shared.currentPath?.metered == true)
             || cap(path, opened.stream) != nil { throw ExternalError.cancelled }
         // 网速撑不住原画的：服务器刚答应压的那一份，或者这条线路刚才就撑不住这么大的
         var eased: URL?
@@ -292,6 +302,8 @@ final class ExternalPlayback {
         let online = opened.stream.subtitles.contains { $0.isOnline } || ExternalMore.shared.isExtra(path) || NetworkAuto.shared.currentPath?.online == false ? nil : ExternalStore.shared.online(path, opened)
         if kept != nil { online?.patience = 1.5 }
         if let online { ExternalNotes.recall(path, opened, online) }
+        // 是综艺的，没有中文字幕就翻。和打开文件同时问，谁也不等谁
+        let glossing = Task { await ExternalStore.shared.gloss(path, opened, name: name) }
         if eased != nil {
             Perf.log("external: asking the server for \(opened.stream.cap ?? 0) bps")
         } else if !convert, opened.stream.isList, let list = opened.stream.url {
@@ -300,14 +312,14 @@ final class ExternalPlayback {
                 async let found = online?.lines(nil) ?? []
                 let relay = ExternalRelay(http: opened.http, master: list, headers: opened.stream.headers, token: token, single: false,
                                           subtitles: ExternalSubtitles.add(await found, from: online, to: await beside, inside: []), duration: opened.stream.duration,
-                                          chapters: opened.stream.chapters, list: true)
+                                          chapters: opened.stream.chapters, list: true, gloss: await ExternalGloss.take(glossing, online, duration: opened.stream.duration ?? 0, within: 1))
                 return try await keep(Session(key: key, path: path, token: token, reel: relay, entry: "master.m3u8", isHLS: true, video: nil, converted: false, opened: opened), mine, t0)
             }
             guard await opened.stream.converts() else { throw ExternalError.unreachable }
             Perf.log("external: the playlist can't be read, asking the server to convert")
         } else if !convert, opened.stream.url != nil {
             do {
-                film = try await Self.read(path, opened, online)
+                film = try await Self.read(path, opened, online, glossing)
             } catch let e as ExternalError {
                 // 真的给转才算：不给的，说的是本机放不了
                 guard !ahead, case .unsupported(let why) = e, await opened.stream.converts() else { throw e }
@@ -332,7 +344,8 @@ final class ExternalPlayback {
             async let found = online?.lines(nil) ?? []
             let relay = ExternalRelay(http: opened.http, master: master, headers: opened.stream.access, token: token, single: AVPlayer.eligibleForHDRPlayback,
                                       subtitles: ExternalSubtitles.add(await found, from: online, to: await beside, inside: []), duration: opened.stream.duration,
-                                      chapters: opened.stream.chapters, sounds: opened.client == nil ? [] : opened.stream.sounds, sound: EmbyClient.sound(in: master))
+                                      chapters: opened.stream.chapters, sounds: opened.client == nil ? [] : opened.stream.sounds, sound: EmbyClient.sound(in: master),
+                                      gloss: await ExternalGloss.take(glossing, online, duration: opened.stream.duration ?? 0, within: 1))
             listen(relay, path)
             s = Session(key: key, path: path, token: token, reel: relay, entry: "master.m3u8", isHLS: true, video: nil, converted: true, opened: opened)
         }
@@ -345,6 +358,7 @@ final class ExternalPlayback {
             throw ExternalError.cancelled
         }
         Perf.log("external: \(s.opened.stream.url?.isFileURL == true ? "downloaded, " : "")\(s.converted ? "server conversion" : s.isHLS ? "repackaged" : "original") ready in \(Perf.ms(since: t0)) ms\(s.video.map { " (\($0.summary))" } ?? "")")
+        // 详情页上先打开着的不先翻：额度是大家的，不为没点播放的花
         if ahead { s.unseen = (film, Date().timeIntervalSince(t0)) }
         else if s.opened.stream.url?.isFileURL != true { ExternalCloud.shared.played(s.path, s.opened.stream, film, since: t0) }
         PrecacheServer.shared.mount(s.reel, token: s.token)
@@ -424,9 +438,16 @@ final class ExternalPlayback {
     /// looked：HDR 的要看过它压出来颜色对才算
     private func cap(_ path: String, _ f: ExternalStream, looked: Bool = true) -> Int? {
         guard ExternalEase.isOn, f.convert != nil, let slow, !weak.contains(slow.server), ExternalPath.server(of: path) == slow.server, let server = ExternalStore.shared.server(slow.server), server.kind.isMediaServer,
-              server.base == slow.base, ExternalStore.shared.trips.net == slow.net, Date().timeIntervalSince(slow.at) < 7200, !ExternalShare.shared.isBorrowed(path),
+              server.base == slow.base, ExternalStore.shared.trips.net == slow.net, Date().timeIntervalSince(slow.at) < 1200, !ExternalShare.shared.isBorrowed(path),
               !looked || f.hdr == false || shades[Self.shade(slow.server, f)] == true, let need = f.need else { return nil }
         return ExternalEase.cap(need: need, pace: slow.pace)
+    }
+
+    /// 压小的那一份放着，网已经够放原画了：手上这一部不动，下一部照原画开
+    private func noticeSpeed(_ s: Session) {
+        guard slow != nil, s.opened.stream.cap != nil, let need = s.opened.stream.whole, let pace = (s.reel as? ExternalRelay)?.pace, ExternalEase.isBack(need: need, pace: pace) else { return }
+        slow = nil
+        Perf.log("external: fast enough again (\(Int(pace / 1000)) KB/s), the next one plays as it is")
     }
 
     // MARK: 换音轨（服务器转码的）
@@ -453,7 +474,7 @@ final class ExternalPlayback {
         opened.stream.transcode = master
         let token = PrecacheServer.newToken()
         let next = ExternalRelay(http: opened.http, master: master, headers: opened.stream.access, token: token, single: AVPlayer.eligibleForHDRPlayback,
-                                 duration: opened.stream.duration, chapters: relay.marks, sounds: relay.voices, sound: sound, texts: relay.lend())
+                                 duration: opened.stream.duration, chapters: relay.marks, sounds: relay.voices, sound: sound, texts: relay.lend(), glossed: relay.gloss)
         listen(next, path)
         let s = Session(key: old.key, path: path, token: token, reel: next, entry: old.entry, isHLS: true, video: nil, converted: true, opened: opened)
         (s.position, s.paused, s.length, s.began, s.client) = (position, old.paused, old.length, old.began, client)
@@ -576,6 +597,7 @@ final class ExternalPlayback {
         if ExternalMore.shared.isExtra(path) { return }
         guard let s, position.isFinite, position >= 0 else { return }
         s.used = Date()
+        noticeSpeed(s)
         if let end = s.over {
             if position >= end - 2 { return }
             s.over = nil
@@ -677,10 +699,10 @@ final class ExternalPlayback {
         return String(decoding: d.prefix(64), as: UTF8.self).contains("#EXTM3U")
     }
 
-    private nonisolated static func read(_ path: String, _ o: ExternalStore.Opened, _ online: ExternalOnline?) async throws -> ExternalFilm {
+    private nonisolated static func read(_ path: String, _ o: ExternalStore.Opened, _ online: ExternalOnline?, _ gloss: Task<ExternalGloss.Setup?, Never>) async throws -> ExternalFilm {
         // 放过的 MKV：索引在本机，服务器说的大小也没变，不再为了知道多大、是什么去读一遍文件头
         let known = o.stream.size.flatMap { ExternalIndexCache.known(path, size: $0, modified: o.file.modified) }
-        return try await ExternalFilm.open(path, o.stream, files: o.stream.item == nil, http: o.http, transcoding: RemuxAudio.isAvailable, online: online, known: known,
+        return try await ExternalFilm.open(path, o.stream, files: o.stream.item == nil, http: o.http, transcoding: RemuxAudio.isAvailable, online: online, gloss: gloss, known: known,
                                            heads: ExternalIndexCache.heads(path, modified: o.file.modified),
                                            changed: { ExternalIndexCache.forget(path, size: $0, modified: o.file.modified) }) { file in
             try await ExternalIndexCache.disc(path, file, modified: o.file.modified, lasting: o.stream.duration)

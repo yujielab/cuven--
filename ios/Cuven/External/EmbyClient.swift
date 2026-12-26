@@ -210,7 +210,7 @@ struct EmbyClient: Sendable {
             var asked: Double?
             do {
                 let (d, res) = try await send(r, limit: limit)
-                guard let e = Self.isChallenge(res) ? .challenged : Self.problem(res.statusCode) else { return (d, res) }
+                guard let e = Self.isChallenge(res) ? .challenged : res.statusCode == 403 && Self.isBarred(String(decoding: d.prefix(600), as: UTF8.self)) ? .blocked : Self.problem(res.statusCode) else { return (d, res) }
                 asked = res.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
                 throw e
             } catch let e as ExternalError {

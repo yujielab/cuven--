@@ -50,12 +50,12 @@ struct HomeView: View {
                 }
                 .scrollIndicators(.hidden)
                 .modifier(OfflineWatch(gate: offline, edge: fullHeight * 0.5))
-                .background(Theme.bg)
+                .pageGround()
                 // 头图从屏幕最上沿、连同侧边那一列一起铺满（F6、S19）
                 .ignoresSafeArea(edges: [.top, .horizontal])
                 .settledRefreshable { await model.refreshAll(pulled: true) }
             }
-            .background(Theme.bg)
+            .pageGround()
             .toolbar(.hidden, for: .navigationBar)
         }
         .sheet(isPresented: $pairScanning) { PairScanSheet().environment(account).environment(\.colorScheme, .light) }
@@ -154,7 +154,7 @@ struct HomeView: View {
         }
     }
 
-    /// 自己的媒体服务器最新加入的，一台一排（用户要求 2026-12-23），点进去是它的页面。
+    /// 自己的媒体服务器、文件夹最新加入的，一台一排（用户要求 2026-12-23），点进去是它的页面。
     /// 标题不写服务器的名字（用户要求 2026-12-23，真机截图：改成「第三方 Library」），有几台的从第二台起编号
     @ViewBuilder
     private func serverShelves(_ m: DSMetrics) -> some View {
@@ -506,8 +506,8 @@ private struct HomeContinueMenu: ViewModifier {
         if let sp = entry.seriesPath, let s = model.season(path: sp) {
             content.contextMenu {
                 // 正看着的这一集，能叫电视、iPad 接着放
-                RemoteMenuItem(path: entry.path, title: episode) { PlayerCoordinator.shared.resume(entry, model: model) }
-                SeriesMenuItems(series: s, detail: opens ? .series(s) : nil)
+                RemoteMenuItem(path: entry.path, title: episode, series: sp, episode: entry.episode) { PlayerCoordinator.shared.resume(entry, model: model) }
+                SeriesMenuItems(series: s, detail: opens ? .series(s) : nil, remote: false)
             }
         } else if entry.seriesPath == nil, let v = model.video(path: entry.path) {
             content.contextMenu { MovieMenuItems(video: v, detail: opens ? .movie(v) : nil) }
@@ -591,7 +591,9 @@ struct RouteView: View {
         case .shortWatch(let t): ShortWatchView(target: t)
         case .shortPlatform(let id): ShortPlatformView(platformID: id)
         // 自己的媒体服务器（用户要求 2026-12-23；ServerViews.swift）
-        case .server(let id): ServerView(id: id)
+        case .server(let id):
+            // 文件夹、WebDAV 没有库可分，不去问服务器
+            if ExternalStore.shared.server(id)?.kind.isMediaServer == false { ServerPlaceView(id: id) } else { ServerView(id: id) }
         case .serverLibrary(let id, let root): ServerLibraryView(server: id, root: root)
         }
     }

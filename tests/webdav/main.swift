@@ -91,8 +91,9 @@ func lines(_ m: [ExternalMovie], _ s: [ExternalShow]) -> [String] {
 /// 写给片库接口的文件名：交给 webdav.mjs，拿 Worker 真的那段代码读一遍
 func dump(_ movies: [ExternalMovie], _ shows: [ExternalShow]) {
     func line(_ o: [String: Any]) { if let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) { print("NAME\t" + String(decoding: d, as: UTF8.self)) } }
-    for m in movies { for f in m.files { line(["name": f.name, "title": m.title, "original": m.original ?? "", "year": m.year.map(String.init) ?? "", "tv": false]) } }
-    for s in shows { for n in s.seasons { for e in n.episodes.prefix(3) { line(["name": e.file.name, "title": s.title, "original": s.original ?? "", "year": s.year.map(String.init) ?? "", "tv": true]) } } }
+    for m in movies { for (n, f) in m.files.enumerated() { line(["name": f.name, "title": m.title, "original": m.original ?? "", "year": m.year.map(String.init) ?? "", "tv": false, "first": n == 0, "bare": m.bare == true]) } }
+    // 看不出是片子的（bare）不拿去问
+    for s in shows where s.bare != true { for n in s.seasons { for e in n.episodes.prefix(3) { line(["name": e.file.name, "title": s.title, "original": s.original ?? "", "year": s.year.map(String.init) ?? "", "tv": true]) } } }
 }
 
 /// 哪份清单都得守的规矩
@@ -373,6 +374,13 @@ final class Steps: @unchecked Sendable {
     var all: [Double] { lock.lock(); defer { lock.unlock() }; return l }
 }
 
+final class Parts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var l: [ExternalCatalog] = []
+    func add(_ c: ExternalCatalog) { lock.lock(); l.append(c); lock.unlock() }
+    var all: [ExternalCatalog] { lock.lock(); defer { lock.unlock() }; return l }
+}
+
 func requests() async {
     // check：各种状态换成哪种错
     for (code, want) in [(401, .signIn), (403, .forbidden), (404, .notFound), (405, .notServer), (501, .notServer), (400, .notServer), (500, .server(500)), (502, .server(502)), (301, .notServer)] as [(Int, ExternalError)] {
@@ -534,6 +542,21 @@ func catalogs() async {
     same((try? await client(wide).catalog(roots: [], previous: nil, progress: nil))?.movies.count, 40, "没选文件夹：从地址里的那一层收")
     same(wide.peak, 3, "同时三个请求")
 
+    // 头一次收得慢：先交出来几份，最多四份，越交越多；重读的、收得快的不交
+    let long = Fake((0..<60).map { "/dav/片\($0) (2020)/x.mkv" }), parts = Parts()
+    long.wait = 0.02
+    WebDAVClient.lead = 0
+    let whole = try? await client(long).catalog(roots: [], previous: nil, progress: nil) { parts.add($0) }
+    let got = parts.all.map(\.movies.count)
+    ok((2...4).contains(got.count) && got == got.sorted() && got.first! < 60 && parts.all.allSatisfy { $0.truncated && $0.stamp == nil }, "先交出来的几份：没收全、没有凭据", got)
+    ok(whole?.movies.count == 60 && whole?.truncated == false && whole?.stamp != nil, "最后还是整份")
+    ok(whole.map { w in parts.all.allSatisfy { p in Set(p.movies.map(\.key)).isSubset(of: Set(w.movies.map(\.key))) } } == true, "先出来的那几部编号不变")
+    _ = try? await client(long).catalog(roots: [], previous: whole, progress: nil) { parts.add($0) }
+    same(parts.all.count, got.count, "重读的不交")
+    WebDAVClient.lead = 5
+    _ = try? await client(long).catalog(roots: [], previous: nil, progress: nil) { parts.add($0) }
+    same(parts.all.count, got.count, "收得快的不交")
+
     // 取消
     let slow = Fake((0..<300).map { "/dav/片\($0) (2020)/x.mkv" })
     slow.wait = 0.01
@@ -623,6 +646,149 @@ func rules() {
     same(ExternalNaming.build([file("/dav/A.2020.mkv", 5)], roots: ["/dav"], minimumSize: 0).movies.count, 1, "minimumSize 能改")
     ok(build([]).0.isEmpty && build([]).1.isEmpty && build([file("/dav/x.srt")]).0.isEmpty, "没有影片")
 
+    // 没有片名的：手机、相机自己起的名字，拿文件名、文件夹名顶上的。在手机上照样看得到，只是不拿去认（ExternalStore.wanted）
+    for n in ["IMG_0001.MOV", "IMG_E0001.MOV", "img_1234.mp4", "IMG-20240101-WA0001.mp4", "DSC01234.MP4", "DSC_0001.MOV", "_DSC0001.MOV", "DSCN1234.AVI", "MVI_1234.MP4", "GOPR1234.MP4", "GX010001.MP4",
+              "DJI_20240101120000_0001_D.MP4", "dji_fly_20240101_120000_1_1700000000000_video.mp4", "dji_mimo_20240101_120000_0_1700000000000_video.mp4", "VID_20240101_120000.mp4", "SVID_20240101_120000_1.mp4",
+              "PXL_20240103_120000123.mp4", "WIN_20240101_12_00_00_Pro.mp4", "C0001.MP4", "20240101_C0001.MP4", "P1012345.MP4", "00001.MTS", "SAM_0001.MP4",
+              "RPReplay_Final1700000000.mp4", "ScreenRecording_01-01-2024 12-00-00_1.mov", "Screen Recording 2024-01-01 at 12.00.00.mov", "Screen_Recording_20240101-120000_App.mp4", "screen-20240101-120000.mp4",
+              "Screenrecorder-2024-01-01-12-00-00-000.mp4", "录屏2024-01-01 12.00.00.mov", "螢幕錄製 2024-01-01 12.00.00.mov", "画面収録 2024-01-01 12.00.00.mov", "화면 기록 2024-01-01 12.00.00.mov",
+              "WhatsApp Video 2024-01-01 at 12.00.00.mp4", "VIDEO-2024-01-01-12-00-00.mp4", "video_2024-01-01_12-00-00.mp4", "signal-2024-01-01-12-00-00-000.mp4", "WeChat_20240101120000.mp4", "InShot_20240101_120000000.mp4",
+              "mmexport1700000000000.mp4", "wx_camera_1700000000000.mp4", "微信视频20240101120000.mp4", "QQ录屏20240101120000.mp4", "QQ视频20240101120000.mp4", "lv_0_20230506123456.mp4", "lv_7300000000000000000_20230506123456.mp4",
+              "trim.B2F4C1D0-1234-4ABC-9DEF-0123456789AB.MOV", "FullSizeRender.mov", "100_0001.MOV", "100-0001.MOV", "PA150123.MOV", "L1000123.MP4", "R0010001.MP4", "IMGP1234.MOV", "CAM00001.mp4", "VIDEO0001.mp4", "C0001(1).MP4", "P1012345 2.MP4",
+              "A001_01011200_C001.mov", "A001C001_240101AB_CANON.MP4", "V_20180101_120000.mp4", "PRO_VID_20240101_120000_00_001.mp4", "dji_export_20240101_120000_1700000000000.mp4", "LINE_MOVIE_1700000000000.mp4", "KakaoTalk_Video_2024-01-01-12-00-00.mp4",
+              "REC_0001.MP4", "RecM01_20240101_120000_120030_6D28808.mp4", "GMT20240101-120000_Recording.mp4", "NO20240101-120000-000001F.MP4", "XRecorder_Edited_01012024_120000.mp4", "VID_20240101_120000_4K.mp4", "IMG_1234 副本.MOV",
+              "Screen Recording 2024-01-01 at 12.00.00.mkv", "Replay 2024-01-01 12-00-00.mkv",
+              "REC_2026_03_06_07_25_52_F.MP4", "MAX_0001.MP4", "YDXJ0001.mp4", "Video 001.mp4", "甲公司并购会-20240101_120000-会议录制.mp4", "Project Falcon (2024-01-01 at 12_00 GMT+8).mp4", "meeting_01.mp4", "门口-20240101-080000-1704067200.mp4"] {
+        ok(ExternalNaming.isCamera(n), "设备起的名字：\(n)")
+    }
+    for n in ["沙丘.2021.mkv", "1917.mkv", "300.mkv", "2012.mkv", "20230506.mp4", "2023-05-06.mp4", "2024-01-01 1080p.mkv", "IMG.2024.1080p.mkv", "00001.m2ts", "庆余年 第01集.mp4", "S01E01.mkv", "[05].mkv", "P2.mkv",
+              "Record.Store.Day.2010.mkv", "宝宝生日.mp4", "视频 1.mp4", "Movie 43.mkv", "C4.mkv", "movie.mkv", "Sam_2017.mkv", "Win.Win.2011.mp4", "Video.Nasty.2025.S01E01.mp4", "Screen.Two.1985.mp4", "Recorder.2019.mp4",
+              "20230506_104530_CCTV8_狂飙.ts", "20230506_104530.ts", "3f2a9c0d1e2b3a4c5d6e7f8091a2b3c4.mkv", "Rec 2007.mp4", "V.2009.S01E01.mp4", "Line.of.Duty.S01E01.mp4", "Vid.2016.mkv", "Video.2023.1080p.mp4", "Clip.2020.mp4", "P1.mp4", "遵义会议.1960.mkv", "Max.2015.mkv", "Meeting.Point.2010.mkv"] {
+        ok(!ExternalNaming.isCamera(n), "不是设备起的名字：\(n)")
+    }
+    typealias Auto = ExternalNaming.Auto
+    for (n, want) in [("20240103_120000.mp4", .time), ("20240103_120000~2.mp4", .time), ("20240103_120000(0).mp4", .time), ("20240103_120000 - 副本.mp4", .time), ("20240103_120000_4K.mp4", .time), ("2024-01-01 12.00.00.mov", .time), ("2024-01-01 12-00-00.mkv", .time),
+                      ("2024年1月1日 12.00.00.mp4", .time), ("20240101_120000_NF.mp4", .time), ("2024-01-01_12-00-00-front.mp4", .time), ("2024_0101_120000_001.MP4", .time), ("20140501120000.MTS", .time),
+                      ("1700000000000.mp4", .code), ("5_6123456789012345678.mp4", .code), ("Untitled 2.mov", .code), ("未命名.mp4", .code), ("2021-05-06_B2F4C1D0-1234-4ABC-9DEF-0123456789AB-main.mp4", .code), ("61547859785__8F0E1B62-7C8F-4AB5-B47D-4F4A9B7F6E0C.MOV", .code), ("7176211850_7888EEFC-4DF8-4B71-8C24-C9AA0B7FFD92.MOV", .code),
+                      ("序列 01.mp4", .code), ("1月1日.mp4", .code), ("123456789.mp4", nil), ("Desktop 2024-01-01 12-00-00.mp4", .dated),
+                      ("狂飙 2023-05-06 19-30-00.ts", nil), ("20230506.mp4", nil), ("2023-05-06.mp4", nil), ("Sam_2017.1080p.BluRay.mp4", nil), ("S01E01.mkv", nil), ("张三婚礼.mp4", nil)] as [(String, Auto?)] {
+        same(ExternalNaming.auto(n, ExternalNaming.read(n).specs), want, "不是人起的名字：\(n)")
+    }
+    // 一长串数字的名字：不能一个算一秒（正则来回试）
+    let long = now()
+    for n in ["10000000_285183809845204_5264373925213466624_n.mp4", "20240101120000" + String(repeating: "_1", count: 60) + "_x.mp4", "20240101_120000" + String(repeating: "_", count: 200) + "x.mp4", String(repeating: "f", count: 200) + "g.mp4"] {
+        for _ in 0..<20 { _ = ExternalNaming.auto(n, []) }
+    }
+    ok(now() - long < 0.5, "一长串数字的名字也不卡", now() - long)
+    func asked(_ l: [String], roots: [String] = ["/dav"], picked: Bool = false) -> [String] {
+        let (m, s) = ExternalNaming.build(l.map { file($0.hasPrefix("/") ? $0 : "/dav/" + $0) }, roots: roots, picked: picked)
+        return (m.filter { $0.bare != true }.map(\.title) + s.filter { $0.bare != true }.map(\.title)).sorted()
+    }
+    let hex = "3f2a9c0d1e2b3a4c5d6e7f8091a2b3c4", uuid = "B2F4C1D0-1234-4ABC-9DEF-0123456789AB"
+    // 名字不出这台设备的
+    for (l, n) in [(["手机备份/IMG_0001.MOV", "手机备份/IMG_0002.MOV"], "手机里的一堆"), (["家庭/张三婚礼/IMG_0101.MOV", "家庭/张三婚礼/IMG_0102.MOV", "家庭/张三婚礼/IMG_E0102.MOV"], "编辑过的那一份混在里面"),
+                   (["家庭/张三婚礼/IMG_0101.MOV", "家庭/张三婚礼/IMG_0102.MOV", "家庭/张三婚礼/03.MOV"], "混着一个认不得的：过半是手机拍的就算"),
+                   (["DCIM/VID_20240101_120000.mp4", "DCIM/20240103_120000.mp4"], "安卓"), (["家庭/2019 日本旅行/IMG_0001.MOV"], "旅行的文件夹"), (["家庭/日本旅行 2019/20190501_120000.mp4"], "写着年份的旅行文件夹"),
+                   (["家庭/2024-01-01/IMG_0003.MOV"], "按日期分的"), (["宝宝相册/video_2024-01-01_12-00-00.mp4"], "聊天软件存下来的"), (["杂/\(uuid).mp4"], "一串编号的手机视频"), (["宝宝相册/1700000000000.mp4"], "一串数字的手机视频"),
+                   (["家庭/张三婚礼/2024-01-01 12-00-00.mkv"], "OBS 录屏"), (["家庭/张三婚礼 2024/\(uuid).MOV"], "iPhone 照片库的原件，文件夹写着年份"), (["备份/妈妈手术 2023/\(hex).mp4"], "微信电脑版存的"), (["家庭/张三婚礼/20240103_120000~2.mp4"], "安卓相册另存的"),
+                   ((1...10).map { "备份/张三婚礼/IMG_01\($0 + 10).MOV" } + ["备份/张三婚礼/output.mp4"], "一堆素材旁边一个成片"), ((1...10).map { "备份/张三婚礼 (2024)/IMG_01\($0 + 10).MOV" } + ["备份/张三婚礼 (2024)/正片.mp4"], "文件夹写得像片子，过半是素材"),
+                   ((1...3).map { "备份/妈妈手术/B2F4C1D0-1234-4ABC-9DEF-0123456789A\($0).MOV" } + ["备份/妈妈手术/video.mp4"], "三段原件并着一个 video"), (["备份/张三婚礼/IMG_0001.MOV", "备份/张三婚礼/第1集.mp4", "备份/张三婚礼/第2集.mp4"], "混着手机拍的几集"),
+                   (["家庭/张三婚礼/01.mp4", "家庭/张三婚礼/02.mp4"], "家里的，自己编了号"), (["家庭/宝宝成长/2024-05-01.mp4", "家庭/宝宝成长/2024-06-01.mp4"], "家里的，按日期"), (["相册/张三婚礼 (2024)/movie.mp4"], "相册里的"), (["家庭电影/张三婚礼/\(hex).mp4"], "「家庭电影」不是电影分类"),
+                   (["Home Movies/Smith Wedding/\(uuid).mp4", "DCIM/Smith Wedding/Untitled.mov"], "Home Movies、DCIM"), (["备份/张三婚礼/2024-01-01_12-00-00-front.mp4", "备份/张三婚礼/20240101_120000_NF.mp4"], "行车记录仪"),
+                   (["影片/小明婚禮/20240103_120000.mp4"], "繁体 Windows 的「影片」"), (["Movies/Smith Wedding/20240103_120000.mp4", "Movies/Smith Wedding/20240104_120000.mp4"], "Mac、安卓的 Movies"), (["影片/小明婚禮/\(hex).mp4"], "「影片」下面的编号"),
+                   (["备份/张三婚礼/61547859785__8F0E1B62-7C8F-4AB5-B47D-4F4A9B7F6E0C.MOV"], "在「信息」里拍的"), (["录像/张三婚礼 2024/Video.mov"], "苹果的 App 分享出来的"), (["录像/张三婚礼 (2024)/VN_20240101_120000.mp4", "录像/张三婚礼 (2024)/VN_20240102_120000.mp4"], "剪辑软件导出的，文件夹写着「(2024)」"),
+                   (["剪辑/张三婚礼 2024/序列 01.mp4"], "剪辑软件默认的名字"), (["surveillance/妈妈房间/妈妈房间-20240101-080000-1704067200.mp4"], "监控"),
+                   (["下载/\(hex).mkv"], "没有文件夹可听的一串编号"), (["家庭视频/20240101.mp4"], "只有日期的"), (["电影/movie.mkv"], "没说是什么片"), (["S01E01.mkv", "电视剧/S01E05.mkv"], "只写了集号、放在分类里")] {
+        same(asked(l), [], "名字不拿去认：" + n)
+    }
+    same(asked(["备份/张三婚礼/Desktop 2024-01-01 12-00-00.mp4", "备份/张三婚礼/Desktop 2024-01-02 12-00-00.mp4"]).filter { $0.contains("张三") }, [], "游戏录像：文件夹的名字不发")
+    // 中文后面常常跟着人名：撞了集号、分成两份的，外文那半截不能跟着出去
+    func each(_ names: [String], _ files: ClosedRange<Int>, _ path: (String, String) -> String) -> [String] { names.flatMap { n in files.map { path(n, $0 < 10 ? "0\($0)" : "\($0)") } } }
+    let people: [([String], String)] = [
+        (each(["John Smith", "Emma Brown"], 1...5) { "视频/婚礼 \($0)/\($1).mp4" }, "文件夹里写着人名的两份"),
+        (each(["Zhang San", "Li Si"], 1...5) { "录像/手术 \($0)/\($1).mp4" }, "拼音的人名"),
+        (["视频/生日 Emma.mp4", "视频/生日 Lucas.mp4"], "人名写在文件名里的"),
+        (each(["豆豆/2022", "豆豆/2023", "小宝/2022", "小宝/2023"], 1...3) { "\($0)/生日/\($1).mp4" }, "两个孩子、两年的生日"),
+        (["监控/客厅/2023-05-06/10-30-15.mp4", "监控/客厅/2023-05-06/10-40-15.mp4", "监控/客厅/2023-05-07/10-30-15.mp4"], "监控：只写着几点几分几秒"),
+        (["张三婚礼/10-30-15.mp4", "张三婚礼/10-40-15.mp4"], "文件只写着几点几分几秒"),
+        (["影片/三亚旅行 2022/20220506_191015.mp4", "影片/三亚旅行 2022/20220506_191115.mp4"], "放在「影片」里、手机起的名"),
+        (["家庭录像/2012 三亚/00001.MTS", "家庭录像/2012 三亚/00002.MTS"], "摄像机编的号"),
+        (["旅行/三亚/其他/IMG_0007.MOV", "旅行/三亚/IMG_0001.MOV"], "「其他」里手机拍的"),
+        (["张三婚礼/婚礼花絮.mp4"], "自己拍的花絮"),
+    ]
+    for (l, n) in people { same(asked(l), [], "名字不拿去认：" + n) }
+    same(asked(each(["阿里云盘", "夸克网盘"], 1...39) { "\($0)/狂飙/\($1).mp4" }), ["狂飙"], "两个网盘各存一份：还是那一部")
+    same(asked(each(["1983", "2003"], 1...5) { "资源/射雕英雄传 \($0)/\($1).mp4" }), ["射雕英雄传", "射雕英雄传"], "同名不同年的两版：各认各的")
+    // 片子照旧认
+    for (l, want, n) in [(["电影/流浪地球.mp4", "电影/沙丘 (2021)/movie.mkv", "电影/1917.mkv", "剧/庆余年/01.mp4", "剧/庆余年/02.mp4"], ["1917", "庆余年", "沙丘", "流浪地球"], "有片名的"),
+                         (["电影/沙丘 (2021)/沙丘.2021.2160p.mkv", "电影/沙丘 (2021)/IMG_0001.MOV"], ["沙丘"], "旁边混着一段手机拍的"),
+                         (["Dune.2021.2160p.UHD.BluRay.x265-GRP/\(hex).mkv"], ["Dune"], "下载工具改了名的"), (["沙丘 (2021)/\(uuid).mkv"], ["沙丘"], "一串编号，文件夹写着年份"), (["沙丘 (2021)/\(hex).mp4"], ["沙丘"], "mp4 也是"),
+                         (["The.Bear.S02E03.2160p.WEB-DL/\(hex).mkv"], ["The Bear"], "剧也是"), (["狂飙/20230506_104530.ts", "狂飙/20230507_104530.ts"], ["狂飙"], "录下来的电视节目"),
+                         (["剧/24/Season 1/S01E01.mkv", "剧/1883/Season 1/S01E01.mkv", "剧/9-1-1/S01E01.mkv"], ["1883", "24", "9-1-1"], "剧名就是几个数字：各是各的，不混成一部"), (["剧/Family/Season 1/S01E01.mkv"], ["Family"], "剧名像分类，下面按季分好了"),
+                         (["电影/Play.2011.1080p.BluRay.x264-GRP.mkv", "电影/Test.2014.1080p.mkv"], ["Play", "Test"], "片名像「没说是什么片」的词，写着年份"), (["电影/让子弹飞/\(hex).mp4", "电影/霸王别姬/1234567890.mp4"], ["让子弹飞", "霸王别姬"], "放在电影分类里、改成一串编号的"),
+                         (["剧/狂飙/20230506_104530.mp4", "剧/狂飙/20230507_104530.mp4"], ["狂飙"], "录下来又转成 mp4 的，放在剧集分类里"), (["录像/狂飙/20230506_104530.ts", "录像/狂飙/20230507_104530.ts"], ["狂飙"], "「录像」里是录下来的电视"),
+                         (["电影/家庭/小猪佩奇过大年 (2019)/movie.mkv"], ["小猪佩奇过大年"], "电影分类里的「家庭」是题材"), ((10...19).map { "宝宝/小猪佩奇/\($0 - 9 < 10 ? "0" : "")\($0 - 9).mp4" }, ["小猪佩奇"], "孩子看的动画：集数够多"),
+                         (["让子弹飞/让子弹飞.mp4", "让子弹飞/IMG_0001.MOV", "让子弹飞/IMG_0002.MOV", "让子弹飞/IMG_0003.MOV"], ["让子弹飞"], "文件自己写着片名的，旁边有多少手机拍的都认"),
+                         (["家庭/寻梦环游记 (2017)/Coco.2017.1080p.BluRay.x264-GRP.mkv", "family/影视/让子弹飞 (2010)/Let.the.Bullets.Fly.2010.1080p.BluRay.x264-GRP.mkv"], ["寻梦环游记", "让子弹飞"], "「家庭」是题材：文件名是发布名"),
+                         ((1...6).map { "家庭/长安二十四计/The.24.Strategies.of.Chang.An.S01E0\($0).2025.2160p.WEB-DL.mkv" }, ["长安二十四计"], "「家庭」下面还没更新完的剧"), ((1...7).map { "Documentaries/Travel/Long Way Round/Season 1/S01E0\($0).mkv" }, ["Long Way Round"], "纪录片里的 Travel"),
+                         (["手机/电影/让子弹飞 (2010)/movie.mkv"], ["让子弹飞"], "「手机」下面又分了「电影」"), (["家庭/帕丁顿熊 (2014)/movie.mkv"], ["帕丁顿熊"], "「家庭」下面的 mkv"), ((1...6).map { "亲子/布鲁伊/0\($0).mp4" }, ["布鲁伊"], "「亲子」下面只有几集的动画"),
+                         ((1...5).map { "动漫/日常/0\($0).mp4" }, ["日常"], "片名自己就是那几个词"), (["电影/手机/movie.mkv"], ["手机"], "《手机》"), ((1...7).map { "电视剧/手机/Season 1/S01E0\($0).mkv" }, ["手机"], "剧《手机》"),
+                         (["录像/狂飙/20230506_193000_CCTV8_狂飙.mp4", "录像/狂飙/20230507_193000_CCTV8_狂飙.mp4"], ["狂飙"], "录下来的，文件名里有剧名"), (["录像/狂飙/20230506_193000.mkv", "录像/狂飙/20230507_193000.mkv"], ["狂飙"], "录成 mkv 的"),
+                         (["Recordings/Saturday Night Live/Saturday Night Live 2023-05-06 23-30-00.mp4"], ["Saturday Night Live"], "录下来的，只有一份"), (["影视/让子弹飞 2010/\(hex).mp4"], ["让子弹飞"], "影视分类里、改成一串编号的"),
+                         (["宝宝生日.mp4"], ["宝宝生日"], "人自己起的名字当片名")] as [([String], [String], String)] {
+        same(asked(l), want, "照旧认：" + n)
+    }
+    // 日期后面的几点几分不是第几集：整点录的十天，十份都得在
+    for (l, title, n) in [((10...19).map { "录像/新闻联播/新闻联播 2023-05-\($0) 19-00-00.ts" }, "新闻联播", "整点录的"), ((28...30).map { "Recordings/The Simpsons/The Simpsons.2012-10-\($0).20-00.mkv" }, "The Simpsons", "写成 .20-00 的"),
+                          ((10...19).map { "录屏/2024-01-\($0) 12-00-00.mkv" }, "录屏", "OBS 录屏")] as [([String], String, String)] {
+        let (m, t) = ExternalNaming.build(l.map { file("/dav/" + $0) }, roots: ["/dav"])
+        same(m.reduce(0) { $0 + $1.files.count } + t.flatMap(\.seasons).reduce(0) { $0 + $1.episodes.count }, l.count, "一个不少：" + n)
+        ok(m.count > 1 || t.first?.title == title, "归在一起：" + n, m.map(\.title) + t.map(\.title))
+    }
+    same(ExternalNaming.read("2021-08-11 03-50-02.mkv").parsed.episode, nil, "03-50-02 不是第 2 集")
+    for (n, want) in [("新闻 2023-05-06 19-00.ts", "19:00"), ("新闻.2023.05.06.19.30.HDTV.ts", "19:30"), ("主播_2024-01-01_12-30-45_1080p60.mp4", "12:30:45"), ("20230506 1900 - CCTV1 - 新闻.ts", "19:00"), ("20230506_193015.mp4", "19:30:15"),
+                      ("奔跑吧 2023-05-06 - 01-02.mp4", nil), ("奔跑吧.2023.05.06.01-02.1080p.mp4", nil), ("奔跑吧.2023.05.06-12.mp4", nil), ("新闻 2023-05-06 1080p.ts", nil), ("快乐大本营 20101225 1000期.mp4", nil), ("20230506 2560.mp4", nil)] as [(String, String?)] {
+        same(ExternalNaming.read(n).clock, want, "几点几分：\(n)")
+    }
+    // 名字撞上的分开了以后：带着文件夹名字的不发，真剧照旧认
+    for (l, want, n) in [(["相册/2022/春节/01.mp4", "相册/2023/春节/01.mp4", "视频/张三/生日/01.mp4", "视频/李四/生日/01.mp4", "旅行/成都/第一天 01.mp4", "旅行/西藏/第一天 01.mp4"], [], "带着文件夹的名字"),
+                         (["剧集/宝贝/01.mkv", "家庭录像/宝贝/01.mp4"], ["宝贝"], "真剧和家里的文件夹同名"),
+                         (["视频/李小明满月 2022/腾讯会议_20240325094559.mp4", "视频/李小明满月 2022/2024-06-04_10-00-13-front.mp4"], [], "写着年份的家里文件夹，不是录下来的电影"),
+                         (["录像/张三婚礼 (2021)/20240101_120000.mp4"], [], "手机拍的，文件夹的年份早几年也不发"), (["录像/红高粱 (1988)/20210513_200000.mpg"], ["红高粱"], "电视上录下来的老片"),
+                         (["视频/成都旅行/01.mov", "视频/成都旅行/02.mov", "电影/张三婚礼/2024-01-01.mov"], [], "自己拍的 mov"), (["综艺/奔跑吧/20230506.mov", "动漫/鬼灭之刃/01.mov"], ["奔跑吧", "鬼灭之刃"], "剧集分类里的 mov")] as [([String], [String], String)] {
+        same(asked(l).filter { l in !["腾讯会议"].contains { l.hasPrefix($0) } }, want, "撞名：" + n)
+    }
+    func shown(_ l: [String]) -> [String] {
+        let (m, t) = build(l.map { file("/dav/" + $0) })
+        return m.map { "\($0.title) x\($0.files.count)" } + t.flatMap { x in x.seasons.flatMap { n in n.episodes.map { "\(x.title) \(n.number)-\($0.number)" + ($0.name.map { " " + $0 } ?? "") } } }
+    }
+    same(shown(["录像/午间新闻/午间新闻 2023-05-06 12-30 1080i.ts", "录像/午间新闻/午间新闻 2023-05-06 19-30 1080i.ts"]), ["午间新闻 2023-1 2023-05-06 12:30", "午间新闻 2023-2 2023-05-06 19:30"], "同一天的两回：集名里写着几点")
+    same(shown((0...2).map { "直播/主播甲/主播甲_2024-01-01_12-30-45_00\($0).ts" }), (1...3).map { "主播甲 2024-\($0) 2024-01-01 12:30:45 (\($0))" }, "一场录成几段：标上第几个")
+    same(shown(["成都旅行/备份/01.mp4", "成都旅行/下载/01.mp4", "成都旅行/下载/02.mp4"]), ["成都旅行 1-1", "成都旅行 1-2", "成都旅行 1-3 备份 01"], "一个文件夹里撞了号的：都在，写着是哪一个")
+    same(shown(["宝宝 birthday.mp4", "宝宝 swimming.mp4"]).sorted(), ["宝宝 birthday x1", "宝宝 swimming x1"], "中文一样、英文不一样，自己拍的：两段")
+    same(shown(["片/流浪地球 TWE 4K.mkv", "片/流浪地球 The Wandering Earth 1080p.mkv"]), ["流浪地球 x2"], "中文一样、英文不一样，是片子的：一部的两份")
+    same(build([file("/dav/录像/霸王别姬 (1993)/霸王别姬 (1993) - 2023-05-06_21-35 1080p.mkv")]).0.first?.files.first?.name, "霸王别姬 (1993) 1080p.mkv", "录下来的电影：给片库读的文件名里不写哪天录的")
+
+    // 家里的东西随便放：一个都不藏，界面上每一季都分得清（没认出来的按剧名归成一张卡，同一季只列一份）
+    var dice2 = Dice()
+    let where_ = ["张三", "李四", "2022", "2023", "2023年4月", "春节", "生日", "成都", "旅行", "相册", "视频", "备份", "下载", "手机", "毕业 2018", "张三婚礼 2024", "Travel", "家庭录像"]
+    let what = ["01.mp4", "02.mp4", "1.mov", "第1段.mp4", "生日 01.mp4", "成都 Vlog.mp4", "北京 Vlog.mp4", "宝宝 birthday.mp4", "宝宝 swimming.mp4", "2023-05-06.mp4", "2023-05-06 12-30.mp4", "2023-05-06 12-30 1080p.mp4", "2023-05-06 19-30 1080p.mp4",
+                "20230506_193015.mp4", "IMG_0001.MOV", "IMG_0002.MOV", "VID_20230506_193015.mp4", "旅行 day1.mp4", "旅行 day2.mp4", "春节.mp4", "meeting_01.mp4", "DJI_0001.MP4", "final.mp4", "0001.mp4"]
+    for _ in 0..<400 {
+        var l: [Entry] = [], seen: Set<String> = []
+        for _ in 0..<(2 + dice2.roll(24)) {
+            let e = file("/dav/" + ((0..<(1 + dice2.roll(3))).map { _ in where_[dice2.roll(where_.count)] } + [what[dice2.roll(what.count)]]).joined(separator: "/"), 100_000_000 + Int64(dice2.roll(900)) * 1_000_000)
+            if seen.insert(e.path).inserted { l.append(e) }
+        }
+        let (m, t) = build(l), got = m.reduce(0) { $0 + $1.files.count } + t.flatMap(\.seasons).reduce(0) { $0 + $1.episodes.count }
+        same(got, l.count, "家里的一个都不藏：\(l.map(\.path))")
+        let rows = t.flatMap { x in x.seasons.map { "\(x.title)|\($0.number)" } }
+        same(Set(rows).count, rows.count, "家里的每一季都分得清：\(rows.sorted()) \(l.map(\.path))")
+    }
+    let bad = ["/Breaking Bad/S01E01.mkv", "/Breaking Bad/S01E02.mkv"]
+    same(asked(bad, roots: ["/Breaking Bad"], picked: true), ["Breaking Bad"], "在「文件」里直接挑中一部剧的文件夹：名字就是剧名")
+    ok(asked(bad, roots: ["/Breaking Bad"]).isEmpty && asked(["/电视剧/S01E01.mkv"], roots: ["/电视剧"], picked: true).isEmpty, "整个共享的名字、分类的名字不算")
+
     // 版本：大的在前；时间取最新的
     let v = build([file("/dav/A (2020)/A.1080p.mkv", 5_000_000_000, "2024-01-01T00:00:00Z"), file("/dav/A (2020)/A.2160p.mkv", 50_000_000_000, "2023-01-01T00:00:00Z")]).0
     same(v.first?.files.map(\.name), ["A (2020) A.2160p.mkv", "A (2020) A.1080p.mkv"], "版本：大的在前，名字里补上年份")
@@ -681,6 +847,41 @@ func rules() {
 
 // MARK: - 快慢（-O 编）
 
+// MARK: - 清单重收以后
+
+/// 季号、第几集是照文件名认的：重收一遍变了的，记着的进度、想看照文件跟过去
+func moves() {
+    func f(_ k: String) -> ExternalFile { ExternalFile(key: k, name: k + ".mkv", size: 1, container: "mkv", modified: nil) }
+    func show(_ k: String, _ seasons: [Int: [String]]) -> ExternalShow {
+        ExternalShow(key: k, title: k, seasons: seasons.sorted { $0.key < $1.key }.map { n, l in ExternalSeason(number: n, count: l.count, episodes: l.enumerated().map { ExternalEpisode(number: $0 + 1, file: f($1)) }) })
+    }
+    func film(_ l: [String]) -> ExternalMovie { ExternalMovie(key: l[0], title: l[0], files: l.map(f)) }
+    func p(_ k: String) -> String { ExternalPath.file("nas", k) }
+    func s(_ k: String, _ n: Int) -> String { ExternalPath.season("nas", k, n) }
+    // 鬼灭：四月那几集原来看不到；火线：两张碟的先后换了；老友记：换成了更好的一份，剧的编号也变了；录下来的节目原来是一部电影的三份；沙丘一直没变
+    let old = ExternalCatalog(movies: [film(["沙丘", "沙丘4K"]), film(["说法1", "说法2", "说法3"])],
+                              shows: [show("鬼灭", [1: ["一月1", "一月2", "一月3"]]), show("火线", [1: ["二碟1", "二碟2", "一碟1", "一碟2"]]), show("老友记", [1: ["旧1", "旧2", "旧3"]]), show("庆余年", [1: ["庆1", "庆2"], 2: ["庆二1"]]), show("片段", [2023: ["霸王"]])])
+    let new = ExternalCatalog(movies: [film(["沙丘", "沙丘4K"]), film(["霸王"])],
+                              shows: [show("鬼灭", [202301: ["一月1", "一月2", "一月3"], 202304: ["四月1", "四月2"]]), show("火线", [1: ["一碟1", "一碟2", "二碟1", "二碟2"]]), show("老友记2", [1: ["新1", "旧2", "旧3"]]),
+                                      show("说法", [2023: ["说法1", "说法2", "说法3"]]), show("庆余年", [1: ["庆1", "庆2"], 2: ["庆二1"]])])
+    let shift = ExternalShift(from: old, to: new, on: "nas", wanted: Set(["一月2", "二碟1", "旧1", "旧2", "说法2", "沙丘4K", "霸王", "庆二1", "别处的"].map(p)))
+    func at(_ k: String) -> String { shift.spots[p(k)].map { "\($0.home) \($0.episode ?? 0)" } ?? "没有" }
+    same(at("一月2"), s("鬼灭", 202301) + " 2", "按月份分了季：看到一月那季的第 2 集")
+    same(at("二碟1"), s("火线", 1) + " 3", "同一季里先后换了：照文件走，不留在原来的集号上")
+    same([at("旧1"), at("旧2")], [s("老友记2", 1) + " 1", s("老友记2", 1) + " 2"], "换成了更好的一份：那一季搬了家，集号没动的跟着走")
+    same(at("说法2"), s("说法", 2023) + " 2", "原来当成一部电影的，现在是一集")
+    same(at("霸王"), p("霸王") + " 0", "原来当成一集的，现在是电影")
+    same([at("沙丘4K"), at("庆二1"), at("别处的")], [p("沙丘") + " 0", s("庆余年", 2) + " 1", "没有"], "没变的还在原处，清单里没有的不管")
+    same(shift.moved, [s("鬼灭", 1): s("鬼灭", 202301), s("老友记", 1): s("老友记2", 1), p("说法1"): s("说法", 2023), s("片段", 2023): p("霸王")], "想看的那几部各去了哪儿")
+    same(shift.flow, [s("鬼灭", 1): -3, s("鬼灭", 202301): 3, s("老友记", 1): -2, s("老友记2", 1): 2, s("说法", 2023): 3, s("片段", 2023): -1], "原来就有的几集换了季：四月那两集是头一回看到的，不算在里面")
+    same(ExternalShift(from: new, to: new, on: "nas", wanted: []), ExternalShift(from: ExternalCatalog(), to: ExternalCatalog(), on: "nas", wanted: []), "一样的清单：什么都不用动")
+
+    // 收不下的先丢没有片名的，再丢旧的
+    let l = [("自拍新", false, "2026"), ("老剧", true, "2020"), ("自拍旧", false, "2019"), ("新剧", true, "2024")]
+    same(WebDAVClient.newest(l, 3) { (named: $0.1, added: $0.2) }.map(\.0), ["自拍新", "老剧", "新剧"], "超了上限：有片名的先留")
+    same(WebDAVClient.newest(l, 1) { (named: $0.1, added: $0.2) }.map(\.0), ["新剧"], "都有片名的留新放进来的")
+}
+
 func speed() {
     var l: [Entry] = []
     func two(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
@@ -699,6 +900,11 @@ func speed() {
     same([out.0.count, out.1.count, out.1.reduce(0) { $0 + $1.seasons.reduce(0) { $0 + $1.count } }], [4000, 280, 14_000], "两万个文件：四千部电影、二百八十部剧")
     print(String(format: "两万个文件认完 %.2f 秒", best))
     ok(best < 2, "两万个文件两秒以内", best)
+
+    // 一个文件夹里两万段，只有后半个名字一样：以前并成一部，越并越慢
+    let vlogs = (0..<20_000).map { file("/dav/视频/第\($0)次旅行 Vlog.mp4") }, start = now()
+    same(ExternalNaming.build(vlogs, roots: ["/dav"]).movies.count, 20_000, "两万段视频各是各的")
+    ok(now() - start < 5, "两万段视频五秒以内", now() - start)
 
     // 一个文件夹五千项，照 Alist 写全了的样子
     var x = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><D:multistatus xmlns:D=\"DAV:\">"
@@ -803,7 +1009,7 @@ setvbuf(stdout, nil, _IOLBF, 0)
 let args = CommandLine.arguments
 switch args.count > 1 ? args[1] : "" {
 case "offline" where args.count > 2:
-    names(args[2]); layouts(args[2]); rules(); addresses(); fixtures(args[2])
+    names(args[2]); layouts(args[2]); rules(); moves(); addresses(); fixtures(args[2])
     await requests(); await catalogs()
 case "speed": speed()
 case "live" where args.count > 5: await live(args[2], args[3], args[4], args[5])

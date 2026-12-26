@@ -4,7 +4,9 @@ import Foundation
 /// 不翻译。中文那句在上，原文在下，时间照中文的；播放器来要了才去取、才并，不耽误开播。
 ///
 /// 系统的字幕菜单只按 LANGUAGE 起名字，写成 zh-Hans 会出现两条一样的「简体中文」：标成 mul（多种语言）。
-/// 「自动」、首选字幕也因此不会自己挑到它
+/// 「自动」不会自己挑到它；首选字幕选了「双语」的才会（TrackPrefs）
+///
+/// 片库的影片由服务那边照同一套规则并（Stream_v25.js 的 hlsDuet…）：改一边另一边也要改，tests/duet.mjs 拿一样的字幕两边各跑一遍对着看
 struct ExternalDuet: Equatable, Sendable {
     /// inside：影片里的第几条；beside：旁边的第几条
     enum Source: Equatable, Sendable { case inside(Int), beside(Int) }
@@ -19,6 +21,15 @@ struct ExternalDuet: Equatable, Sendable {
     var chinese: Source
     var other: Source
     var name: String
+
+    // MARK: 片库的影片
+
+    /// 片库的主列表带上 duo=1，服务才列并成的那条：老版本 App、网页版要到的和以前一样。签名只盖路径和到期时间，问号后面加东西照样有效
+    static func asking(_ master: URL) -> URL {
+        guard var c = URLComponents(url: master, resolvingAgainstBaseURL: false) else { return master }
+        c.queryItems = (c.queryItems ?? []).filter { $0.name != "duo" } + [URLQueryItem(name: "duo", value: "1")]
+        return c.url ?? master
+    }
 
     // MARK: 挑哪两条
 
@@ -69,17 +80,26 @@ struct ExternalDuet: Equatable, Sendable {
         RemuxPlaylist.Subtitle(uri: Self.uri, lang: Self.tag, name: name, forced: false, hearingImpaired: false, isDefault: false)
     }
 
+    /// 在菜单里排第几：紧跟着它那条中文，不排在一长串别的语言后面。own：影片里的有几条（旁边的接在它们后面）
+    func slot(own: Int) -> Int {
+        switch chinese {
+        case .inside(let i): return i + 1
+        case .beside(let j): return own + j + 1
+        }
+    }
+
     // MARK: 并
 
     /// 从 from 到 to 这一段。read：取一条里的几句（会多要前后一点）；times：一条里每句是什么时候，不知道是 nil。
     /// 两条的时间对不上的，只给中文
     func cues(from: Double, to: Double, read: @escaping @Sendable (Source, Double, Double) async throws -> [RemuxCue], times: @Sendable (Source) async -> [Time]?) async throws -> [RemuxCue] {
         let a = max(0, from - Self.reach), b = to + Self.reach, (one, two) = (chinese, other)
-        async let first = read(one, a, b)
-        async let second = read(two, a, b)
-        let zh = try await first, more = try await second
+        // 一条读完再读下一条：两条一起要，占着服务器两份连接。这一段没有中文，原文也不用读了
+        let zh = try await read(one, a, b)
+        guard zh.contains(where: { $0.start < to && $0.end > from }) else { return [] }
+        let more = try await read(two, a, b)
         var out = zh
-        if !zh.isEmpty, !more.isEmpty, let x = await times(one), let y = await times(two), Self.fit(x, y) >= Self.least { out = Self.join(zh, more) }
+        if !more.isEmpty, let x = await times(one), let y = await times(two), Self.fit(x, y) >= Self.least { out = Self.join(zh, more) }
         return out.filter { $0.start < to && $0.end > from }
     }
 

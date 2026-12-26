@@ -43,6 +43,8 @@ final class EngineSource: @unchecked Sendable {
     private var broken: [Int: Error] = [:]
     private var closed = false
     private var scout = 2
+    /// 只用手上已有的（ExternalAhead 往前多存着的）：没有的等它收到，不为它另开连接。认文件头、索引时除外，最多取这么多
+    private var spare: Int64?
 
     /// 一条连接：从 next 那块起往下取，到 limit 为止（不含）
     private final class Run: @unchecked Sendable {
@@ -55,8 +57,9 @@ final class EngineSource: @unchecked Sendable {
         init(_ next: Int, _ limit: Int, streaming: Bool) { self.next = next; self.limit = limit; self.streaming = streaming }
     }
 
-    init(_ file: ExternalFileReader) {
+    init(_ file: ExternalFileReader, local: Bool = false) {
         self.file = file
+        spare = local ? 8 << 20 : nil
         size = file.size
         count = Int((size + Int64(Self.block) - 1) / Int64(Self.block))
     }
@@ -155,7 +158,32 @@ final class EngineSource: @unchecked Sendable {
         r.task = Task.detached(priority: .userInitiated) { [weak self] in await self?.fetch(r) }
     }
 
+    /// 手上有的才给（听写那条线）
+    private func take(_ r: Run) async {
+        let block = Int64(Self.block)
+        while !Task.isCancelled, r.next < count {
+            let m = r.gate.mark
+            if sync({ blocks[r.next] != nil }) { break }
+            if sync({ r.next >= r.limit }) {
+                guard await r.gate.wait(since: m, seconds: Self.idle) else { break }
+                continue
+            }
+            let part = Int64(r.next) * block..<min(size, Int64(r.next + 1) * block)
+            let free = file.holds(part) || sync({ () -> Bool in
+                guard let s = spare, s > 0 else { return false }
+                spare = s - Int64(part.count)
+                return true
+            })
+            if free, let d = try? await file.read(part) { _ = store(r, d, end: true) } else { try? await Task.sleep(nanoseconds: 300_000_000) }
+        }
+        finish(r)
+    }
+
+    /// 认完了：往后只用手上有的
+    func settle() { sync { if spare != nil { spare = 0 } } }
+
     private func fetch(_ r: Run) async {
+        if sync({ spare != nil }) { return await take(r) }
         let block = Int64(Self.block)
         var at = Int64(r.next) * block
         if !r.streaming {

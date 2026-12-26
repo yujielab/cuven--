@@ -11,8 +11,8 @@ import UIKit
 // · profile（头像选择、网络速度、两张卡的展开）：ProfileStore 自己管（整份以这台为准）。
 // · external（外接影片的进度和想看）：用户同意了「Cuven 云端」才写，关掉就写成空的；内容和合并在 ExternalCloud。
 // · 加新的数据：在 Name 里加一个名字、写好本机那一份和合并的办法就行，后端不用改（集合名合规矩就收）。
-// 什么时候同步：登录（或一打开 App 就是登录着的）先拉一遍、合并、需要的话写回；本机一改，等一会儿（进度 15 秒、别的 2 秒）
-// 带着版本写上去，被别的设备抢先改过（409）就拿那一份再合并再写；回到前台（离上次拉超过一分钟）再拉；退到后台把没写的写完。
+// 什么时候同步：登录（或一打开 App 就是登录着的）先拉一遍、合并、需要的话写回；本机一改，等一会儿（放着时的进度一分钟、别的 2 秒）
+// 带着版本写上去，被别的设备抢先改过（409）就拿那一份再合并再写；回到前台（离上次拉到超过一分钟）、收件箱连上再拉；退到后台把没写的写完。
 // 写好了叫一声别的开着的设备，它们只拉这一份（CloudNudge）。
 // 本机的数据是谁的：换了账户登录，上一位的片单、进度先清掉（不合进这个账户）；同步上线以前留在本机的（没有主人）归第一个登录的账户。
 // 演示数据不同步。
@@ -69,6 +69,8 @@ struct CloudProgress: Codable, Equatable, Sendable {
     var updated: Int64
     var seriesPath: String?
     var episode: Int?
+    /// 什么时候从「继续观看」拿掉的，不早于 updated 才算数。老版本的 App 不认得，重写时会弄丢它：拿掉过的设备会补回来
+    var hidden: Int64?
 
     init(_ e: WatchEntry) {
         path = e.path
@@ -81,6 +83,7 @@ struct CloudProgress: Codable, Equatable, Sendable {
         updated = CloudClock.ms(e.updated)
         seriesPath = e.seriesPath
         episode = e.episode
+        hidden = e.hidden == true ? e.hiddenAt ?? updated : nil
     }
 
     var finished: Bool { duration > 0 && position / duration >= 0.95 }
@@ -88,7 +91,8 @@ struct CloudProgress: Codable, Equatable, Sendable {
     /// 位置、片长都没有的是排着的下一集：换一季时那一季只有它一条，不写明就不会列出来
     var entry: WatchEntry {
         WatchEntry(path: path, name: name, title: title, subtitle: subtitle, artwork: artwork, position: position,
-                   duration: duration, updated: CloudClock.date(updated), seriesPath: seriesPath, episode: episode, queued: position <= 0 && duration <= 0 ? true : nil)
+                   duration: duration, updated: CloudClock.date(updated), seriesPath: seriesPath, episode: episode, queued: position <= 0 && duration <= 0 ? true : nil,
+                   hidden: hidden == nil ? nil : true, hiddenAt: hidden)
     }
 }
 
@@ -138,15 +142,20 @@ enum CloudMerge {
         return WatchlistDoc(items: items, removed: tombs)
     }
 
-    /// 进度：同一条取更新的那一边；看完 / 删掉的时间不早于这一条的更新时间就不算；最多留最近 500 条（没看完的先留，看完的剧集再按新旧）
+    /// 进度：同一条取更新的那一边；哪一边从「继续观看」拿掉了、以后没再看过的，就是拿掉的；看完 / 删掉的时间不早于这一条的更新时间就不算；最多留最近 500 条（没看完的先留，看完的剧集再按新旧）
     static func progress(_ a: ProgressDoc, _ b: ProgressDoc) -> ProgressDoc {
         var tombs = a.removed
         for (k, t) in b.removed { tombs[k] = max(tombs[k] ?? 0, t) }
         var byPath: [String: CloudProgress] = [:]
-        for e in a.entries + b.entries {
-            if let cur = byPath[e.path], cur.updated >= e.updated { continue }
+        for var e in a.entries + b.entries {
+            if let cur = byPath[e.path] {
+                let hidden = [cur.hidden, e.hidden].compactMap { $0 }.max()
+                if cur.updated >= e.updated { e = cur }
+                e.hidden = hidden
+            }
             byPath[e.path] = e
         }
+        for (p, e) in byPath { if let h = e.hidden, h < e.updated { byPath[p]?.hidden = nil } }
         var live = byPath.values.filter { $0.updated > (tombs[$0.path] ?? Int64.min) }
         for e in live { tombs[e.path] = nil }
         if live.count > 500 {
@@ -156,11 +165,11 @@ enum CloudMerge {
         return ProgressDoc(entries: live.sorted { $0.path < $1.path }, removed: tombs)
     }
 
-    /// 设置：每一项谁新用谁（一样新用 a，也就是本机的）
+    /// 设置：每一项谁新用谁（一样新用 a，也就是本机的）。都没记着时间的（开始同步以前各自设过）用云端的：先写上去的那台算数
     static func prefs(_ a: PrefsDoc, _ b: PrefsDoc) -> PrefsDoc {
         var out = a.values
         for (k, e) in b.values {
-            if let cur = out[k], cur.t >= e.t { continue }
+            if let cur = out[k], cur.t > e.t || cur.t == e.t && cur.t > 0 { continue }
             out[k] = e
         }
         return PrefsDoc(values: out)
@@ -266,11 +275,11 @@ final class CloudSync {
         case external
     }
 
-    /// 播放设置：音轨字幕偏好、自动播放下一集、插帧、网络速度自动调整（网络速度本身在 profile 里）。
+    /// 播放设置：音轨字幕偏好、自动播放下一集、自动跳过片头、自动降低画质、插帧、网络速度自动调整（网络速度本身在 profile 里）。
     /// 「改进兼容性」的档位不同步（2026-12-21）：它跟着这台机器走（只有旧机型能选），iPad（第 9 代）选的「标准」不该跟到新手机上
     static let playbackKeys = ["cuven_pref_audio", "cuven_pref_subtitle", "autoplay_next",
                                "frame_interpolation_v2", "frame_interpolation_hdr_v2", "frame_interpolation_neural_v2",
-                               "cuven_network_speed_auto"]
+                               "cuven_network_speed_auto", "auto_skip_intro", "cuven_auto_ease"]
     /// 其余偏好：晃动报告问题
     static let preferenceKeys = ["cuven_shake_feedback"]
 
@@ -291,7 +300,13 @@ final class CloudSync {
     private var again: Set<Name> = []
     /// 拿来的那一份没用上（正忙着写）：写完重新拿
     private var stale: Set<Name> = []
+    /// 上次拉到的那一份是什么时候去拿的。没拉到的不算：刚唤醒、网还没接上时那一次不能挡住后面的
     private var lastPull = Date.distantPast
+    /// 正在整份拉的那一次（换了人的作废，按次数认）
+    private var pulling: Task<Void, Never>?
+    private var pulls = 0
+    /// 拉到了、还没合进本机的
+    private var unmerged: Set<Name> = []
     /// 设置那几项上一次看到的值（UserDefaults 一变就比一下，看是哪一项变了）
     private var snapshot: [String: PrefEntry] = [:]
     private var times: [String: Int64] = [:]
@@ -323,6 +338,7 @@ final class CloudSync {
 
     func signedOut() {
         user = nil
+        forgetPulls()
         known = [:]
         dirty = []
         for t in timers.values { t.cancel() }
@@ -342,6 +358,7 @@ final class CloudSync {
         }
         UserDefaults.standard.set(uid, forKey: Self.ownerKey)
         user = uid
+        forgetPulls()
         known = [:]
         dirty.remove(.external)
         ExternalCloud.shared.begin(uid, m)
@@ -354,6 +371,37 @@ final class CloudSync {
         CloudNudge.shared.settled()
         guard user != nil, Date().timeIntervalSince(lastPull) > (CloudNudge.shared.isShared ? 10 : 60) else { return }
         pullAll()
+    }
+
+    /// 收件箱刚连上（WatchInboxStore）：网是通的。断着的那一会儿别的设备可能改过、这台没写成的也还欠着，
+    /// 不看离上次多久，再拉一遍（合并时顺手补写）。正在拉的等它，拉到了的不重来。
+    /// 正放着影片：和别的设备叫来的一样，看到哪儿、播放设置等关了播放器再动
+    func reconnected() {
+        ExternalCloud.shared.appActive()
+        guard user != nil, !DemoData.enabled else { return }
+        if PlayerCoordinator.shared.isOpen { return CloudNudge.shared.heard(Name.allCases.map(\.rawValue)) }
+        Task {
+            await pulling?.value
+            guard Date().timeIntervalSince(lastPull) > 1 else { return }
+            pullAll()
+        }
+    }
+
+    /// 要接着放「最后看的那一部」之前：离上次拉到超过十秒的再拉一次，等它合进来，最多等 seconds 秒。
+    /// 刚拿起来的 iPad 记着的还是它自己上一次看到的：拿旧的去放，另一台上新的位置会被盖回去。
+    /// 没有网的不等；网刚接上、这一次没拉到的隔半秒再试
+    func caughtUp(within seconds: Double) async {
+        guard user != nil, !DemoData.enabled else { return }
+        let until = Date().addingTimeInterval(seconds)
+        func behind() -> Bool { pulling != nil || Date().timeIntervalSince(lastPull) > 10 || !unmerged.isDisjoint(with: [.progress, .external]) }
+        var again = Date.distantPast
+        while behind(), !NetworkAuto.shared.offline, Date() < until {
+            if pulling == nil, Date().timeIntervalSince(lastPull) > 10, Date() >= again {
+                pullAll()
+                again = Date().addingTimeInterval(0.5)
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     /// 退到后台：没写上去的马上写（向系统多要一点时间）
@@ -380,11 +428,13 @@ final class CloudSync {
     /// 片单、进度改了（Stores 调）：等一会儿再写，连着改只写一次。
     /// 进度放着时每 5 秒来一次：已经有一个在等的就不重新计时 —— 以前每次都从头等，一直放着就一次也写不上去，
     /// 换设备接着看会退回几十分钟以前。放着时一分钟写一次，停下、关掉播放器马上写（progressSettled）
-    func touch(_ n: Name) {
+    /// 不在放片时改的进度（清除、移除）只等 2 秒：人正看着另一台。
+    /// 外接的分不出是不是放着：别的设备放片时，这台也会从服务器收到进度，照旧一分钟；soon：点了「想看」、拿掉了几条，马上写
+    func touch(_ n: Name, soon: Bool = false) {
         guard user != nil, !DemoData.enabled else { return }
         dirty.insert(n)
         edits[n, default: 0] += 1
-        let slow = n == .progress || n == .external
+        let slow = n == .progress ? PlayerCoordinator.shared.isOpen : n == .external && !soon
         if slow, timers[n] != nil { return }
         write(n, after: slow ? 60 : 2)
     }
@@ -445,15 +495,28 @@ final class CloudSync {
     // MARK: 拉、合并、写
 
     private func pullAll() {
-        guard let uid = user else { return }
-        lastPull = Date()
-        Task {
-            guard case .success(let docs) = await CloudData.getMany(Name.allCases.map(\.rawValue)), user == uid else { return }
+        guard let uid = user, pulling == nil else { return }
+        let at = Date(), turn = pulls
+        pulling = Task {
+            let got = await CloudData.getMany(Name.allCases.map(\.rawValue))
+            guard turn == pulls, user == uid else { return }
+            pulling = nil
+            guard case .success(let docs) = got else { return }
+            lastPull = at
+            unmerged = Set(Name.allCases)
             for n in Name.allCases {
                 let doc = docs[n.rawValue] ?? CloudData.Doc(version: nil, value: nil)
                 schedule(n, remote: doc)
             }
         }
+    }
+
+    /// 换了人、退出登录：还没回来的那一次不要了
+    private func forgetPulls() {
+        pulls += 1
+        pulling = nil
+        unmerged = []
+        lastPull = .distantPast
     }
 
     /// 别的设备刚写过这几份（CloudNudge）：只拉它们
@@ -505,7 +568,9 @@ final class CloudSync {
             let raw: Data
             let base: CloudData.Base
             if let r = remote {
-                guard let (merged, push) = merge(n, r.value) else { return }
+                let done = merge(n, r.value)
+                unmerged.remove(n)
+                guard let (merged, push) = done else { return }
                 known[n] = r.version.map { Known.version($0) } ?? Known.absent
                 guard push else {
                     if edits[n, default: 0] == gen { dirty.remove(n) }

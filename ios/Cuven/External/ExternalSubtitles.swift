@@ -102,7 +102,7 @@ enum ExternalSubtitles {
         // 两种语言并成的那条：两份都在手上了才有
         let spoken = mp4.tracks.filter { $0.kind == "soun" }.compactMap(\.lang).map { EmbyNaming.language($0, hints: []) ?? $0 }
         if let duet = ExternalDuet(nil, beside: list, shown: shown, spoken: spoken), case (.beside(let a), .beside(let b)) = (duet.chinese, duet.other) {
-            out.append(RemuxMP4.Text(lines: ExternalDuet.join(list[a].cues ?? [], list[b].cues ?? []).map(plain), lang: ExternalDuet.tag, name: duet.name))
+            out.insert(RemuxMP4.Text(lines: ExternalDuet.join(list[a].cues ?? [], list[b].cues ?? []).map(plain), lang: ExternalDuet.tag, name: duet.name), at: duet.slot(own: 0))
         }
         return out
     }
@@ -113,13 +113,6 @@ enum ExternalSubtitles {
         return l == "zh" || l.hasSuffix("hans") ? 1 : l.hasPrefix("zh") || l.hasPrefix("yue") ? 2 : l.hasPrefix("en") ? 3 : 4
     }
 
-    /// WebVTT 的写法换成纯文字：文件里的字幕轨不认标签
-    private static func plain(_ c: RemuxCue) -> RemuxMP4.Text.Line {
-        var out = "", tag = false
-        for ch in c.text {
-            if tag { tag = ch != ">" } else if ch == "<" { tag = true } else { out.append(ch) }
-        }
-        for (a, b) in [("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " "), ("&lrm;", ""), ("&rlm;", ""), ("&amp;", "&")] { out = out.replacingOccurrences(of: a, with: b) }
-        return RemuxMP4.Text.Line(start: c.start, end: c.end, text: out)
-    }
+    /// 文件里的字幕轨不认标签
+    private static func plain(_ c: RemuxCue) -> RemuxMP4.Text.Line { .init(start: c.start, end: c.end, text: RemuxCue.plain(c.text)) }
 }

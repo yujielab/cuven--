@@ -63,7 +63,7 @@ struct OfflineRow<Card: View>: View {
         if gate.open {
             let list = entries
             if !list.isEmpty {
-                DSSection(title: L("已下载"), metrics: metrics) {
+                DSSection(title: Shelf.downloads.title, metrics: metrics, route: .shelf(.downloads)) {
                     DSShelf(metrics: metrics) {
                         ForEach(list) { e in card(e) }
                     }

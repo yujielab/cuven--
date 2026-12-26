@@ -102,7 +102,7 @@ struct FolderView: View {
             // 整页铺满（连同侧边那一列）：横着的一排滑到那一列底下，网格和字留在安全区里
             .ignoresSafeArea(edges: .horizontal)
         }
-        .background(Theme.bg)
+        .pageGround()
         .navigationTitle(folder.name)
         .navigationBarTitleDisplayMode(.large)
         .task(id: folder.path) { await load() }

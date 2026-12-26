@@ -19,6 +19,8 @@ struct CuvenApp: App {
     @State private var dissolvePreview = DemoData.enabled && UserDefaults.standard.bool(forKey: "CuvenDissolvePreview")
 
     init() {
+        // 手机重启以后还没解过锁就被系统叫起来：这时照常启动，会当成没登录、换掉设备编号。先退出，真打开时重新来
+        if Keychain.sealed { exit(0) }
         // 运行时加固（防分析 / 防拆包，见 Core/Hardening.swift）：开机就设反调试、认出被注入 / 挂钩
         Hardening.activate()
         // 播放走系统的「影视」音频会话：静音键不影响声音，画中画 / 锁屏后继续放
@@ -237,6 +239,11 @@ struct RootView: View {
                 switchQuietly(.home)
                 // 登录页盖着、整屏锁着、正在一起看的不动
                 if !showsLogin, !MaintenanceLock.shared.isUp, !WatchParty.shared.inRoom { model.resumeFirst() }
+            case .search(let q):
+                // 停在里面某一部的详情页上的话也回到搜索页；字由搜索页接走（自己的服务器也在那里一起找）
+                roots[.search, default: 0] += 1
+                switchQuietly(.search)
+                model.searchRequest = q
             }
         }
     }
@@ -456,6 +463,7 @@ struct RootView: View {
             // 探索：离开半小时以上回来换一轮
             model.exploreScene(active: phase == .active)
             if phase == .active {
+                account.resume()
                 Task { @MainActor in await account.refreshAvatar() }
                 NetworkAuto.shared.appBecameActive()
                 // 片库隔了一阵没取：在后台重取一遍（新片看得到，删掉、换了一份的不留在界面上）
@@ -484,6 +492,8 @@ struct RootView: View {
                 PGSText.appBackground()
                 // 小组件接着显示刚才看到哪
                 WidgetExport.shared.flush()
+                // 还没放进系统搜索的，趁这会儿放
+                SpotlightIndex.shared.leaving()
             }
         }
     }
@@ -616,6 +626,10 @@ private struct BasketOpensRequests: ViewModifier {
             // 系统搜索里点了一部：编号就是它的链接（SpotlightIndex）
             .onContinueUserActivity(CSSearchableItemActionType) { a in
                 if let s = a.userInfo?[CSSearchableItemActivityIdentifier] as? String, let u = URL(string: s) { AppNav.shared.notice = u }
+            }
+            // 系统搜索底下的「在 App 中搜索」：接着搜那几个字（Info.plist 的 CoreSpotlightContinuation）
+            .onContinueUserActivity(CSQueryContinuationActionType) { a in
+                if let q = a.userInfo?[CSSearchQueryString] as? String { AppNav.shared.notice = DeepLink.url(.search(q)) }
             }
             // 冷启动时点的是哪一条比界面先到：一出来就看一眼。下一轮再去：片库要等 RootView.onAppear 才读进来
             .onChange(of: AppNav.shared.notice, initial: true) { _, url in

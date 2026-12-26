@@ -302,6 +302,7 @@ final class WatchInboxStore {
     /// 登录着就调（换了账户再调一次）：前台时连着，退到后台断开（后台收不到，靠下次打开时补上和邮件）
     func start(model: AppModel) {
         self.model = model
+        DeviceLink.shared.model = model
         guard !started else {
             // 换了账户：断开、清掉上一个账户的，按新账户重新连
             disconnect()
@@ -310,7 +311,9 @@ final class WatchInboxStore {
             return
         }
         started = true
-        CloudNudge.shared.send = { [weak self] what in self?.nudge(what) }
+        CloudNudge.shared.send = { [weak self] what in self?.post(["t": "changed", "what": what]) }
+        DeviceLink.shared.send = { [weak self] o in self?.post(o) ?? false }
+        DeviceLink.shared.reconnect = { [weak self] in if UIApplication.shared.applicationState == .active { self?.connect() } }
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.connect() }
@@ -337,8 +340,11 @@ final class WatchInboxStore {
                 return
             }
             guard g == self.gen, self.socket == nil, UIApplication.shared.applicationState != .background else { return }
-            // x=2：认得分享的影片（带着钥匙、散场以后还留着的那几条）；n=1、d：自己的几台设备互相叫一声（CloudNudge），d 是这台的编号
-            let query = [URLQueryItem(name: "x", value: "2"), URLQueryItem(name: "n", value: "1"), URLQueryItem(name: "d", value: ExternalCloudAPI.device)]
+            // x=2：认得分享的影片（带着钥匙、散场以后还留着的那几条）；n=1、d：自己的几台设备互相叫一声（CloudNudge），d 是这台的编号；
+            // m：这台叫什么，别的设备能叫它放片（DeviceLink）；e：它在自己的 Emby、Jellyfin 那里的编号，同意了 Cuven Max Cloud 才说
+            var query = [URLQueryItem(name: "x", value: "2"), URLQueryItem(name: "n", value: "1"), URLQueryItem(name: "d", value: ExternalCloudAPI.device)]
+            query.append(URLQueryItem(name: "m", value: DeviceModel.name))
+            if ExternalCloud.shared.agreed, ExternalStore.shared.servers.contains(where: { $0.kind == .emby || $0.kind == .jellyfin }) { query.append(URLQueryItem(name: "e", value: ExternalStore.device.id)) }
             var r = URLRequest(url: WatchParty.base.appendingPathComponent("v1/inbox/ws").appending(queryItems: query))
             r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             // WebSocket 的这个时限是「多久没收到东西就断」：以前 20 秒、心跳却 25 秒一次，
@@ -370,6 +376,7 @@ final class WatchInboxStore {
         failures = 0
         offerTask?.cancel()
         CloudNudge.shared.clear()
+        DeviceLink.shared.clear()
     }
 
     /// 退到后台：断开。别的设备也开着的，等刚才看到哪儿写上去、叫过它们再断（最多几秒）
@@ -384,17 +391,20 @@ final class WatchInboxStore {
         if bg != .invalid { UIApplication.shared.endBackgroundTask(bg) }
     }
 
-    /// 告诉别的设备这台刚写过哪几份
-    private func nudge(_ what: [String]) {
+    /// 对自己别的设备说：这台刚写过哪几份、叫它放哪一部。断着的回 false
+    @discardableResult
+    private func post(_ o: [String: Any]) -> Bool {
         guard let s = socket, connectedAt != nil,
-              let d = try? JSONSerialization.data(withJSONObject: ["t": "changed", "what": what]),
-              let str = String(data: d, encoding: .utf8) else { return }
+              let d = try? JSONSerialization.data(withJSONObject: o),
+              let str = String(data: d, encoding: .utf8) else { return false }
         s.send(.string(str)) { _ in }
+        return true
     }
 
     private func disconnect() {
         gen += 1
         CloudNudge.shared.alone()
+        DeviceLink.shared.lost()
         pingTask?.cancel()
         retryTask?.cancel()
         socket?.cancel(with: .goingAway, reason: nil)
@@ -420,6 +430,7 @@ final class WatchInboxStore {
                     self.socket = nil
                     self.connectedAt = nil
                     CloudNudge.shared.alone()
+                    DeviceLink.shared.lost()
                     self.pingTask?.cancel()
                     // 没登录 / 令牌失效（4xx）：不重试；网络断了：过一会儿再连
                     if let http = task.response as? HTTPURLResponse, (400..<500).contains(http.statusCode) { return }
@@ -487,11 +498,14 @@ final class WatchInboxStore {
         case "peers":
             let n = o["n"] as? Int ?? 0
             CloudNudge.shared.peers(n)
-            // 断线重连上来的：断着的那一会儿别的设备可能改过
-            if !greeted, n > 0 { CloudSync.shared.appActive() }
+            DeviceLink.shared.found(o["list"], others: n)
+            // 刚连上：断着的那一会儿别的设备可能改过，这台打开时也可能没拉到（那台锁了屏，n 就是 0）
+            if !greeted { CloudSync.shared.reconnected() }
             greeted = true
         case "changed":
             CloudNudge.shared.heard(o["what"] as? [String] ?? [])
+        case "cast":
+            DeviceLink.shared.heard(o)
         default:
             break
         }

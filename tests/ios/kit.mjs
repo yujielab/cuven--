@@ -1,19 +1,25 @@
 // 没有网时的主页和下载好的影片：
 // 一 那一排什么时候出、什么时候收，有哪几张卡；二 图另存一份，同一张图的几个尺寸互相顶
 // 三 简介、分集、图跟着下载来、跟着下载走，不重复问、按流量计费时少下；四 片库影片的字幕存哪一条
-// 五 系统搜索：只补多了的、改了的，退出登录全部去掉
+// 五 系统搜索：只补多了的、改了的，退出登录全部去掉；六 翻库、搜索时看到过的自己服务器上的电影也在里面
 // OfflineKit、SpotlightIndex 原样剪出来跑，AppModel、网络、系统搜索换成假的
 export default ({ read, code, cut, ok, swift }) => {
   const kit = code('Cuven/Core/OfflineKit.swift'), pc = code('Cuven/Core/Precache.swift'), art = code('Cuven/Core/OfflineArt.swift'), spot = code('Cuven/Core/SpotlightIndex.swift');
   const home = code('Cuven/UI/HomeView.swift'), row = code('Cuven/UI/OfflineRow.swift');
   ok(/OfflineRow\(gate: offline, metrics: m\)[^\n]*\n\s*shelfContent\(m/.test(home), '「已下载」在最上面，片库没载入成也在');
   ok(/if gate\.open \{/.test(row) && !/NetworkAuto/.test(cut(row, 'struct OfflineRow<')), '有网时这一排什么都不算');
+  {
+    const shelf = code('Cuven/UI/ShelfView.swift'), account = code('Cuven/UI/AccountView.swift'), menu = code('Cuven/UI/Motion.swift');
+    ok(/route: \.shelf\(\.downloads\)/.test(row) && /Route\.shelf\(\.downloads\)/.test(account), '「已下载」那一页：「我的 › 观看」里进，断网时主页那一排的标题也进');
+    ok(/case \.downloads:\s*return model\.entries\(offline: picks \?\? DownloadsWatch\.now\)/.test(shelf) && /servers\.map\(\\\.id\)\), partial: true\)/.test(shelf), '那一页连没下完的也列；下载进度不带着整页重算');
+    ok((menu.match(/^ {8}DropDownloadButton\(entry: /gm) || []).length === 2 && /environment\(\\\.droppingDownload, isDownloads \? \$dropping : nil\)/.test(shelf) && /confirmationDialog/.test(cut(shelf, 'struct DropDownloadQuestion')), '长按删除下载：只在那一页有，先问一句');
+  }
   ok(/OfflineKit\.shared\.changed\(\)/.test(cut(pc, 'private func save() {')), '下载的名单一变就去看要不要补、要不要删');
   const app = code('Cuven/App/CuvenApp.swift');
   ok(/onContinueUserActivity\(CSSearchableItemActionType\)[\s\S]{0,220}AppNav\.shared\.notice = u/.test(app), '系统搜索里点了一部：走点通知那条路');
   ok(/case \.resume:[\s\S]{0,200}!showsLogin, !MaintenanceLock\.shared\.isUp, !WatchParty\.shared\.inRoom/.test(app), '「继续观看」：没登录、整屏锁着、正在一起看的不动');
   const player = code('Cuven/Core/Player.swift');
-  ok(/!MaintenanceLock\.shared\.isUp/.test(cut(player, 'var isSummonable: Bool')) && /guard isSummonable/.test(cut(player, 'func summoned(')) && /!MaintenanceLock\.shared\.isUp/.test(cut(player, 'func obey(')), '整屏锁着：别的设备点名、遥控都不听');
+  ok(/!MaintenanceLock\.shared\.isUp/.test(cut(player, 'var isSummonable: Bool')) && /guard isSummonable/.test(cut(player, 'func summoned(')) && /!MaintenanceLock\.shared\.isUp/.test(cut(player, 'private func carry(')) && (player.match(/func obey\([^\n]*\{\n[^\n]*guard let path = beganPath[^\n]*\n\s*carry\(o, path\)/g) || []).length === 2, '整屏锁着：别的设备点名、遥控都不听');
   ok(!/ExternalServerSheet\(mode: \.signIn/.test(code('Cuven/UI/ServerViews.swift')), '服务器页上的「登录信息」：Plex 去它自己的登录，不是填地址的那张');
   ok(!/case "resume"|\.resume/.test(cut(code('Cuven/Core/DeepLink.swift'), 'static func parse(')), '别处来的链接不能替人开播');
 
@@ -65,6 +71,7 @@ export default ({ read, code, cut, ok, swift }) => {
     same(picks.map(\\.path), [s1, "/new.mkv", "/a.mkv"], "一季一张、新下的在前；没下齐的、预先缓存的、名单里没有的那台服务器上的不列；换过文件的打开现在那一页")
     same(picks.map(\\.isSeason), [true, false, false], "哪几张是剧")
     same(OfflinePick.all(all, servers: []).map(\\.path), ["/new.mkv", "/a.mkv"], "服务器移除了、换了账户：它的不列")
+    same(OfflinePick.all(all, servers: ["aaaa0001"], partial: true).map(\\.path), [s2, "/b.mkv", s1, "/new.mkv", "/a.mkv"], "「我的 › 已下载」：正在下的也列；预先缓存的、名单里没有的那台服务器上的还是不列")
 
     // ── 二、图 ──
     Box.fresh()
@@ -150,7 +157,17 @@ export default ({ read, code, cut, ok, swift }) => {
         ok(OfflineArt.has(u("https://image.tmdb.org/t/p/w500/p7.jpg")) && OfflineKit.shared.cards.count == 9, "看过的那张照样抄过来，片名简介都有")
         same(Net.subs, Array(repeating: 9, count: 9), "字幕最后才存：不让别的几部等着")
     }
+    // 片库的一季：字幕存在各集自己那里（按那一集的编号），一季算一部
+    let ours = "/ram/剧.S01", o1 = item(ours + "/E1.mkv", series: ours, ep: 1), o2 = item(ours + "/E2.mkv", series: ours, ep: 2), o3 = item(ours + "/E3.mkv", .downloading, series: ours, ep: 3)
+    Net.path = NetworkPath(online: true, kind: .wifi, expensive: false, constrained: false); Net.kept = []
+    start([o1, o2, o3])
+    await settle()
+    let card9 = "s" + PrecacheFiles.id(for: ours)
+    same(Net.kept, [o1.id + " " + card9, o2.id + " " + card9], "片库的分集：下齐了的每一集各存各的字幕")
+
     // 没有网：不去问，已经有的不动
+    start((1...9).map { item("/m\\($0).mkv") })
+    await settle()
     Net.path = NetworkPath(online: false, kind: .other, expensive: false, constrained: false)
     Net.asked = []; store.asks = 0
     Precache.shared.items["x"] = item("/m99.mkv")
@@ -164,6 +181,13 @@ export default ({ read, code, cut, ok, swift }) => {
     let master = ["#EXTM3U", "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\\"aud\\",LANGUAGE=\\"en\\",DEFAULT=YES,URI=\\"h/a.m3u8\\"", line("h/s0.m3u8", "en"), line("h/s1.m3u8", "zh-Hans", "DEFAULT=YES,FORCED=NO"), line("h/s2.m3u8", "zh-Hans", "DEFAULT=NO,FORCED=YES")].joined(separator: "\\n")
     same([OfflineSubs.pick(master, want: .auto), OfflineSubs.pick(master, want: .english), OfflineSubs.pick(master, want: .traditional), OfflineSubs.pick(master, want: .off), OfflineSubs.pick("#EXTM3U", want: .auto)],
          ["h/s1.m3u8", "h/s0.m3u8", "h/s1.m3u8", nil, nil], "首选字幕对得上的，不然默认的；关着字幕的不存")
+    // 首选「双语」：本机并成的、片子自带的、在线找来的都算；没有就是平常的中文那条，不能变成没有字幕
+    func named(_ uri: String, _ lang: String, _ name: String) -> String { line(uri, lang).replacingOccurrences(of: "NAME=\\"x\\"", with: "NAME=\\"\\(name)\\"") }
+    func both(_ l: String...) -> String? { OfflineSubs.pick(l.joined(separator: "\\n"), want: .bilingual) }
+    let en = named("en", "en", "English"), hant = named("hant", "zh-Hant", "繁体中文"), hans = named("hans", "zh-Hans", "简体中文")
+    same([both(en, hans, named("d0", "mul", "简体中文 + English")), both(hans, named("o1", "zh-Hans", "简英双语-(智能)")), both(en, hant, hans), both(en, hant), both(en, line("def", "ja", "DEFAULT=YES"))],
+         ["d0", "o1", "hans", "hant", "def"], "首选双语，没有时是中文那条")
+    same([TrackPrefs.Subtitle.simplified, .traditional, .english].map { $0.rank("mul", name: "简体中文 + English") }, [nil, nil, nil], "别的首选项不会挑到并成的那条")
 
     var quick = OfflinePace(), slow = OfflinePace()
     ok(!(0..<40).contains { _ in quick.isSlow(after: 0.4) }, "字幕来得快：一直存下去")
@@ -175,17 +199,18 @@ export default ({ read, code, cut, ok, swift }) => {
                SpotlightEntry(id: "cuven://series/0?p=b", isMovie: false, title: "琅琊榜", year: 2015)]
     let sys = FakeSystem(), mark = Counter()
     let i = SpotlightIndex.shared
-    i.door = SpotlightDoor(put: { await sys.put($0) }, drop: { await sys.drop($0) }, wipe: { await sys.wipe() }, picture: { mark.has.contains($0.absoluteString) ? Data([1]) : nil })
+    i.door = SpotlightDoor(put: { await sys.put($0) }, drop: { await sys.drop($0) }, wipe: { await sys.wipe() }, count: { await sys.count() }, hold: { mark.holding += 1; return { mark.holding -= 1 } }, listen: { mark.listens += 1 },
+                           picture: { mark.has.contains($0.absoluteString) ? Data([1]) : nil })
     var version = 0, ready = false
     func done() async { for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }; await i.job?.value }
     typealias Now = (key: String, list: @MainActor () -> [SpotlightEntry])
     i.attach(user: "u1") { () -> Now? in ready ? Now(key: "\\(version)", list: { lib }) : nil }
-    await done()
+    try? await Task.sleep(nanoseconds: 40_000_000)
     same(await sys.log, [], "片库还没读齐：不动")
     ready = true
-    i.changed(after: 1); i.changed(after: 1)
     await done()
-    same(await sys.log, ["wipe", "put 2"], "头一次：清干净，全交上去")
+    same(await sys.log, ["wipe", "put 2"], "不用谁再来叫：片库一到就清干净、全交上去")
+    ok(mark.holding == 0 && mark.listens == 1, "做的时候多要一会儿后台时间，做完就还；听着系统要不要重来")
     i.changed(after: 1)
     await done()
     same(await sys.log.count, 2, "没变：什么都不做")
@@ -210,6 +235,22 @@ export default ({ read, code, cut, ok, swift }) => {
     for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }
     await j.job?.value
     same(await sys.log.last, "put 1", "重开 App：没变的不重交")
+    // 恢复备份、系统重建了索引：记着交过，系统那边却没有了
+    await sys.forget(); SpotlightIndex.shared = SpotlightIndex()
+    let k = SpotlightIndex.shared; k.door = i.door
+    k.attach(user: "u1") { () -> Now? in Now(key: "9", list: { lib }) }
+    for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }; await k.job?.value
+    same([await sys.log.last, "\\(await sys.have.count)"], ["put 2", "2"], "打开时问系统一声还有几部：没有了的从头交")
+    k.forgotten(["cuven://movie/3?p=c"]); for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }; await k.job?.value; same(await sys.log.last, "put 1", "系统说这一部要重来：只交这一部")
+    k.forgotten(nil); for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }; await k.job?.value; same(await sys.log.last, "put 2", "说全部要重来：全部")
+    // 打开几秒就走：排着的马上做
+    let more = lib + [SpotlightEntry(id: "cuven://movie/5?p=e", isMovie: true, title: "Alien", year: 1979)]
+    k.attach(user: "u1") { () -> Now? in Now(key: "10", list: { more }) }; k.changed(after: 1e6); k.leaving(); await k.job?.value; same(await sys.have.count, 3, "退到后台：不等，马上放进去")
+    // 一批里有一部系统不收：别的照样放进去；一部都不收：过一会儿再来，不记成放过了
+    let bad = (0..<30).map { SpotlightEntry(id: "x\\($0)", isMovie: true, title: $0 == 12 ? "坏的" : "好的\\($0)") }
+    k.attach(user: "u1") { () -> Now? in Now(key: "11", list: { bad }) }; k.leaving(); await k.job?.value; same(await sys.have.keys.filter { $0.hasPrefix("x") }.count, 20, "三十部里一部不收：那一小份以外的都放进去了")
+    await sys.shut(true); let good = bad.filter { $0.title != "坏的" } + lib; k.attach(user: "u1") { () -> Now? in Now(key: "12", list: { good }) }; k.leaving(); await k.job?.value; ok(k.done.isEmpty, "一部都不收：没算做完")
+    await sys.shut(false); for _ in 0..<90 { try? await Task.sleep(nanoseconds: 2_000_000) }; await k.job?.value; same([k.done, "\\(await sys.have.count)"], ["12", "31"], "过一会儿自己再来，这回全了")
     // 换了人
     j.attach(user: "u2") { () -> Now? in Now(key: "1", list: { [SpotlightEntry(id: "z", isMovie: true, title: "别人的")] }) }
     await j.job?.value
@@ -243,7 +284,7 @@ export default ({ read, code, cut, ok, swift }) => {
   `, `
 @MainActor enum Net {
     nonisolated(unsafe) static var path = NetworkPath(online: true, kind: .wifi, expensive: false, constrained: false)
-    nonisolated(unsafe) static var asked: [String] = [], bytes = 10, subs: [Int] = []
+    nonisolated(unsafe) static var asked: [String] = [], bytes = 10, subs: [Int] = [], kept: [String] = []
 }
 enum Box {
     nonisolated(unsafe) static var root = FileManager.default.temporaryDirectory.appendingPathComponent("cuven-kit-\\(getpid())", isDirectory: true)
@@ -254,14 +295,18 @@ enum Box {
         OfflineArt.move(to: art)
     }
 }
-final class Counter: @unchecked Sendable { var has = Set<String>() }
+final class Counter: @unchecked Sendable { var has = Set<String>(), holding = 0, listens = 0 }
 actor FakeSystem {
-    var log: [String] = [], have: [String: Bool] = [:], pause: UInt64 = 0
+    var log: [String] = [], have: [String: Bool] = [:], pause: UInt64 = 0, isShut = false
     func slow() { pause = 5_000_000 }
-    func put(_ l: [(entry: SpotlightEntry, poster: Data?)]) async -> Bool {
+    func shut(_ on: Bool) { isShut = on }
+    func forget() { have = [:] }
+    func count() -> Int? { have.count }
+    func put(_ l: [(entry: SpotlightEntry, poster: Data?)]) async -> String? {
         if pause > 0 { try? await Task.sleep(nanoseconds: pause) }
+        if isShut || l.contains(where: { $0.entry.title == "坏的" }) { return "CSIndexErrorDomain -1" }
         for x in l { have[x.entry.id] = x.poster != nil }
-        log.append("put \\(l.count)"); return true
+        log.append("put \\(l.count)"); return nil
     }
     func drop(_ l: [String]) -> Bool { for i in l { have[i] = nil }; log.append("drop \\(l.count)"); return true }
     func wipe() -> Bool { have = [:]; log.append("wipe"); return true }
@@ -317,13 +362,18 @@ final class ImagePipeline: @unchecked Sendable {
     nonisolated static let readyFraction = 0.25
 ${cut(pc, 'enum Phase: String, Codable {')}
 ${cut(pc, 'struct Item: Codable, Equatable, Identifiable {')}
+    func item(path: String) -> Item? { items.values.first { $0.path == path } }
 }
 enum TrackPrefs {
 ${cut(code('Cuven/Core/TrackPrefs.swift'), 'enum Subtitle: String')}
 }
+enum ExternalDuet { static let tag = "mul" }
+enum ExternalTongue {
+${cut(code('Cuven/External/ExternalText.swift'), 'static func isDual(')}
+}
 enum OfflineSubs {
 ${cut(kit, 'static func pick(_ master')}
-    @MainActor static func keep(_ id: String) async { Net.subs.append(OfflineKit.shared.cards.count) }
+    @MainActor static func keep(_ id: String, of card: String) async { Net.subs.append(OfflineKit.shared.cards.count); Net.kept.append(id + " " + card) }
 }
 ${files}
 ${cut(pc, 'enum PrecacheHLS {')}
@@ -338,6 +388,57 @@ ${cut(kit, 'struct OfflinePace')}
 ${cut(spot, 'struct SpotlightEntry')}
 ${cut(spot, 'struct SpotlightDoor')}
 ${cut(spot, 'struct SpotlightNote')}
+@MainActor final class ExternalSeenFilms { static let shared = ExternalSeenFilms(); func flush() {} }
 @MainActor ${index.trim()}
 `]);
+
+  // 六 翻库、搜索时看到过的自己服务器上的电影：也找得到，跟着服务器、账户走
+  const titles = code('Cuven/Core/SpotlightTitles.swift'), xs = code('Cuven/External/ExternalStore.swift');
+  ok(/model\.host\(shelf\)\s*model\.spotlightSaw\(shelf\.videos, on: s\)/.test(cut(code('Cuven/External/ExternalBrowse.swift'), 'func cards(')), '翻到、搜到的都记');
+  ok(/ExternalSeenFilms\.shared\.signedOut\(\)/.test(cut(xs, 'func signedOut()')) && /ExternalSeenFilms\.shared\.keep\(servers\)/.test(cut(xs, 'func save()')) && /async let seen: Void = ExternalSeenFilms\.shared\.open\(uid\)[\s\S]*?await seen[\s\S]*?ExternalSeenFilms\.shared\.keep\(self\.servers\)[\s\S]*?self\.ready = true/.test(cut(xs, 'private func open(_ uid')), '登录时读进来；名单变了跟着去掉；退出登录全部删掉');
+  ok(/onContinueUserActivity\(CSQueryContinuationActionType\)[\s\S]{0,160}CSSearchQueryString\] as\? String \{ AppNav\.shared\.notice = DeepLink\.url\(\.search\(q\)\)/.test(app) && /<key>CoreSpotlightContinuation<\/key>\s*<true\/>/.test(read('Cuven/Info.plist')), '系统搜索里「在 App 中搜索」：带着字到 App 的搜索页');
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift'], `
+    defer { try? FileManager.default.removeItem(at: Box.file) }
+    func server(_ id: String, _ roots: [String] = []) -> ExternalServer { ExternalServer(id: id, kind: .emby, name: "", base: "", username: "", roots: roots.map { ExternalRoot(id: $0, name: $0, type: "movies") }) }
+    func film(_ n: Int, on s: String = "aaaaaaaa", _ title: String? = nil) -> (id: Int, path: String, entry: SpotlightEntry) {
+        let p = "ext:\\(s)/\\(n)"
+        return (n, p, SpotlightEntry(id: "cuven://movie/\\(n)?p=" + PrecacheFiles.id(for: p), isMovie: true, title: title ?? "片\\(n)"))
+    }
+    func fresh() -> ExternalSeenFilms { let s = ExternalSeenFilms(); s.calm = 0.01; return s }
+    func rest() async { try? await Task.sleep(nanoseconds: 60_000_000) }
+    let a = server("aaaaaaaa"), b = server("bbbbbbbb")
+    var s = fresh()
+    s.saw([film(1)], on: a); same(s.entries(without: []).count, 0, "没登录：不记")
+    await s.open("u1"); s.saw([film(1), film(2)], on: a); await rest()
+    s.saw([film(3)], on: a)
+    same(SpotlightIndex.shared.changes, 1, "停下来才叫系统搜索对，不是看到一页对一次"); await rest(); same(SpotlightIndex.shared.changes, 2, "又有新的")
+    let t = s.turn; s.saw([film(3)], on: a); await rest(); same([SpotlightIndex.shared.changes, s.turn], [2, t], "又看到同一部：没有新的")
+    same(s.entries(without: []).map(\\.title).first, "片3", "最近看到的在前"); same(s.entries(without: [3, 1]).map(\\.title), ["片2"], "片库里有的不重复交")
+    same(s.path(of: PrecacheFiles.id(for: "ext:aaaaaaaa/2")), "ext:aaaaaaaa/2", "点了：知道在哪台的哪儿"); same(s.path(of: "0"), nil, "不认得的")
+    // 重开
+    s = fresh(); await s.open("u1"); same(s.entries(without: []).count, 3, "下次打开还在")
+    // 两台都有的一部：移除一台还在，编号不换
+    let old = s.rows[2]!.entry.id
+    s.saw([film(2, on: "bbbbbbbb", "改了名"), film(4, on: "bbbbbbbb")], on: b); same(s.rows[2]!.entry.id, old, "同一部只有一条，编号照原来的"); same(s.rows[2]!.entry.title, "改了名", "名字用新的")
+    s.keep([a, b]); same(s.rows.count, 4, "名单没少：都在")
+    s.keep([b]); same(s.rows.keys.sorted(), [2, 4], "移除一台：只在它上面的去掉"); same(s.path(of: PrecacheFiles.id(for: "ext:aaaaaaaa/2")), "ext:bbbbbbbb/2", "另一台上还有：点了去那台")
+    s.keep([server("bbbbbbbb", ["3"])]); same(s.rows.count, 0, "换了要看的库：原来看到的不留"); await rest()
+    ok(!FileManager.default.fileExists(atPath: Box.file.path), "一部都没有了：文件也删了")
+    // 最多一千部，留最近的
+    for i in 0..<12 { s.saw((0..<100).map { film(10_000 + i * 100 + $0) }, on: a) }
+    same(s.rows.count, 1_000, "最多一千部"); ok(s.rows[10_000] == nil && s.rows[11_199] != nil, "先去掉很久没看到的")
+    // 换了人、退出登录
+    s.flush(); await rest(); s = fresh(); await s.open("u1"); same(s.rows.count, 1_000, "存着的都在")
+    s = fresh(); await s.open("u2"); await rest(); ok(s.rows.isEmpty && !FileManager.default.fileExists(atPath: Box.file.path), "换了人：上一位的不拿出来，也不留")
+    s.saw([film(1)], on: a); s.flush(); await rest(); ok(FileManager.default.fileExists(atPath: Box.file.path), "这一位的存下了"); s.signedOut(); await rest()
+    ok(s.rows.isEmpty && !FileManager.default.fileExists(atPath: Box.file.path), "退出登录：全部删掉")
+  `, `
+enum Box { static let file = FileManager.default.temporaryDirectory.appendingPathComponent("cuven-seen-\\(UUID().uuidString).json") }
+enum PrecacheFiles { ${cut(pc, 'static func id(for path: String)')} }
+${cut(code('Cuven/Core/FileName.swift'), 'enum TMDBImage {')}
+${cut(spot, 'struct SpotlightEntry')}
+@MainActor final class SpotlightIndex { static let shared = SpotlightIndex(); var changes = 0; func changed(after s: Double = 20) { changes += 1 } }
+@MainActor ${cut(code('Cuven/External/ExternalSeenFilms.swift'), 'final class ExternalSeenFilms {').replace(/nonisolated private static let file: URL = \{[\s\S]*?\n    \}\(\)/, 'nonisolated static var file: URL { Box.file }').replace(/\bprivate(\(set\))? /g, '').trim()}
+`]);
+  ok(/m\.isClip != true, let id = ExternalShelf\.known\(m\.id\)/.test(cut(titles, 'func spotlightSaw(')) && /entries\(without: have\)\)\.prefix\(SpotlightIndex\.most\)/.test(cut(titles, 'private func spotlightEntries()')), '自己拍的、没有编号的不记；接在片库后面，总数不变');
 };

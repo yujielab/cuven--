@@ -10,7 +10,12 @@ export default ({ code, cut, ok, swift }) => {
   ok(/if backToSlower\(req\) \{ return true \}/.test(cut(pl, 'private func alertIfPermanent(')) && /if backToSlower\(req\) \{ return \}\s*if playTwin\(/.test(cut(pl, 'private func giveUp(')) && /slower = nil/.test(cut(pl, 'func play(_ req')), '换过来的那一份打不开：先回原来那一份，再说别的');
   ok(fail.indexOf('isEased(req.path)') > 0 && fail.indexOf('uneased(req.path)') < fail.indexOf('switch kind {'), '压小的那一份放不了：换回原来的，不说放不了');
   ok(/stalls = \[\]\s*eased = 0/.test(cut(pl, 'private func begin(')), '换一部从头算');
+  const group = cut(code('Cuven/UI/AccountView.swift'), 'private var playbackGroup'), own = cut(group, 'if ExternalStore.shared.servers.contains');
+  ok(/account-auto-ease/.test(group) && own && !/autoEase/.test(own), '「自动降低画质」人人都有：片库的影片也用得上');
   ok(/ExternalEase\.key\) private var autoEase = true/.test(code('Cuven/UI/AccountView.swift')), '设置里默认开着');
+  const playback = code('Cuven/External/ExternalPlayback.swift');
+  ok(/noticeSpeed\(s\)/.test(cut(playback, 'func progress(')) && /timeIntervalSince\(slow\.at\) < 1200/.test(cut(playback, 'private func cap(')), '卡过一次只记二十分钟；放着时网好了就忘掉');
+  ok(/setNotice\(Self\.lighter\)/.test(cut(pl, 'private func externalSource(')), '一打开就是压小的：加载画面上说一声');
   const body = ['private func noteStall()', 'private func stallPace()', 'private func changeLineIfSlow(', 'private func easeOff(', 'private func backToOriginal(', 'private func backToSlower(', 'private func capturePosition('].map(m => cut(pl, m).replace('private func', 'func')).join('\n');
 
   swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalEase.swift', 'Cuven/Core/TitleText.swift'], `
@@ -40,7 +45,7 @@ export default ({ code, cut, ok, swift }) => {
     c = make(); c.noteStall(); await settle(c)
     same(still.paces.map { Int(($0 / 25000).rounded()) }, [100], "一分钟放了 20 秒：一秒来了三分之一")
     same([c.shown, c.eased, store.asked], [1, 1, 1], "没有更快的、别处也没有：服务器答应压，换上那一份"); same(c.resumeOverride, 120, "从卡住的这一秒起"); same([c.fresh, [c.resumePaused]], [[true], [false]], "从头打开，接着放")
-    same(c.notes, ["更流畅的"], "说一声正在换")
+    same(c.notes, ["更流畅的"], "说一声正在换"); same(c.told, 2, "量线路、问服务器以前先说网络较慢")
     // 压过了还是卡：再压一档；再卡就不动了
     c.source!.converted = true; c.recovering = false
     for n in 2...3 { c.stalls = twice(); c.noteStall(); await settle(c); c.recovering = false; same([c.shown, c.eased], [2, 2], "第 \\(n) 回") }
@@ -70,6 +75,15 @@ export default ({ code, cut, ok, swift }) => {
     // 压小的那一份，服务器转得比放的还慢
     c = make(); c.source!.converted = true; still.late = true; c.eased = 2; c.noteStall(); await settle(c)
     same([still.dropped, still.weary, c.eased, still.paces.count], [1, 1, 2, 0], "它转不过来：换回原来的，不再压一档"); same(c.recovers, ["120.0"], "位置照旧")
+
+    // 压小的那一份放着，网好了没有
+    same(ExternalEase.pace([(1_000_000, 0.5), (1_000_000, 0.5)]), nil, "才两段：不算数"); same(ExternalEase.pace([(1_000_000, 0.5), (2_000_000, 0.5), (3_000_000, 2)]), 2e6, "几段一起算")
+    same(ExternalEase.pace([(900, 0.1), (900, 0.1), (1_000_000, 0.1), (1_000_000, 0.1)]), nil, "太小的段（片尾、只有声音）不算")
+    same([ExternalEase.isBack(need: 1e6, pace: 1.2e6), ExternalEase.isBack(need: 1e6, pace: 1.3e6)], [false, true], "够放原画、还多三成：才算好了")
+    // 真的那一段：忘掉慢的那一笔，只看放着的这一份
+    let easy = Fast(), sending = Fast.Session()
+    func after(_ pace: Double?, cap: Int? = 3_000_000) -> Bool { easy.slow = 1; sending.opened.stream.cap = cap; (sending.reel as! ExternalRelay).pace = pace; easy.noticeSpeed(sending); return easy.slow == nil }
+    same([after(8e6), after(20e6), after(nil), after(20e6, cap: nil)], [false, true, false, false], "够快了才忘；放着的不是压小的，不管")
 
     // 等着的时候一眼一眼地看（五秒一眼，要 7.5 MB/s）
     func looks(_ l: [Double], need: Double? = 7.5e6) -> [Int?] {
@@ -130,6 +144,15 @@ struct ExternalTwin { struct Found { var twin: ExternalTwin }; var path: String 
 }
 @MainActor final class WatchParty { enum Phase { case none, watching }; static let shared = WatchParty(); var phase = Phase.none; func holdForSystem() {} }
 static func plog(_ s: String) {}
+enum Perf { static func log(_ s: String) {} }
+final class ExternalRelay { var pace: Double? }
+@MainActor final class Fast {
+    struct Stream { var cap: Int?, whole: Double? = 7.5e6 }
+    struct Opened { var stream = Stream() }
+    final class Session { var opened = Opened(), reel: AnyObject = ExternalRelay() }
+    var slow: Int?
+${cut(playback, 'private func noticeSpeed(').replace('private func', 'func')}
+}
 @MainActor final class Slow {
     struct T { var seconds: Double }
     final class Item {}
@@ -143,9 +166,12 @@ static func plog(_ s: String) {}
     var shown = 0, fresh: [Bool] = [], turned: [String] = [], recovers: [String] = [], notes: [String] = []
     func begin(_ r: PlayRequest) { began.append(r); (beganPath, eased, startedPlaying) = (r.path, 0, false) }
     func startPosition(_ r: PlayRequest) -> Double? { nil }
+    func gotSoFar() -> Int64? { current.flatMap { ExternalPlayback.shared.received($0.path) } }
     func rerouteIfSlow() { changeLineIfSlow(stallPace()) }
     func reloadEnded() { reloadTask = nil }
     func reconnecting(_ s: String) { notes.append(s) }
+    var told = 0
+    func tellSlow() { told += 1 }
     func show(_ s: Source, _ r: PlayRequest) { shown += 1 }
     func turn(to f: ExternalTwin.Found, from r: PlayRequest, at p: Double?) { turned.append("\\(f.twin.path) \\(p ?? -1)") }
     func recover(_ why: String, error: Error? = nil, position: Double? = nil) { recovers.append("\\(position ?? -1)") }

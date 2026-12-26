@@ -295,10 +295,18 @@ enum NetworkSpeed {
         return manual
     }
 
-    /// 正片的 preferredForwardBufferDuration：100% = 0（交给系统，不设上限）；其余 10 秒 + 每 1% 一秒（80% → 90 秒，0% → 10 秒）。
-    /// 缓冲得多，网一抖也接得上；缓冲得少，中途不看了白下的就少
+    /// 正片的 preferredForwardBufferDuration：10 秒 + 每 1% 一秒（80% → 90 秒，0% → 10 秒，100% → 110 秒）。
+    /// 缓冲得多，网一抖也接得上；缓冲得少，中途不看了白下的就少。
+    /// 不用 0：那是让系统自己挑一个合适的量，常常比我们定的少得多，不是「能存多少存多少」
     static func forwardBuffer(_ percent: Int = current) -> TimeInterval {
-        percent >= 100 ? 0 : 10 + TimeInterval(max(0, percent))
+        10 + TimeInterval(min(100, max(0, percent)))
+    }
+
+    /// 正在放的正片往前存多少秒。至少 60 秒：「自动调整」在慢网上会选得很低，可慢网正要缓冲得深一点才接得住（只有一路码率，播放器降不了）。
+    /// steady：连着放了多久，没停、没卡、没跳过位置。不计费的网上放稳了三分钟，多存到三分钟；自己把速度调低的不多存
+    static func ahead(steady: TimeInterval = 0, thrifty: Bool = true, percent: Int = current) -> TimeInterval {
+        let usual = max(60, forwardBuffer(percent))
+        return steady >= 180 && !thrifty && percent >= 75 ? max(usual, 180) : usual
     }
 
     /// 低于 25%：省流量，主页、资料库里的预告片停在第一帧，等人点播放钮
@@ -341,6 +349,12 @@ final class UsageReporter {
         }
     }
 
+    /// 退出登录：没报出去的不算到下一个登录的人头上
+    func forget() {
+        pending = 0
+        save()
+    }
+
     /// 回到前台：上次没报的先报，然后每 5 分钟报一次
     func appActive() {
         Task { await self.send() }
@@ -370,7 +384,8 @@ final class UsageReporter {
     }
 
     private func send() async {
-        guard !sending, pending > 0, !DemoData.enabled else { return }
+        // 「服务协议与隐私」里还没点同意：先攒着
+        guard !sending, pending > 0, !DemoData.enabled, PrivacyGate.agreed else { return }
         sending = true
         defer { sending = false }
         while pending > 0 {

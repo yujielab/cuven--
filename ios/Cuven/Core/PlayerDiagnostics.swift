@@ -165,6 +165,8 @@ struct PlayerDiagState {
     var dolbyVision = false
     /// HDR10 / HLG：取帧要 10 bit
     var hdr = false
+    /// 自己服务器上的：播放器缓冲以外，另外存在本机的还有几秒（ExternalAhead）
+    var reserve: Double?
     var recovering = false
     /// 这一轮恢复用掉了几次（共 4 次）
     var attempt = 0
@@ -345,7 +347,7 @@ final class PlayerDiagnosticsHUD: UIView {
             out.append(sourceLine(s))
             out.append(videoLine(item, s))
             out.append(tracksLine(item))
-            out.append(bufferLine(p, item, t))
+            out.append(bufferLine(p, item, t, reserve: s.reserve))
             out.append(rateLine(item))
             out.append(contentsOf: errorLines(item))
             out.append(recoveryLine(s, p))
@@ -454,7 +456,7 @@ final class PlayerDiagnosticsHUD: UIView {
         return Line(text: L("音轨：\(audio) · 字幕：\(subs)"), tone: .normal)
     }
 
-    private func bufferLine(_ p: AVPlayer, _ item: AVPlayerItem, _ t: Double) -> Line {
+    private func bufferLine(_ p: AVPlayer, _ item: AVPlayerItem, _ t: Double, reserve: Double?) -> Line {
         let ahead = Self.bufferedAhead(item, at: t)
         let setting = item.preferredForwardBufferDuration
         let keepUp = item.isPlaybackLikelyToKeepUp
@@ -464,7 +466,11 @@ final class PlayerDiagnosticsHUD: UIView {
         let aheadText = String(format: "%.1f", ahead)
         let settingText = setting > 0 ? "\(Int(setting))s" : L("系统")
         let yes = L("是"), no = L("否")
-        let text = L("缓冲：前方 \(aheadText)s · 设定 \(settingText) · 跟得上 \(keepUp ? yes : no) · 见底 \(empty ? yes : no) · 已满 \(full ? yes : no)")
+        var text = L("缓冲：前方 \(aheadText)s · 设定 \(settingText) · 跟得上 \(keepUp ? yes : no) · 见底 \(empty ? yes : no) · 已满 \(full ? yes : no)")
+        if let reserve, reserve >= 1 {
+            let n = Int(reserve)
+            text += L(" · 本机另存 \(n)s")
+        }
         let warn = empty || (!keepUp && p.timeControlStatus != .paused)
         return Line(text: text, tone: warn ? .warn : .normal)
     }

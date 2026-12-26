@@ -971,6 +971,7 @@ private struct LoginScreen: View {
             if m.folded {
                 // iPhone Duo 折起：只有白色面板里的表单（品牌区、脉冲、字标都不画；返回钮在面板里）
                 Color.white
+                    .sealed(.white)
                     .frame(width: m.W, height: m.H)
             } else {
                 Color.black

@@ -6,7 +6,7 @@ export const shelfKit = ({ code, cut }) => {
   const plain = s => s.replace(/@ObservationIgnored /g, '').replace(/private(\(set\))? /g, '');
   const model = ['private func mergedVideos()', 'private func mergedSeries()', 'private func mergedMetas(', 'private func mergedSeriesMetas(', 'private func derive()',
     'var movies: [Video] {', 'func versions(of v: Video)', 'func year(_ v: Video)', 'func meta(_ v: Video)', 'func lead(of v: Video)', 'func video(path: String)', 'func host(_ s: ExternalShelf)',
-    'func season(path: String)', 'func season(ofShow path: String)', 'func sources(of s: Series)', 'func showKey(_ s: Series)', 'func dedupeShows<T>(', 'func uniqueShows(_ list: [Series])', 'var uniqueSeries: [Series]'].map(m => plain(cut(st, m))).join('\n');
+    'func season(path: String)', 'func season(ofShow path: String)', 'func seasonsByShow()', 'private static func card(', 'func sources(of s: Series)', 'func showKey(_ s: Series)', 'func dedupeShows<T>(', 'func uniqueShows(_ list: [Series])', 'var uniqueSeries: [Series]'].map(m => plain(cut(st, m))).join('\n');
   return { model: `${plain(cut(st, 'struct MetaPair {'))}
 @MainActor final class Model {
     var ownVideos: [Video] = [], ownSeries: [Series] = [], shelf = ExternalShelf(), metaPair = MetaPair(), seriesPair = MetaPair()
@@ -23,7 +23,7 @@ ${model}
 ${cut(md, 'struct AnyKey')}
 ${cut(md, 'extension KeyedDecodingContainer {')}
 ${['struct Video:', 'struct CastMember:', 'struct Still:', 'struct Meta:', 'struct Series:'].map(m => cut(md, m)).join('\n')}
-enum L10n { static let isEnglish = false; static func t(_ s: String) -> String { s } }
+enum L10n { static let isEnglish = false; static func t(_ s: String) -> String { s }; static func yearMonth(_ y: Int, _ m: Int) -> String { "\\(y) 年 \\(m) 月" } }
 @MainActor final class OfflineKit { static let shared = OfflineKit(); var films: [Video] = [], shows: [String: Meta] = [:]; func meta(_ p: String) -> Meta? { nil } }
 enum FileName { static func year(_ s: String) -> Int? { nil } }
 struct MediaSpec { var rank: Int; init(name: String) { rank = name.contains("2160p") ? 40 : name.contains("1080p") ? 20 : 0 } }
@@ -127,12 +127,26 @@ ${['struct Place:', 'struct Skip:', 'static func needed(', 'struct Address:', 's
     w.applyCloud(WatchlistDoc(items: [CloudWatchItem(WatchItem(key: "/ram/丙.mkv", kind: .movie, added: t0))], removed: [:]))
     same(w.items.map(\\.key), ["ext:nas/1", "/ram/丙.mkv"], "云端来的盖下来：外接的按加的先后插回去")
     w.toggle("ext:nas/1", kind: .movie); same(w.removed.count, 0, "拿掉外接的：不记给别的设备")
+
+    // 清单重收以后，文件归到了别的季：看到哪儿、什么时候看的不动，只改归在哪儿
+    let n = CloudSync.shared.n
+    p.absorb([e("ext:nas/a", 900, 5, series: "ext:nas/tv/鬼灭/1"), e("ext:nas/b", 60, 6, series: "ext:nas/tv/片段/2023"), e("ext:nas/c", 60, 7)], dropping: [])
+    p.refile(["ext:nas/a": ExternalSpot(season: "ext:nas/tv/鬼灭/202301", episode: 2), "ext:nas/b": ExternalSpot(film: "ext:nas/b"), "ext:nas/c": ExternalSpot(season: "ext:nas/tv/说法/2023", episode: 3, label: "2023-05-08 12:38"), "ext:nas/没看过": ExternalSpot(film: "ext:nas/x")])
+    let a = p.entries["ext:nas/a"]!, b = p.entries["ext:nas/b"]!, c = p.entries["ext:nas/c"]!
+    ok(a.seriesPath == "ext:nas/tv/鬼灭/202301" && a.episode == 2 && a.subtitle == "第 2 集" && a.position == 900 && a.updated == t0.addingTimeInterval(5), "换了季：接着看的位置还在（\\(a)）")
+    ok(b.seriesPath == nil && b.episode == nil && b.subtitle == nil && b.position == 60, "现在认出是一部电影（\\(b)）")
+    ok(c.seriesPath == "ext:nas/tv/说法/2023" && c.episode == 3 && c.subtitle == "2023-05-08 12:38", "现在认出是一集，写着哪一天（\\(c)）")
+    ok(p.entries["ext:nas/没看过"] == nil && CloudSync.shared.n == n, "没看过的不添，也不叫云同步")
+    w.items = [WatchItem(key: "ext:nas/tv/鬼灭/1", kind: .series, added: t0), WatchItem(key: "ext:nas/s1", kind: .movie, added: t0), WatchItem(key: "ext:nas/tv/鬼灭/202301", kind: .series, added: t0), WatchItem(key: "/ram/甲.mkv", kind: .movie, added: t0)]
+    w.refile(["ext:nas/tv/鬼灭/1": "ext:nas/tv/鬼灭/202301", "ext:nas/s1": "ext:nas/tv/说法/2023"])
+    same(w.items.map { "\\($0.key) \\($0.kind.rawValue)" }, ["ext:nas/tv/鬼灭/202301 series", "ext:nas/tv/说法/2023 series", "/ram/甲.mkv movie"], "想看的跟过去，两份并成一条；片库里的不动")
   `, `
 ${cut(st, 'struct WatchEntry:')}
 ${cut(st, 'struct WatchItem:')}
 enum DemoData { static let enabled = false }
 struct Video { var path: String }
 struct Series { var path: String, season: Int? = nil }
+struct EpisodeFile { var ep: Int?; var path: String; var name: String; var last: Int? = nil; var label: String? = nil; ${/var text: String\? \{[^\n]*/.exec(read('Cuven/Core/Models.swift'))[0]} }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); func schedule() {} }
 @MainActor final class ExternalStore { static let shared = ExternalStore(); var adopted: [String] = []; func adopt(_ p: String) { adopted.append(p) } }
 @MainActor final class CloudSync { enum N { case progress, watchlist }; static let shared = CloudSync(); var n = 0; func touch(_ x: N) { n += 1 } }
@@ -145,13 +159,13 @@ ${cut(cs, 'struct ProgressDoc:')}
     var entries: [String: WatchEntry] = [:], removed: [String: Int64] = [:]
     func saveRemoved() {}
     func persist(upload: Bool = true) { if upload { CloudSync.shared.touch(.progress) } }
-${['func update(_ e: WatchEntry)', 'private func put(_ e', 'func finish(_ path', 'func clearAll()', 'private func tomb(', 'func cloudDoc() -> ProgressDoc', 'func applyCloud(_ doc: ProgressDoc)'].map(m => plain(cut(cut(st, 'final class PlaybackStore {'), m))).join('\n')}
+${['func update(_ e: WatchEntry)', 'private func put(_ e', 'func finish(_ path', 'func clearAll()', 'private func tomb(', 'func cloudDoc() -> ProgressDoc', 'func applyCloud(_ doc: ProgressDoc)', 'func absorb(', 'func refile('].map(m => plain(cut(cut(st, 'final class PlaybackStore {'), m))).join('\n')}
 }
 @MainActor final class WatchlistStore {
     var items: [WatchItem] = [], removed: [String: Int64] = [:]
     func saveRemoved() {}
     func save(upload: Bool = true) { if upload { CloudSync.shared.touch(.watchlist) } }
-${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: WatchlistDoc)'].map(m => plain(cut(cut(st, 'final class WatchlistStore {'), m))).join('\n')}
+${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: WatchlistDoc)', 'func refile('].map(m => plain(cut(cut(st, 'final class WatchlistStore {'), m))).join('\n')}
 }`]);
 
   // ── 令牌作废了：拿存着的密码重新登录，几处一起发现的也只登录一次 ──
@@ -293,10 +307,28 @@ struct EmbyClient: Sendable {
     same(m.series.first { $0.path == "ext:nas00001/tv/s/0" }?.seasonLabel, "特别篇", "第 0 季写「特别篇」")
     same(m.series.filter { $0.path.hasPrefix("ext:nas00001/tv/s") }.sorted { $0.seasonSlot < $1.seasonSlot }.map(\\.season), [2, 0], "季菜单里特别篇排最后")
 
+    // 同名不同年的两部：没认出来的名字带上年份，不然界面上归成一张卡，有一部看不到；认出来的用资料里的名字
+    do {
+        func old(_ k: String, _ y: Int?, _ id: Int? = nil) -> ExternalShow {
+            var s = show(k, "射雕英雄传", (1, 5)); s.year = y; s.tmdb = id; return s
+        }
+        let web = ExternalServer(id: "dav00001", kind: .webdav, name: "NAS", base: "http://nas:5244", username: "")
+        func titles(_ l: [ExternalShow]) -> [String] { ExternalShelf.build([(server: web, catalog: ExternalCatalog(shows: l))], book: ExternalBook(), english: false).series.map(\\.name).sorted() }
+        same(titles([old("a", 1983), old("b", 2003)]), ["射雕英雄传 (1983)", "射雕英雄传 (2003)"], "同名不同年、没认出来的：带上年份")
+        same(titles([old("a", 1983)]), ["射雕英雄传"], "只有一部的不带")
+        same(titles([old("a", 1983), old("b", 1983)]), ["射雕英雄传", "射雕英雄传"], "同一年的不带（那是一部的两份）")
+        same(titles([old("a", 1983, 1111), old("b", 2003)]), ["射雕英雄传", "射雕英雄传 (2003)"], "认出来的那部不带")
+        func s(_ n: Int) -> Series { Series(id: "\\(n)", path: "\\(n)", title: "剧", en: nil, season: n, year: "", episodes: 4, full: true, added: "") }
+        ok(AppModel.preferredSeason(s(2024), over: s(202304)) && AppModel.preferredSeason(s(202304), over: s(2023)) && !AppModel.preferredSeason(s(1), over: s(2)), "「2024 年」比「2023 年 4 月」新")
+    }
+
     // 没列出来的那几季也找得到，来源里几处都有；同一台上有两个条目的，留集最全的
     same(m.season(path: "ext:nas00001/tv/s/1")?.episodes, 8, "别处有同一季、没列出来的：照样找得到")
     same(m.sources(of: m.season(path: "/ram/剧S1")!).map(\\.path), ["/ram/剧S1", "ext:nas00001/tv/s/1", "ext:jelly001/tv/t/1"], "同一季的几处来源")
     same(m.season(ofShow: "ext:jelly001/tv/t").map { m.showKey($0) }, "t700", "整部剧的路径：找到片库里的那张卡")
+    // 一台服务器的整页一次问几千部：排成表查，和一部一部问的一样
+    let card = m.seasonsByShow(), shows = ["ext:jelly001/tv/t", "ext:nas00001/tv/s", "ext:nas00001/tv/u", "ext:nas00001/tv/没有"]
+    same(shows.map { card($0)?.path ?? "没有" }, shows.map { m.season(ofShow: $0)?.path ?? "没有" }, "一次问很多部和一部一部问的一样")
     let two = [("ext:nas00001/tv/x/1", 1), ("/ram/a", 5), ("ext:nas00001/tv/y/1", 9), ("ext:jelly001/tv/z/1", 2)].map { p, n in Series(id: p, path: p, title: "剧", en: nil, season: 1, year: "", episodes: n, full: true, added: "") }
     same(AppModel.perPlace(two).map(\\.path), ["ext:nas00001/tv/y/1", "/ram/a", "ext:jelly001/tv/z/1"], "一台服务器上同一部剧有两个条目：留集多的那个，先后不变")
     same(AppModel.perPlace(two, keep: "ext:nas00001/tv/x/1").map(\\.path).first, "ext:nas00001/tv/x/1", "正开着的那个不换掉")

@@ -13,6 +13,10 @@ struct ShelfView: View {
     let shelf: Shelf
     /// 某一类：片库的列完以后，接着列用户几台媒体服务器上的
     @State private var feed: ServerFeed?
+    /// 「已下载」：现在有哪几张（DownloadsWatch 写进来；nil 是第一帧，还没写）
+    @State private var picks: [OfflinePick]?
+    /// 「已下载」：正问要不要删的那一张
+    @State private var dropping: HomeEntry?
 
     var body: some View {
         if shelf.blurb != nil {
@@ -45,8 +49,9 @@ struct ShelfView: View {
                         .padding(.trailing, insets.trailing)
                 } else {
                     EntryGrid(entries: entries, metrics: metrics, slot: "shelf-" + shelf.key,
-                              movieID: "shelf-movie", seriesID: "shelf-series")
+                              movieID: "shelf-movie", seriesID: "shelf-series", downloads: isDownloads)
                         .environment(\.listsContinue, isContinueWatching)
+                        .environment(\.droppingDownload, isDownloads ? $dropping : nil)
                         // 大标题到网格、页底留多少：各页同一套（pageTop / pageBottom），以前 8 / 40
                         .padding(.top, metrics.pageTop)
                         .padding(.bottom, metrics.pageBottom)
@@ -60,7 +65,9 @@ struct ShelfView: View {
             // 整页铺满（连同侧边那一列），网格留在安全区里
             .ignoresSafeArea(edges: .horizontal)
         }
-        .background(Theme.bg)
+        .pageGround()
+        .background { if isDownloads { DownloadsWatch(value: $picks) } }
+        .modifier(DropDownloadQuestion(entry: $dropping))
         .navigationTitle(shelf.title)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -75,6 +82,8 @@ struct ShelfView: View {
         if case .continueWatching = shelf { return true }
         return false
     }
+
+    private var isDownloads: Bool { shelf == .downloads }
 
     /// 片库还没到（载入中，或还没开始）：没问成的照常出空状态
     private var libraryLoading: Bool {
@@ -105,6 +114,8 @@ struct ShelfView: View {
                 if let v = model.video(path: e.path) { return seen.insert("m:" + v.path).inserted ? .movie(v) : nil }
                 return nil
             }
+        case .downloads:
+            return model.entries(offline: picks ?? DownloadsWatch.now)
         case .genre(let g):
             // 某一类：先电影（最新入库的在前），再剧集
             return model.movies(inGenre: g).map { .movie($0) } + model.series(inGenre: g).map { .series($0) }
@@ -145,6 +156,14 @@ struct ShelfView: View {
             } actions: {
                 browseAll
             }
+        case .downloads:
+            ContentUnavailableView {
+                Label(L("还没有下载的影片"), systemImage: "arrow.down.circle")
+            } description: {
+                Text(L("在详情页下载的电影和剧集会显示在这里。"))
+            } actions: {
+                browseAll
+            }
         default:
             ContentUnavailableView(L("暂无影片"), systemImage: "film",
                                    description: Text(L("这一类的电影和剧集会显示在这里。")))
@@ -180,6 +199,58 @@ private struct ShelfSkeletonGrid: View {
         .padding(.horizontal, metrics.margin)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L("正在载入"))
+    }
+}
+
+/// 「已下载」那一页有哪几张。单独一小块看着（卡顿）：每下好一段都要变一次，多了一张、少了一张才写给那一页
+private struct DownloadsWatch: View {
+    @Binding var value: [OfflinePick]?
+
+    static var now: [OfflinePick] {
+        OfflinePick.all(Array(Precache.shared.items.values), servers: Set(ExternalStore.shared.servers.map(\.id)), partial: true)
+    }
+
+    var body: some View {
+        let list = Self.now
+        Color.clear
+            .onChange(of: list, initial: true) { _, l in
+                if value != l { value = l }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// 「已下载」那一页的「删除下载」先问一句；一季的是下载好的几集一起删
+private struct DropDownloadQuestion: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Binding var entry: HomeEntry?
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(L("删除下载？"), isPresented: Binding(get: { entry != nil }, set: { if !$0 { entry = nil } }), titleVisibility: .visible, presenting: entry) { e in
+                Button(L("删除下载"), role: .destructive) {
+                    switch e {
+                    case .movie(let v): Precache.shared.delete(path: v.path)
+                    case .series(let s): Precache.shared.delete(series: s.path)
+                    }
+                }
+                Button(L("取消"), role: .cancel) {}
+            } message: { e in
+                Text(message(e))
+            }
+    }
+
+    private func message(_ e: HomeEntry) -> String {
+        let device = DetailDownloadStarter.deviceName
+        switch e {
+        case .movie(let v):
+            // 片库里没有它了的：删了就再也下不到了
+            if Precache.shared.item(path: v.path)?.gone == true { return L("《\(model.title(v))》的这个版本已从片库移除，删除后不能再次下载。") }
+            return L("这部影片会从这台 \(device) 上移除。之后可以再次下载。")
+        case .series(let s):
+            if Precache.shared.items.values.contains(where: { $0.series == s.path && $0.gone == true }) { return L("《\(s.displayTitle(model.seriesMetas[s.path]))》的这个版本已从片库移除，删除后不能再次下载。") }
+            return L("这一季下载的几集会从这台 \(device) 上移除。之后可以再次下载。")
+        }
     }
 }
 

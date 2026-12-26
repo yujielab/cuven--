@@ -32,6 +32,7 @@ private final class PlexWeb: NSObject, ASWebAuthenticationPresentationContextPro
 struct PlexSignInSheet: View {
     /// 重新登录的是哪一台；新添加的是 nil
     let editing: ExternalServer?
+    let added: (String) -> Void
 
     private enum Step { case start, pick }
     private enum Reach { case testing, up(ExternalLine), down }
@@ -84,26 +85,12 @@ struct PlexSignInSheet: View {
                 .accessibilityIdentifier("plex-sign-in")
             ProfileStatusLine(status: status)
                 .padding(.horizontal, 4)
-            if let s = editing {
-                AccountCard {
-                    NavigationLink { ExternalLinesView(id: s.id) } label: {
-                        AccountRow(icon: "point.3.connected.trianglepath.dotted", title: L("线路"), subtitle: lineTitle(s), subtitleLines: 1, subtitleTruncation: .middle) { AccountChevron() }
-                    }
-                    .buttonStyle(AccountRowPress())
-                }
-                .padding(.bottom, 12)
-            }
             Text(L("Plex 是 Plex, Inc. 的商标。"))
                 .font(.footnote)
                 .foregroundStyle(DSInk.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 4)
         }
-    }
-
-    private func lineTitle(_ s: ExternalServer) -> String {
-        let now = ExternalStore.shared.server(s.id) ?? s
-        return now.routes.first { $0.base == now.base }?.title ?? now.host
     }
 
     private func signIn() {
@@ -262,6 +249,7 @@ struct PlexSignInSheet: View {
         guard !list.isEmpty, !done else { return }
         done = true
         for d in list { ExternalStore.shared.add(plex: d) }
+        if editing == nil, list.count == 1 { added(list[0].server.id) }
         status = .success(editing == nil ? L("已添加") : L("已保存"))
         Haptics.success()
         Task { @MainActor in

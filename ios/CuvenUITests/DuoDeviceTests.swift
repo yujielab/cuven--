@@ -19,7 +19,7 @@ final class DuoDeviceTests: XCTestCase {
     }
 
     /// 隐私同意闸门（网页版 #pgSheet）：登录后没同意过就盖上。演示数据默认不出，这里用 -CuvenPrivacy YES 强制。
-    /// 弹层本身只有文案与合成内容；勾满三项，「同意并继续」以后应当到主页（通知权限挪到账户页的开关里）
+    /// 弹层本身只有文案与合成内容；两份文件点开、关掉，勾满四项，「同意并继续」以后应当到主页（通知权限挪到账户页的开关里）
     func testPrivacyGate() {
         XCUIDevice.shared.orientation = .portrait
         let app = launch(privacy: true)
@@ -28,14 +28,18 @@ final class DuoDeviceTests: XCTestCase {
         sleep(2)                                   // 弹层推上来、标题与要点依次升上来
         report(app, "privacy")
         snap("duo-00c-privacy")
-        XCTAssertFalse(agree.isEnabled, "三项都没勾，「同意并继续」不该能点")
+        XCTAssertFalse(agree.isEnabled, "一项都没勾，「同意并继续」不该能点")
 
-        // 展开完整说明，再往下滚到「您的选择」
-        let disclose = app.buttons["pg-disclose"].firstMatch
-        if disclose.waitForExistence(timeout: 3) { disclose.tap(); sleep(1) }
+        // 两份文件各点开看一眼，关掉回到原处，再往下滚到要勾的几格
+        for id in ["pg-read-terms", "pg-read-privacy"] {
+            guard let row = reveal(app, id, swipes: 4) else { print("DUO privacy: \(id) not found"); continue }
+            row.tap(); sleep(1)
+            snap("duo-00d-\(id)")
+            app.navigationBars.buttons.firstMatch.tap(); sleep(1)
+        }
         app.swipeUp(); sleep(1)
         snap("duo-00d-privacy-2")
-        for id in ["pg-privacy", "pg-cross", "pg-age"] {
+        for id in ["pg-terms", "pg-privacy", "pg-cross", "pg-age"] {
             if let row = reveal(app, id, swipes: 6) { row.tap(); usleep(300_000) } else { print("DUO privacy: \(id) not found") }
         }
         snap("duo-00e-privacy-done")

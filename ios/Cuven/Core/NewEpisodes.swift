@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import UserNotifications
 
-// MARK: - 追剧：下一集到了说一声（跟「新片上架通知」同一个开关）
+// MARK: - 追剧：下一集到了说一声（「新片和新剧集通知」那个开关）
 //
 // NewTitles 只说全新的影片、全新的一季；正追着的剧多了一集，以前哪里都不说。
 // · 追着的：最近 90 天看过、看到头了的剧。说的只有接着看的那一集（或者下一季的第 1 集），一次来了几集也只说头一集
@@ -33,7 +33,7 @@ struct EpisodeBook: Codable, Equatable {
 
     /// 正追着、看到头了的：e 是这部剧最近看的那一集
     static func isCaughtUp(_ e: WatchEntry, now: Double) -> Bool {
-        e.seriesPath != nil && e.hidden != true && e.fraction >= 0.95 && now - e.updated.timeIntervalSince1970 < following
+        e.seriesPath != nil && e.hidden != true && e.fraction >= WatchEntry.seen && now - e.updated.timeIntervalSince1970 < following
     }
 
     /// 收下一份剧集表。只增不减：一时少列了一截、过后又回来的，不当成新的
@@ -48,6 +48,13 @@ struct EpisodeBook: Codable, Equatable {
         }
         counts = all
         steps = steps.mapValues { $0.filter { now - $0.at < Self.window } }.filter { !$0.value.isEmpty }
+    }
+
+    /// 文件夹、WebDAV 的清单重收以后，原来就有的几集换了季（ExternalShift.flow）：算在新的那一季里早就有的
+    mutating func refile(_ flow: [String: Int]) {
+        guard var all = counts else { return }
+        for (path, n) in flow { let c = (all[path] ?? 0) + n; all[path] = c > 0 ? c : nil }
+        counts = all
     }
 
     /// 这一季里排在第 index 的那一集，是不是看完 e 以后才到的。
@@ -76,14 +83,21 @@ struct EpisodeBook: Codable, Equatable {
         if today[path] == nil { today[path] = now }
     }
 
+    /// 今天刚到、还没开始看
+    static func isFresh(_ e: WatchEntry, _ today: [String: Double], now: Double) -> Bool { e.position <= 30 && today[e.path].map { now - $0 < day } == true }
+
     /// 今天刚到、还没开始看的排最前（后到的在前），别的先后不变
     static func lead(_ l: [WatchEntry], _ today: [String: Double], now: Double) -> [WatchEntry] {
         guard !today.isEmpty else { return l }
-        func isNew(_ e: WatchEntry) -> Bool { e.position <= 30 && today[e.path].map { now - $0 < day } == true }
+        func isNew(_ e: WatchEntry) -> Bool { isFresh(e, today, now: now) }
         return l.filter(isNew).sorted { today[$0.path] ?? 0 > today[$1.path] ?? 0 } + l.filter { !isNew($0) }
     }
 
-    static func text(_ title: String, season: Int, episode: Int) -> String { L("《\(title)》第 \(season) 季第 \(episode) 集可以看了") }
+    /// 按年份、按月份放的，不写「第 2023 季」
+    static func text(_ title: String, season: Int, episode: Int) -> String {
+        if let when = Series.yearText(season) { return L("《\(title)》\(when)第 \(episode) 集可以看了") }
+        return L("《\(title)》第 \(season) 季第 \(episode) 集可以看了")
+    }
 }
 
 @MainActor
@@ -131,11 +145,15 @@ final class NewEpisodes {
         return true
     }
 
+    func refile(_ flow: [String: Int]) { if !flow.isEmpty { _ = change { $0.refile(flow) } } }
+
     nonisolated static func key(_ show: String, _ season: Int, _ episode: Int) -> String { "\(show)|\(season)|\(episode)" }
     /// 上次在后台问这台服务器是什么时候
     func asked(_ server: String) -> Double { book.asked[server] ?? 0 }
     func ask(_ server: String) -> Bool { change { $0.asked[server] = Date().timeIntervalSince1970 } }
     func lead(_ l: [WatchEntry]) -> [WatchEntry] { EpisodeBook.lead(l, today, now: Date().timeIntervalSince1970) }
+    /// 「继续观看」那张卡上写不写「新一集」
+    func isFresh(_ e: WatchEntry) -> Bool { EpisodeBook.isFresh(e, today, now: Date().timeIntervalSince1970) }
     /// 服务器上新的一季的第 1 集已经说过：片库随后也有了，不再说一遍
     func opened(_ id: Int, season: Int) -> Bool { book.told[Self.key("t\(id)", season, 1)] != nil }
 
@@ -144,7 +162,8 @@ final class NewEpisodes {
     /// 片库的剧集表刚取到（AppModel.refreshSeries、后台刷新）。WebDAV 上的分集就在清单里，一起看
     func library(_ own: [Series], _ model: AppModel?) async {
         let store = ExternalStore.shared
-        let files = model?.series.filter { s in s.isExternal && !s.isWhole && ExternalPath.server(of: s.path).flatMap { store.server($0) }?.kind.isMediaServer == false } ?? []
+        // 头一次还没读完的先不记：剩下的那些读到了，不能当成刚更新的
+        let files = model?.series.filter { s in s.isExternal && !s.isWhole && ExternalPath.server(of: s.path).flatMap { store.server($0) }.map { !$0.kind.isMediaServer && !store.partly.contains($0.id) } == true } ?? []
         let list = own + files
         // 取空了的多半是没取成，不当成记过一遍
         guard !DemoData.enabled, !busy, !own.isEmpty else { return }
@@ -178,7 +197,7 @@ final class NewEpisodes {
             guard let sp = e.seriesPath, let n = e.episode, let all = shows[k], let here = all.first(where: { $0.path == sp }),
                   let (s, f) = await next(after: e, n, here, all) else { continue }
             // 取分集的这一会儿里又看了别的、换了账户，或者这一集早就看过
-            guard play.entries[e.path] == e, play.lastEpisode(of: sp) == e, (play.entry(f.path)?.fraction ?? 0) < 0.95, let ep = f.ep else { continue }
+            guard play.entries[e.path] == e, play.lastEpisode(of: sp) == e, (play.entry(f.path)?.fraction ?? 0) < WatchEntry.seen, let ep = f.ep else { continue }
             let number = max(1, s.seasonSlot)
             if model != nil { queue(f, in: s, after: e, play) }
             news.append(News(keys: [Self.key(k, number, ep), Self.key(s.path, number, ep)], season: s.path,
