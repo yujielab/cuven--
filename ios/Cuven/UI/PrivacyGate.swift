@@ -21,9 +21,9 @@ import UIKit
 enum PrivacyGate {
     static let key = "cuven_privacy_consent_v1"
     /// 同意页是哪一版：协议、说明、要勾的几格，改了哪一样都换一个新的，每个人重新看、重新勾一次
-    static let version = "2026-12-26.2"
+    static let version = "2026-12-28"
     /// 其中《服务协议》是哪一版：和 Resources/Terms.json 里的 v、官网写的生效日期同一个
-    static let terms = "2026-12-26"
+    static let terms = "2026-12-28"
 
     struct Record: Codable {
         struct Scopes: Codable {

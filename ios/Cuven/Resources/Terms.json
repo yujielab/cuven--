@@ -1,7 +1,7 @@
 {
- "v": "2026-12-26",
+ "v": "2026-12-28",
  "zh": {
-  "date": "2026 年 12 月 26 日起生效",
+  "date": "2026 年 12 月 28 日起生效",
   "parts": [
    {
     "id": "who",
@@ -55,7 +55,7 @@
        ],
        [
         {
-         "t": "我们会尽快回复，通常不会超过 72 小时。我们的网站是 www.cuven.us 与 share.cuven.us，付款只在 www.cuven.us/pay 进行。2026 年 12 月 26 日以前的订单，仍在 share.cuven.us 办理。Cuven Max 没有建立任何 Telegram 群组。"
+         "t": "我们会尽快回复，通常不会超过 72 小时。我们的网站是 www.cuven.us，付款只在 www.cuven.us/pay 进行。2026 年 12 月 26 日以前发出的订单链接，照常可以打开，会转到本站继续办理。Cuven Max 没有建立任何 Telegram 群组。"
         }
        ]
       ]
@@ -67,11 +67,11 @@
     "title": "您所购买的",
     "items": [
      {
-      "name": "100 USDT 买到什么",
+      "name": "您买到什么",
       "text": [
        [
         {
-         "t": "100 USDT 买到的，是 Cuven Max 这一程序",
+         "t": "您买到的，是 Cuven Max 这一程序",
          "b": true
         },
         {
@@ -151,7 +151,7 @@
       "text": [
        [
         {
-         "t": "上述以外的，均为赠送，不计入 100 USDT："
+         "t": "上述以外的，均为赠送，不计入价格："
         }
        ],
        [
@@ -227,11 +227,21 @@
     "title": "付款与签名",
     "items": [
      {
+      "name": "价格",
+      "text": [
+       [
+        {
+         "t": "一份的价格为 100 USDT。设有活动时，价格与起止时间以付款页所示为准。订单开出以后，在它的付款期限之内，价格不变。活动前后的差价，不退不补。"
+        }
+       ]
+      ]
+     },
+     {
       "name": "付款方式",
       "text": [
        [
         {
-         "t": "只接受 USDT，只使用 Arbitrum One 网络，只在 www.cuven.us/pay。请按付款页所示的金额转账，一位不可有差：100 USDT 之后的几位小数，用于识别您的这一笔。转账手续费由网络或交易所收取，并非由我们收取。"
+         "t": "只接受 USDT，只使用 Arbitrum One 网络，只在 www.cuven.us/pay。每张订单有一个专属的收款地址，只用这一次。请按付款页所示的地址与金额转账，网络为 Arbitrum One。转账手续费由网络或交易所另行收取。"
         }
        ]
       ]
@@ -321,11 +331,11 @@
        ],
        [
         {
-         "t": "依这一条购买的，除“被超越”以外，没有退款的权利。",
+         "t": "依这一条购买的，退款适用三项：7 天无理由退还一半、超过 72 小时仍未签好、被整体超越。",
          "b": true
         },
         {
-         "t": "下文“可退多少”中的其他各项，包括签名超过 72 小时与改变主意，均不适用。付款以前，请先确认您接受这一点。"
+         "t": "后两项均全额退还。下文“可退多少”中的其他各项，均不适用。付款以前，请先确认您接受这一点。"
         }
        ],
        [
@@ -356,7 +366,7 @@
       "text": [
        [
         {
-         "t": "依“中国大陆的豁免”购买的，只适用“整体超越”这一项。"
+         "t": "依“中国大陆的豁免”购买的，适用“7 天无理由”“超过 72 小时仍未签好”与“整体超越”三项。"
         }
        ]
       ],
@@ -364,32 +374,92 @@
        [
         "超过 72 小时仍未签好",
         "签好以前",
-        "100 USDT"
+        "所付全额"
        ],
        [
-        "改变主意",
-        "付款 14 天以内",
-        "50 USDT"
+        "7 天无理由",
+        "付款 7 天以内",
+        "所付总额的 50%"
        ],
        [
         "改变主意（您居住在欧盟，且签名尚未开始制作）",
         "付款 14 天以内",
-        "100 USDT"
+        "所付全额"
        ],
        [
         "您居住在欧盟，始终无法安装，且我们未能协助解决",
         "签好 14 天以内",
-        "100 USDT"
+        "所付全额"
        ],
        [
         "iOS 上有其他播放器，整体超越 Cuven Max",
         "随时",
-        "100 USDT"
+        "所付全额"
        ],
        [
         "其他情形",
         "—",
         "不退款"
+       ]
+      ]
+     },
+     {
+      "name": "7 天无理由退款",
+      "text": [
+       [
+        {
+         "t": "付款 7 天以内，您可以不说明理由，申请退款，我们退还您所付总额的 50%。不论您身在何处，也不论是否依中国大陆的豁免购买，一律适用。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "其余的 50%",
+      "text": [
+       [
+        {
+         "t": "不予退还，由两部分组成，各占您所付总额的 25%：员工服务费，与名额占用赔偿。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "员工服务费（25%）",
+      "text": [
+       [
+        {
+         "t": "自您付款起，我们的员工即开始为您工作：核对付款、登记设备、排定顺序、制作签名、开通账户。这笔费用，支付的是已经为您付出、以及专为您预留的工作时间，不因您尚未安装、尚未使用，或签名尚未完成而减少。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "名额占用赔偿（25%）",
+      "text": [
+       [
+        {
+         "t": "我们每天接待的客人有限。您付款以后，当日的一个名额即为您保留，不再让予他人；您退款时，这一天已经过去，名额无法补给别的客人。这笔赔偿，弥补的是它空置的损失，按固定比例计算，双方均不另行举证，我们也不再就同一损失向您主张其他费用。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "不作扣除的",
+      "text": [
+       [
+        {
+         "t": "超过 72 小时仍未签好的，或经认定被整体超越的，全额退还，不作以上扣除。"
+        }
+       ]
+      ]
+     },
+     {
+      "name": "法律另有规定的",
+      "text": [
+       [
+        {
+         "t": "您居住地的法律给予您更长的期限、更多的退还，而且不允许以约定排除的，从其规定。例如您居住在欧盟，付款 14 天以内、签名尚未开始制作的，仍可全额撤回。"
+        }
        ]
       ]
      },
@@ -439,7 +509,7 @@
          "a": "mailto:customer@cuven.us"
         },
         {
-         "t": "，或在付款页最下方的“写给我们”中说明：订单号、原因，以及收款用的 Arbitrum One 地址。无法安装的，请先让我们协助您解决一次。"
+         "t": "，或在付款页最下方的“写给我们”中说明：订单号，以及收款用的 Arbitrum One 地址；7 天以内的不必写原因，其他情形请写明。无法安装的，请先让我们协助您解决一次。"
         }
        ]
       ]
@@ -478,7 +548,7 @@
          "b": true
         },
         {
-         "t": "即表示您要求我们立即开始制作，并知悉：签名一经开始制作，这项撤回权随即消失，此后改变主意，按上文退还一半。"
+         "t": "即表示您要求我们立即开始制作，并知悉：签名一经开始制作，这项撤回权随即消失，此后申请退款，按上文“7 天无理由”办理，退还一半。"
         }
        ],
        [
@@ -767,7 +837,7 @@
          "t": "无论出于何种原因、以何种理由提出，我们就一份 Cuven Max 承担的全部责任，"
         },
         {
-         "t": "合计不超过您为它支付的 100 USDT",
+         "t": "合计不超过您为它支付的金额",
          "b": true
         },
         {
@@ -950,6 +1020,11 @@
       "text": [
        [
         {
+         "t": "2026 年 12 月 28 日：第三版。付款改为每张订单一个专属的收款地址；写明活动价与差价；各项退款改写为您所付金额的全部或一半；赔偿上限改写为您所付的金额；依中国大陆的豁免购买、超过 72 小时仍未签好的，同样全额退还；改变主意的退款，改为所有地区付款 7 天以内、无须理由、退还 50%，并写明其余 50% 的构成；依中国大陆的豁免购买的，同样适用。"
+        }
+       ],
+       [
+        {
          "t": "2026 年 12 月 26 日：第二版。付款改在 www.cuven.us/pay；居住在欧盟的客人可以选择是否现在就开始签名；欧盟客人的各项条件，改按居住地认定；好友通行证送出以后不能换人，何时送出不设期限；付款之后查明所在地不在名单之内的，一并停用，不予退款；增加中国大陆的豁免；写明“超越”如何由第三方双盲测试认定；每天的付款名额有限。"
         }
        ],
@@ -965,7 +1040,7 @@
   ]
  },
  "en": {
-  "date": "Effective December 26, 2026",
+  "date": "Effective December 28, 2026",
   "parts": [
    {
     "id": "who",
@@ -1019,7 +1094,7 @@
        ],
        [
         {
-         "t": "We reply as soon as we can, usually within 72 hours. Our websites are www.cuven.us and share.cuven.us, and we take payment only at www.cuven.us/pay. Orders placed before December 26, 2026 are still handled on share.cuven.us. Cuven Max has not set up any Telegram groups."
+         "t": "We reply as soon as we can, usually within 72 hours. Our website is www.cuven.us, and we take payment only at www.cuven.us/pay. Order links sent before December 26, 2026 still open as usual and bring you to this site to continue. Cuven Max has not set up any Telegram groups."
         }
        ]
       ]
@@ -1031,11 +1106,11 @@
     "title": "What you buy",
     "items": [
      {
-      "name": "What 100 USDT buys",
+      "name": "What you buy",
       "text": [
        [
         {
-         "t": "100 USDT buys the Cuven Max app",
+         "t": "What you buy is the Cuven Max app",
          "b": true
         },
         {
@@ -1115,7 +1190,7 @@
       "text": [
        [
         {
-         "t": "Everything beyond the list above is complimentary and is not part of the 100 USDT:"
+         "t": "Everything beyond the list above is complimentary and is not part of the price:"
         }
        ],
        [
@@ -1191,11 +1266,21 @@
     "title": "Payment and signing",
     "items": [
      {
+      "name": "Price",
+      "text": [
+       [
+        {
+         "t": "One purchase costs 100 USDT. During a promotion, the price and its start and end times are as shown on the payment page. Once an order is opened, its price does not change within its payment window. Differences in price before and after a promotion are neither refunded nor charged."
+        }
+       ]
+      ]
+     },
+     {
       "name": "How to pay",
       "text": [
        [
         {
-         "t": "We accept USDT only, on the Arbitrum One network only, and at www.cuven.us/pay only. Send exactly the amount shown on the payment page: the decimals after 100 USDT are how we recognize your payment. Transfer fees go to the network or the exchange, not to us."
+         "t": "We accept USDT only, on the Arbitrum One network only, and at www.cuven.us/pay only. Each order has its own payment address, used only once. Please send to the address and in the amount shown on the payment page, over the Arbitrum One network. Transfer fees are charged separately by the network or the exchange."
         }
        ]
       ]
@@ -1285,11 +1370,11 @@
        ],
        [
         {
-         "t": "If you buy under this item, you have no right to a refund, except where Cuven Max is surpassed.",
+         "t": "For purchases under this item, three kinds of refund apply: half back within 7 days, no reason needed; not being signed within 72 hours; and being surpassed overall.",
          "b": true
         },
         {
-         "t": " The other cases under “What you get back” below, including signing that takes longer than 72 hours and a change of mind, do not apply. Before you pay, please make sure you accept this."
+         "t": " In the last two cases, the refund is in full. The other cases under “What you get back” below do not apply. Before you pay, please make sure you accept this."
         }
        ],
        [
@@ -1320,7 +1405,7 @@
       "text": [
        [
         {
-         "t": "For purchases under the exemption for mainland China, only the “surpasses Cuven Max overall” case applies."
+         "t": "For purchases under the exemption for mainland China, three cases apply: “7 days, no reason needed”, “not signed within 72 hours”, and “surpassed Cuven Max overall”."
         }
        ]
       ],
@@ -1328,32 +1413,92 @@
        [
         "Not signed within 72 hours",
         "Before it is signed",
-        "100 USDT"
+        "All you paid"
        ],
        [
-        "A change of mind",
-        "Within 14 days of paying",
-        "50 USDT"
+        "7 days, no reason needed",
+        "Within 7 days of paying",
+        "50% of the total"
        ],
        [
         "You change your mind (you live in the EU, and we have not started on your signature)",
         "Within 14 days of paying",
-        "100 USDT"
+        "All you paid"
        ],
        [
         "You live in the EU, the app will not install, and we could not get it working",
         "Within 14 days of signing",
-        "100 USDT"
+        "All you paid"
        ],
        [
         "Another player on iOS has surpassed Cuven Max overall",
         "Any time",
-        "100 USDT"
+        "All you paid"
        ],
        [
         "Anything else",
         "—",
         "No refund"
+       ]
+      ]
+     },
+     {
+      "name": "Refund within 7 days, no reason needed",
+      "text": [
+       [
+        {
+         "t": "Within 7 days of paying, you can ask for a refund without giving a reason, and we return 50% of the total you paid. This applies wherever you are, and whether or not you bought under the exemption for mainland China."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "The other 50%",
+      "text": [
+       [
+        {
+         "t": "This is not refunded. It has two parts, each 25% of the total you paid: a staff service fee, and compensation for the place held for you."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Staff service fee (25%)",
+      "text": [
+       [
+        {
+         "t": "From the moment you pay, our staff start working for you: checking the payment, registering the device, scheduling, preparing the signature, and opening the account. This fee pays for the working time already spent on you and set aside for you. It is not reduced because you have not yet installed or used the app, or because the signature is not finished."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Compensation for the place held (25%)",
+      "text": [
+       [
+        {
+         "t": "We can take only a limited number of customers each day. Once you pay, one of that day’s places is kept for you and not given to anyone else. By the time you ask for a refund, that day has passed, and the place cannot go to another customer. This compensation covers the loss of it standing empty. It is a fixed percentage, neither side has to prove the amount, and we will not claim anything further from you for the same loss."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "When nothing is deducted",
+      "text": [
+       [
+        {
+         "t": "If your app is not signed within 72 hours, or Cuven Max is found to have been surpassed overall, you are refunded in full, without the deductions above."
+        }
+       ]
+      ]
+     },
+     {
+      "name": "Where the law provides otherwise",
+      "text": [
+       [
+        {
+         "t": "Where the law of the place you live in gives you a longer period or a larger refund, and does not allow that to be excluded by agreement, the law applies. For example, if you live in the EU, you can still withdraw for a full refund within 14 days of paying, as long as we have not started on your signature."
+        }
        ]
       ]
      },
@@ -1403,7 +1548,7 @@
          "a": "mailto:customer@cuven.us"
         },
         {
-         "t": ", or use “Write to us” at the bottom of the payment page. Include your order number, the reason, and an Arbitrum One address to receive the refund. If the app will not install, please let us help you first."
+         "t": ", or use “Write to us” at the bottom of the payment page. Include your order number and an Arbitrum One address to receive the refund. Within 7 days of paying, you need not give a reason; otherwise, please include it. If the app will not install, please let us help you first."
         }
        ]
       ]
@@ -1442,7 +1587,7 @@
          "b": true
         },
         {
-         "t": " you are asking us to start right away, and you acknowledge that this right ends as soon as work on your signature begins. After that, a change of mind is refunded at half, as above."
+         "t": " you are asking us to start right away, and you acknowledge that this right ends as soon as work on your signature begins. After that, refunds follow “7 days, no reason needed” above, and half is returned."
         }
        ],
        [
@@ -1731,7 +1876,7 @@
          "t": "Whatever the cause and whatever the grounds, our total liability for each purchase of Cuven Max is "
         },
         {
-         "t": "no more than the 100 USDT you paid for it",
+         "t": "no more than the amount you paid for it",
          "b": true
         },
         {
@@ -1912,6 +2057,11 @@
      {
       "name": "History",
       "text": [
+       [
+        {
+         "t": "December 28, 2026: Third version. Each order now has its own payment address. Promotional prices and differences in price are covered. Refunds are now stated as all or half of what you paid, and the limit on our liability as the amount you paid. Purchases under the exemption for mainland China that are not signed within 72 hours are also refunded in full. Refunds for a change of mind are now 50% within 7 days of paying, in every region, no reason needed, and what the other 50% consists of is set out. The same applies to purchases under the exemption for mainland China."
+        }
+       ],
        [
         {
          "t": "December 26, 2026: Second version. Payment moves to www.cuven.us/pay. Customers who live in the EU can choose whether signing starts right away. The EU conditions now go by where you live. A Friend Pass cannot be changed to someone else once given, and there is no deadline for giving it. If we find after payment that where you are is not on the list, everything is deactivated without a refund. An exemption for mainland China is added. How a third-party double-blind test establishes that Cuven Max has been surpassed is set out. The number of payments we accept each day is limited."

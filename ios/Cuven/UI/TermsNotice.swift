@@ -114,12 +114,15 @@ struct TermsNotice: View {
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // 字长的自己换行，不去挤左边
                     Text(r[2])
                         .font(.system(size: 14.5 * ts))
                         .monospacedDigit()
                         .foregroundStyle(.white)
-                        .fixedSize()
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 116 * ts, alignment: .trailing)
                 }
                 .padding(.vertical, 12)
                 .padding(.horizontal, 16)
