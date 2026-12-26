@@ -299,7 +299,7 @@ function landingPage(request, { info, busy = false, shared = false, open }) {
     ? `${quiet ? `<h1 class="only">${esc(t.guarded)}</h1>` : `${poster}<h1>${esc(t.heading(host))}</h1><p class="film">${esc(t.film(info.title))}</p>`}
        ${inApp ? `<p class="tip">${esc(t.tip)}</p>` : ''}
        <a class="open" href="${esc(open)}">${esc(t.open)}</a>
-       <p class="hint">${inApp ? '' : `${esc(t.hint)}<br>`}<a href="https://share.cuven.us">${esc(t.download)}</a></p>`
+       <p class="hint">${inApp ? '' : `${esc(t.hint)}<br>`}<a href="https://www.cuven.us/download">${esc(t.download)}</a></p>`
     : `<h1>${esc(t.gone)}</h1><p class="hint">${esc(t.goneHint)}</p>`;
   const html = `<!doctype html><html lang="${t.html}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
