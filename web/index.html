@@ -8775,8 +8775,8 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
       if (mySeq !== seq) return;
       if (!r || r.error) { setStatus(siStatus, r ? (r.message || '服务暂时不可用，请稍后再试') : '无法连接账户服务，请检查网络', 'bad'); sizeSheet(); return; }
       if (!r.exists) {
-        /* 用户要求「不允许主动创建账户」：查不到只说找不到，没有资格的回首页申请早期预览访问 */
-        setStatus(siStatus, '未找到此账户，还没有资格可回首页申请早期预览访问', 'bad');
+        /* 用户要求「不允许主动创建账户」：查不到只说找不到。网页版没有申请的地方：早期访问在 App 里申请，购买去官网 */
+        setStatus(siStatus, '未找到此账户。还没有账户的，可以在 App 中申请早期访问，或前往 www.cuven.us', 'bad');
         sizeSheet();
         return;
       }
