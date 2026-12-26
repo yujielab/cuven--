@@ -117,7 +117,8 @@ def main():
     at = sys.argv[1]; page = open(os.path.join(at, 'page.html'), encoding='utf-8').read(); en = json.load(open(os.path.join(at, 'en.json'), encoding='utf-8'))
     zh, eng = edition(page, 'zh', {}), edition(page, 'en', en)
     if shape(zh) != shape(eng): sys.exit('中英两份的节、条、段对不上')
-    m = re.fullmatch(r'(\d{4}) 年 (\d{1,2}) 月 (\d{1,2}) 日起生效', zh['date'])
+    # 日期后面可能还跟着半句（「；预购的订单，自付款之时起适用」），原样带进 App
+    m = re.match(r'(\d{4}) 年 (\d{1,2}) 月 (\d{1,2}) 日起生效(?:；|$)', zh['date'])
     if not m: sys.exit('认不出生效的日期：' + zh['date'])
     v = f'{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}'; new = json.dumps({'v': v, 'zh': zh, 'en': eng}, ensure_ascii=False, indent=1) + '\n'
     old = open(OUT, encoding='utf-8').read() if os.path.exists(OUT) else ''
