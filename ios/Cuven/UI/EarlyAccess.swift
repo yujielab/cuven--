@@ -18,8 +18,7 @@ import UIKit
 // · 密码：至少 8 个字符、有字母和数字，用户要求再「需要一个大写字母或一个特殊字符」（EarlyAccessPassword，和后端同一条）；
 //   填了但还不合规矩时，句子下面那行先轻轻说缺哪一样，交的时候才算填错。
 // · 交到哪：security.cuven.us 的 /v1/early-access（EarlyAccessAPI.submit；密码经 TLS 交过去，后端加胡椒再 PBKDF2）。
-//   后端当场审，几秒内开好账户、发「已开通」邮件，就用这个邮箱和刚填的密码登录，不用再在邮件里确认（用户 2026-12-23）；
-//   少数要先等一等的，信里会说。交不上：收掉寄信动画，回到表单，下面一行说为什么。
+//   当场收到一封「申请已收到」；由主人审（用户 2026-12-26「先由我审」），批准了再来一封，就用这个邮箱和刚填的密码登录。交不上：收掉寄信动画，回到表单，下面一行说为什么。
 
 /// 句子里的四个空（编号从 1 起，画在胶囊左上角，和 HTML 一样）
 enum EarlyAccessField: Int, CaseIterable, Hashable {
@@ -536,12 +535,12 @@ struct EarlyAccessView: View {
                            cardImage: cardImage, captionImage: captionImage, accent: EAInk.accentCSS, reduceMotion: reduceMotion, note: note)
     }
 
-    /// 交上去以后那句：多半几秒就通过，看一眼邮箱就能登录。写上他填的地址，填错了当场看得出来；
-    /// 没当场通过的也说得通（信里写着等什么），所以不说「已经开好了」。两行放得下，再长会顶到信封上
+    /// 交上去以后那句：由主人审，通过了会来信。写上 TA 填的地址，填错了当场看得出来。
+    /// 不说要多久，也不说「已经开好了」；用哪个密码登录，信里写着。两行放得下，再长会顶到信封上
     private var note: String? {
         let email = value(.email).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard EarlyAccessAPI.connected, !email.isEmpty else { return nil }
-        return "Check \(email) in a minute, then sign in with the password you just set."
+        return "We’ll email \(email) once you’re approved, then you can sign in."
     }
 
     /// 预热（原版：填好并停一下手就预热）：四个空都填好 0.45 秒后先把场景搭好、着色器编好，点确认时立刻开播
