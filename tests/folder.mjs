@@ -29,7 +29,7 @@ const finish = () => { if (!process.env.FOLDER_DIR) fs.rmSync(DIR, { recursive: 
 const bin = process.env.FOLDER_BIN || at('folder');
 if (!process.env.FOLDER_BIN) {
   const list = d => fs.readdirSync(d).filter(f => f.endsWith('.swift')).map(f => path.join(d, f));
-  const only = /(External(Playback|Parts|More|Share|Gift|Route|Shelf|Store(\+\w+)?|Browse|Cloud\w*|Pages|Pool\w*)|EmbyClient\+(State|Share))\.swift$/;
+  const only = /(External(Playback|Parts|More|Share|Gift|SeenFilms|Route|Shelf|Store(\+\w+)?|Browse|Cloud\w*|Pages|Pool\w*)|EmbyClient\+(State|Share))\.swift$/;
   const r = spawnSync(swiftc, ['-swift-version', '5', '-Onone', '-module-name', 'folder', '-module-cache-path', at('mc'), '-o', bin, ...list(EXT).filter(f => !only.test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')),
     path.join(HERE, 'folder/main.swift'), path.join(HERE, 'external/server.swift'), path.join(HERE, 'external/stub.swift'), path.join(EXT, '../Core/TitleText.swift')], { encoding: 'utf8', maxBuffer: 1 << 27 });
   ok(r.status === 0, '编得过', (r.stderr || '').split('\n').filter(l => /error:/.test(l)).slice(0, 6));
