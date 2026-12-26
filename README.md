@@ -90,7 +90,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | --- | --- | --- |
 | Stream Worker `Stream_v25.js` | v25.51 | stream.cuven.online 上的就是这一版（2026-12-24；Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
-| iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
+| iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`（只在提交说明里写了 `[编IPA]` 或手动运行时才编） |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
 | 索引库 `index/` | v7.10 | lb.cuven.us（Worker `morning-mode-3846`） |
 | 请求添加 `request/` | 3.5.18 | tj.cuven.us（Worker `tj`，自带一个 D1） |
@@ -369,10 +369,10 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 ### 打包与 CI
 
-- **IPA**（`.github/workflows/ios.yml`）：推到 `main`、`claude/**` 或 `cuven/**`、改动落在 `ios/**`、`audio-tx/tx.c`（App 里的音频转码也用它）或工作流本身时自动跑，也可以手动运行。打包前给 App 和小组件扩展 ad-hoc 签一遍、写进 App Group 权限（`ios/Entitlements/`）：重签工具和 TrollStore 才认得出小组件要和 App 共用目录。
+- **IPA**（`.github/workflows/ios.yml`）：平时推送不编（2026-12-26 起仓库是私密的，苹果构建机按分钟收费，编一次十几分钟）。推到 `claude/**` 或 `cuven/**`、改动落在 `ios/**`、`audio-tx/tx.c`（App 里的音频转码也用它）或工作流本身，而且提交说明里写着 `[编IPA]` 时才编；也可以手动运行。`main` 不自动编。打包前给 App 和小组件扩展 ad-hoc 签一遍、写进 App Group 权限（`ios/Entitlements/`）：重签工具和 TrollStore 才认得出小组件要和 App 共用目录。
   在 `xcode-27` 构建机上用 XcodeGen 生成工程，`xcodebuild archive`（Release、不签名），打成 `Cuven-unsigned.ipa`，构建号是这次的运行号。
-  产物在三个地方：这次运行的 Artifacts（`Cuven-ipa-<运行号>`）；`refs/ci/ios-ipa/<分支>`（不是分支，只留最新一次）；
-  `main` 上的构建另发 Release「ios-latest」。在会话里取 IPA：
+  产物在这几个地方：这次运行的 Artifacts（`Cuven-ipa-<运行号>`，留 3 天）；`refs/ci/ios-ipa/<分支>`（不是分支，只留最新一次）；
+  在 `main` 上手动运行的另发 Release「ios-latest」。在会话里取 IPA：
   `git fetch origin refs/ci/ios-ipa/<分支> && git show FETCH_HEAD:Cuven-unsigned.ipa > Cuven-unsigned.ipa`
 - **安装**：未签名的 IPA 要用自己的 Apple ID 重签：AltStore / SideStore / Sideloadly（免费 Apple ID 的签名 7 天过期，到期重签；
   付费开发者账号一年），或者在支持的系统版本上用 TrollStore。
@@ -1322,7 +1322,7 @@ service = "cuven-audio-tx"
 - [ ] 账户后端 security.cuven.us 单独部署，源码不在这个仓库。配对规范或模型改了，要同时换 `web/pair.js` 里的 `SPEC` 和 `ios/Cuven/Pairing/` 下的模型文件（见 [pairing/README.md](pairing/README.md)）。
 
 **App**
-- [ ] iOS：`ios.yml` 绿，IPA 在 `refs/ci/ios-ipa/<分支>` 和 Release「ios-latest」。真机上走一遍：登录与光学配对、主页、详情、播放（断网再连上看自动恢复）、
+- [ ] iOS：`ios.yml` 绿，IPA 在 `refs/ci/ios-ipa/<分支>`。真机上走一遍：登录与光学配对、主页、详情、播放（断网再连上看自动恢复）、
       Cuven Smart Library（加一台、放一部 MKV 和一部 MP4）、请求添加、iPhone Duo 折起 / 展开 / 半折、iPad。有问题打开「播放器诊断」截图。
 - [ ] Windows：`windows.yml` 绿，安装包在 Release「windows-latest」。
 

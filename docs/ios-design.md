@@ -12,7 +12,7 @@
 
 - **范围**：原生 iOS App「Cuven max」（`ios/`，版本 1.0，`MARKETING_VERSION`；构建号是 CI 的运行号）的界面、交互和播放体验，以及每一处的依据。iPhone、iPhone Duo（折起 / 展开 / 半折）、iPad 是同一套代码。最低 iOS 26；要用 Xcode 27.1（iOS 27.1 SDK）编——iPhone Duo 的侧边一列、铰链角度、折痕区域都要这一版 SDK。
 - **怎么读**：「原则」「发行版文案」「设计系统」「字与层级」「动效与反馈」是全 App 的规矩；「各页」逐页写现在的样子；「iPhone Duo」写折叠屏的几种形态、导航胶囊和半折播放器；「播放」写正片播放的自动恢复、本机代理、线路、兼容性、丢帧保护、流畅插帧、播放器诊断和已知限制。半折播放器的 Metal 光影单独在 [ios-lighting.md](ios-lighting.md)。
-- **构建与安装**：推到 `main` 或 `claude/**`、改了 `ios/**` 时 `ios.yml` 编未签名 IPA（`Cuven-unsigned.ipa`），同一个 IPA 提交到 `refs/ci/ios-ipa/<分支>`（`git fetch origin refs/ci/ios-ipa/<分支> && git show FETCH_HEAD:Cuven-unsigned.ipa > Cuven-unsigned.ipa`）；`main` 上的另外发布到 Release「ios-latest」。用 AltStore / SideStore / Sideloadly（自己的 Apple ID 重签）或 TrollStore 安装。截图工作流（`ios-preview.yml`、`ios-ipad.yml`、`ios-dissolve.yml`）只在手动运行时跑，平时靠真机反馈（用户要求，2026-11-25）。演示数据：启动参数 `-CuvenDemo YES`（本地合成的片单，不连服务器）。
+- **构建与安装**：推到 `claude/**` 或 `cuven/**`、改了 `ios/**`、提交说明里写着 `[编IPA]` 时 `ios.yml` 编未签名 IPA（`Cuven-unsigned.ipa`；平时推送不编，也可以手动运行），同一个 IPA 提交到 `refs/ci/ios-ipa/<分支>`（`git fetch origin refs/ci/ios-ipa/<分支> && git show FETCH_HEAD:Cuven-unsigned.ipa > Cuven-unsigned.ipa`）。用 AltStore / SideStore / Sideloadly（自己的 Apple ID 重签）或 TrollStore 安装。截图工作流（`ios-preview.yml`、`ios-ipad.yml`、`ios-dissolve.yml`）只在手动运行时跑，平时靠真机反馈（用户要求，2026-11-25）。演示数据：启动参数 `-CuvenDemo YES`（本地合成的片单，不连服务器）。
 - **服务器端**：片库、签名、HLS 重封装、字幕、运行时配置、测速探针都在 stream Worker（`Stream_v25.js`，v25.8.1，`stream.cuven.online`）；请求中心是 `tj.cuven.us`（`request/`）。见 [README](../README.md)。
 - 文中「用户要求」是这个 App 的主人提的要求；和 HIG 不一致的地方都写明是有意的偏离。
 
