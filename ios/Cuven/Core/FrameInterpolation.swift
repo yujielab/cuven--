@@ -913,7 +913,7 @@ final class FrameInterpolationOverlay {
     func prepare(name: String) {
         titleName = name
         let specs = FileName.specs(name)
-        nameSaysDolby = specs.contains("杜比视界")
+        nameSaysDolby = specs.contains { $0.hasPrefix("杜比视界") }
         nameSaysHDR = specs.contains { $0.hasPrefix("HDR") }
         sourceInfo = nil
     }

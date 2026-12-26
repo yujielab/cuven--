@@ -4,10 +4,11 @@ import vm from 'node:vm';
 /** 把 JS 里碰网络的几处换成读内存里的文件；转码结果用 fake（main.swift 的 fakeAC3 同一条式子） */
 export function stub(X) {
   X.hlsSmallReader = cx => async (a, b) => cx.file.subarray(a, Math.min(cx.file.length - 1, b) + 1);
-  // 整段一口气交完：分几次交的话，JS 的 hlsBlocks 跳过一个跨出缓冲的大块之后会把位置记错，漏掉开头或者多出结尾
+  // 一截一截地交，长度和什么都对不齐：块、簇头随处断开（跳过跨出缓冲的大块以后，位置曾经记错过）
   X.hlsByteSource = (cx, start, end) => {
-    let value = cx.file.subarray(start, end + 1);
-    return { close() {}, async next() { const v = value; value = null; return v?.length ? { done: false, value: v } : { done: true }; } };
+    const stop = Math.min(cx.file.length, end + 1);
+    let at = start;
+    return { close() { at = stop; }, async next() { const value = cx.file.subarray(at, at = Math.min(stop, at + 10007)); return value.length ? { done: false, value } : { done: true }; } };
   };
   X.hlsTxCall = async (cx, body, frames) => {
     const n = new DataView(body.buffer, body.byteOffset).getUint32(0);
@@ -76,12 +77,14 @@ export async function* dump(X, file, idx) {
 const theirs = idx => {
   const v = idx.video;
   return [idx.dur, idx.durs, idx.bw.peak, idx.bw.avg, idx.muxed, [v.codecs, v.supp || null, v.range, v.w, v.h, v.dw, v.fps || null],
+    [v.dv?.v2 ? 2 : null, v.layer ? [v.layer.num, v.layer.nalLen, !!v.layer.annexB, v.layer.strip || null] : null],
     idx.audio.map(a => [a.mode === 'tx' ? 'transcode' : a.mode, a.codecs || null, a.ch, a.joc || null, a.lang, a.name || '', !!a.def, !!a.commentary]),
     idx.subs.map(s => [s.lang, s.name || '', !!s.def, !!s.forced, !!s.hi])];
 };
 const ours = x => {
   const v = x.video;
   return [x.duration, x.durations, x.peakBandwidth, x.averageBandwidth, x.muxed ?? -1, [v.codecs, v.supplemental ?? null, v.range, v.width, v.height, v.displayWidth, v.fps ?? null],
+    [(v.dolby && v.dvVersion) ?? null, v.layer ? [v.layer.number, v.layer.nalLength, v.layer.annexB, v.layer.strip ?? null] : null],
     x.audio.map(a => [a.mode, a.codecs ?? null, a.channels, a.joc ?? null, a.lang, a.name, a.isDefault, a.commentary]),
     x.subs.map(s => [s.lang, s.name, s.isDefault, s.forced, s.hearingImpaired])];
 };
@@ -143,5 +146,22 @@ export const records = {
     return out;
   },
 };
+
+/** 视频轨分片里的每一帧：解码时刻、显示时刻减它、标志、内容 */
+export function frames(b) {
+  const out = [], boxes = (from, to) => { const l = []; for (let p = from; p < to; p += b.readUInt32BE(p)) l.push({ type: b.toString('latin1', p + 4, p + 8), at: p, data: p + 8, end: p + b.readUInt32BE(p) }); return l; };
+  for (const moof of boxes(0, b.length)) if (moof.type === 'moof') for (const t of boxes(moof.data, moof.end)) if (t.type === 'traf') {
+    const { tfhd, tfdt, trun } = Object.fromEntries(boxes(t.data, t.end).map(k => [k.type, k.data]));
+    if (b.readUInt32BE(tfhd + 4) !== 1) continue;
+    let time = Number(b.readBigUInt64BE(tfdt + 4)), at = moof.at + b.readInt32BE(trun + 8);
+    for (let i = 0, p = trun + 12; i < b.readUInt32BE(trun + 4); i++, p += 16) {
+      const size = b.readUInt32BE(p + 4);
+      out.push({ time, flags: b.readUInt32BE(p + 8), offset: b.readInt32BE(p + 12), data: b.subarray(at, at + size) });
+      time += b.readUInt32BE(p);
+      at += size;
+    }
+  }
+  return out;
+}
 
 export const inside = (X, code) => vm.runInContext(code, X);

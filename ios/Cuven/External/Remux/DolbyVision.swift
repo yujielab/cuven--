@@ -6,6 +6,12 @@ import Foundation
 enum RemuxDolby {
     struct Config: Equatable {
         var major = 1, minor = 0, profile: Int, level = 0, rpu = 1, el = 0, bl = 1, compatibility: Int
+        /// 兼容编号后面那 12 位：dv_md_compression（2 位）+ dv_feature_flags（10 位）。
+        /// 第二代（Dolby Vision 2）写在功能标志的最高一位；重写配置盒时一位都不能丢
+        var extra = 0
+
+        /// 配置盒里写明是第二代
+        var isSecond: Bool { extra & 0x200 != 0 }
 
         init(profile: Int, compatibility: Int) {
             self.profile = profile
@@ -22,6 +28,7 @@ enum RemuxDolby {
             el = (u[3] >> 1) & 1
             bl = u[3] & 1
             compatibility = u[4] >> 4
+            extra = (u[4] & 15) << 8 | u[5]
         }
 
         var data: Data {
@@ -30,7 +37,8 @@ enum RemuxDolby {
             out[1] = UInt8(truncatingIfNeeded: minor)
             out[2] = UInt8(truncatingIfNeeded: profile << 1 | (level >> 5) & 1)
             out[3] = UInt8(truncatingIfNeeded: (level & 31) << 3 | rpu << 2 | el << 1 | bl)
-            out[4] = UInt8(truncatingIfNeeded: (compatibility & 15) << 4)
+            out[4] = UInt8(truncatingIfNeeded: (compatibility & 15) << 4 | (extra >> 8) & 15)
+            out[5] = UInt8(truncatingIfNeeded: extra)
             return out
         }
     }
@@ -253,8 +261,11 @@ struct RemuxRPU {
         return 0
     }
 
+    /// 第二代的记号：CM v4.0 那组扩展元数据里有 L15。语法没有公开，只认有没有，内容原样带着走
+    var isSecond: Bool { display?.v40?.contains { $0.level == 15 } == true }
+
     /// 增强层只带元数据、没有画面
-    private var isMinimal: Bool {
+    var isMinimal: Bool {
         guard let m = mapping, !m.residual.isEmpty else { return false }
         return m.residual.allSatisfy {
             $0.offset == 0 && $0.max.i == 1 && $0.max.f == 0 && $0.slope.i == 0 && $0.slope.f == 0

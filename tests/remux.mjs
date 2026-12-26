@@ -78,13 +78,34 @@ async function compare(name) {
   if (name.includes('!')) return r.refused && !r.bad.length ? '' : `该报错的没报：${r.bad.join(' ') || 'JS 和 Swift 都打得开'}`;
   if (r.refused) return `打不开：${r.refused}`;
   count(r);
-  indexes.set(name, { idx: r.idx, data });
+  indexes.set(name, { idx: r.idx, data, got: /^(fel|bl|second|two_|w_holes|w_angle|w_second)/.test(name) && r.got });
   return r.bad.slice(0, 4).join('\n    ');
 }
 
 console.log('── 和 Worker 对照 ──');
 await pool(4, all.map(name => async () => { let bad; try { bad = await compare(name); } catch (e) { bad = e.message; } if (bad) ok(false, name, bad); }));
 ok(total.files === all.filter(n => !n.includes('!')).length && total.records > 1000 && total.ties < 5, '样片的每一段都一样', `${total.files} 个文件、${total.segments} 段、${total.records} 份输出、${(total.bytes / 1e6).toFixed(0)} MB（差在浮点毛刺上的 ${total.ties} 处）  ${since()}`);
+
+// ── 双轨式杜比、第二代 ──
+
+{
+  const film = n => { const { idx, got } = indexes.get(n); return { v: JSON.parse(got.get('index')).video, init: got.get('init.v'), frames: idx.segs.flatMap((_, k) => W.frames(got.get(`v.${k}.m4s`))) }; };
+  // 一帧的 NAL：种类、内容
+  const nals = f => { const l = []; for (let p = 0; p < f.length; p += 4 + f.readUInt32BE(p)) l.push({ type: (f[p + 4] >> 1) & 63, data: f.subarray(p + 4, p + 4 + f.readUInt32BE(p)) }); return l; };
+  const same = (a, b) => a.time === b.time && a.offset === b.offset && a.flags === b.flags && a.data.equals(b.data), one = film('fel.mkv'), plain = film('bl.mkv');
+  for (const n of [...indexes.keys()].filter(n => n.startsWith('two_'))) {
+    const two = film(n), off = one.frames.filter((f, i) => !two.frames[i] || !same(f, two.frames[i])).length;
+    ok(two.v.layer?.number === 7 && two.v.supplemental && two.frames.length === one.frames.length && !off, `${n}：和单轨的 7 档出来的一样`, off ? `${off} 帧不一样` : `${two.frames.length} 帧`);
+  }
+  const holes = film('w_holes.mkv').frames, bare = holes.filter(f => nals(f.data).at(-1).type !== 62).length, kept = holes.filter((f, i) => same(f, one.frames[i])).length;
+  ok(holes.length === one.frames.length && !bare && kept > holes.length * 0.5, '增强层断了的，每一帧还是都有 RPU', `${kept} 帧是自己的，${holes.length - kept} 帧借旁边的`);
+  const angle = film('w_angle.mkv');
+  ok(!angle.v.layer && !angle.v.supplemental && angle.frames.length === plain.frames.length && angle.frames.every((f, i) => same(f, plain.frames[i])), '第二条视频轨不是增强层的，不碰');
+  // 配置盒里兼容编号后面那 12 位原样带着；没写、但 RPU 里有 L15 的只认出来，不替它写上
+  const box = b => b.subarray(b.indexOf('dvvC') + 4).subarray(0, 6).toString('hex'), flagged = film('w_second.mkv'), quiet = film('second.mkv');
+  ok(flagged.v.dvVersion === 2 && /1601$/.test(box(flagged.init)), '配置盒里写着第二代的', box(flagged.init));
+  ok(quiet.v.dvVersion === 2 && /1000$/.test(box(quiet.init)) && !one.v.dvVersion, '只在 RPU 里看得出来的第二代', box(quiet.init));
+}
 
 // ── 随手拼的小文件：各种编码、参数、语言的音轨和字幕轨 ──
 
@@ -127,7 +148,7 @@ async function decode(name) {
   }
   return bad.join('\n    ');
 }
-const decoded = { sides: 0, frames: 0 }, named = [...indexes.keys()].filter(n => !/^(r\d|w_vfr|w_cut)/.test(n));
+const decoded = { sides: 0, frames: 0 }, named = [...indexes.keys()].filter(n => !/^(r\d|w_vfr|w_cut|two_|w_holes|w_angle)/.test(n));
 await pool(4, named.map(n => async () => { let bad; try { bad = await decode(n); } catch (e) { bad = e.message; } if (bad) ok(false, n, bad); }));
 ok(decoded.sides > 50, 'ffmpeg 解得开，帧数和时间对得上', `${named.length} 个文件、${decoded.sides} 条、${decoded.frames} 帧  ${since()}`);
 
@@ -179,7 +200,7 @@ console.log('── 字幕清洗、解析、RPU、解压 ──');
 
 console.log(`── 坏文件  ${since()} ──`);
 {
-  const files = ['multi.mkv', 'fel.mkv', 'lace_e.mkv', 'w_unknown.mkv', 'av1_m.mkv', 'a_annexb.mkv', 'w_strip.mkv', 'web.webm'], sum = { opened: 0, refused: 0, stopped: 0, clean: 0, slowest: 0 };
+  const files = ['multi.mkv', 'fel.mkv', 'lace_e.mkv', 'w_unknown.mkv', 'av1_m.mkv', 'a_annexb.mkv', 'w_strip.mkv', 'web.webm', 'two_time.mkv'], sum = { opened: 0, refused: 0, stopped: 0, clean: 0, slowest: 0 };
   let crashed = '';
   await pool(4, files.map((f, i) => async () => {
     try {

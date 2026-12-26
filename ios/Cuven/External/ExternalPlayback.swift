@@ -317,7 +317,7 @@ final class ExternalPlayback {
         if let film {
             let v = film.video
             s = Session(key: key, path: path, token: token, reel: film.reel, entry: film.entry, isHLS: film.isHLS,
-                        video: HLSVideoInfo(codecs: v.codecs, range: v.range, width: v.width, height: v.height, dvProfile: v.dvProfile),
+                        video: HLSVideoInfo(codecs: v.codecs, range: v.range, width: v.width, height: v.height, dvProfile: v.dvProfile, dvVersion: v.dvVersion),
                         converted: false, opened: opened)
         } else {
             if eased == nil { eased = try await opened.stream.master() }

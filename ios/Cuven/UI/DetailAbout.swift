@@ -258,7 +258,8 @@ struct MediaSpec {
         let gap = "[. _\\-\\[\\])(]", halves = "(h(alf)?|f(ull)?)[. _-]?"
         isStereo = has("\(gap)\(halves)sbs\(gap)|(19|20)[0-9]{2}.*\(gap)(3D|\(halves)(ou|tab))\(gap)|\(gap)3D[. _-](\(halves))?(sbs|ou|tab)\(gap)")
 
-        if has("DOLBY[. _-]?VISION|[. _-]DV[. _-]|DoVi") { range = "杜比视界" }
+        if FileName.isSecondDolby(name) { range = "杜比视界 2" }
+        else if has("DOLBY[. _-]?VISION|[. _-]DV[. _-]|DoVi") { range = "杜比视界" }
         else if has("HDR10\\+|HDR10PLUS") { range = "HDR10+" }
         else if has("HDR10|[. _-]HDR[. _-]") { range = "HDR10" }
         else if has("[. _-]HLG[. _-]") { range = "HLG" }
@@ -305,7 +306,7 @@ struct MediaSpec {
         }
         let hdr: Int
         switch range {
-        case "杜比视界": hdr = 4
+        case "杜比视界", "杜比视界 2": hdr = 4
         case "HDR10+": hdr = 3
         case "HDR10": hdr = 2
         case "HLG": hdr = 1
@@ -333,7 +334,7 @@ struct MediaSpec {
             else if r.contains("720") { spec.resolution = "720p" }
         }
         if let h = s.hdr?.uppercased(), !h.isEmpty {
-            if h.contains("DV") || h.contains("VISION") { spec.range = "杜比视界" }
+            if h.contains("DV") || h.contains("VISION") { if spec.range?.hasPrefix("杜比视界") != true { spec.range = "杜比视界" } }
             else if h.contains("10+") || h.contains("PLUS") { spec.range = "HDR10+" }
             else if h.contains("HLG") { spec.range = "HLG" }
             else { spec.range = "HDR10" }

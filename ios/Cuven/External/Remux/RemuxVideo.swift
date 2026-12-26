@@ -466,7 +466,8 @@ enum RemuxVideoTrack {
         var sps: RemuxBytes?
     }
 
-    static func config(_ t: MkvTrack, _ probe: RemuxProbe) throws -> RemuxIndex.Video {
+    /// layers：别的 HEVC 视频轨，里面可能有双轨式杜比的增强层（头几帧在 probe.layers 里）
+    static func config(_ t: MkvTrack, _ probe: RemuxProbe, layers: [MkvTrack] = []) throws -> RemuxIndex.Video {
         if t.encrypted { throw RemuxError.encrypted }
         // 压过的帧连 NAL 都切不开
         if t.zlib { throw RemuxError.unsupportedVideo("compressed track") }
@@ -505,8 +506,16 @@ enum RemuxVideoTrack {
         clock(t, probe, sps, &v)
         colour(t, sps, &v)
         aspect(t, sps, &v)
-        if v.codec == .hevc { dolby(t, probe, &v) }
+        if v.codec == .hevc { dolby(t, probe, layers, &v) }
         return v
+    }
+
+    /// 帧的封装：按配置盒里的前缀宽度切得开就是长度前缀；切不开而以起始码开头就是 Annex B
+    private static func layout(_ width: Int, _ frames: [RemuxBytes]) -> (nalLength: Int, annexB: Bool) {
+        let sample = frames.prefix(6)
+        if sample.isEmpty || sample.allSatisfy({ RemuxNal.lengthsFit($0, width) }) { return (width, false) }
+        if sample.contains(where: RemuxNal.looksAnnexB) { return (width, true) }
+        return ([4, 2, 1].first { n in n != width && sample.allSatisfy { RemuxNal.lengthsFit($0, n) } } ?? width, false)
     }
 
     /// CodecPrivate 里参数集齐全、帧也是标准的长度前缀：原样用，一个字节都不动
@@ -518,15 +527,7 @@ enum RemuxVideoTrack {
         if !hevc, let c = RemuxAVC.Config(t.priv) { own = c.sets; width = c.nalLength }
 
         let frames = probe.video.map(\.data).filter { $0.count > 4 }
-        var nalLength = width ?? 4, annexB = false
-        let sample = frames.prefix(6)
-        if !sample.isEmpty, !sample.allSatisfy({ RemuxNal.lengthsFit($0, nalLength) }) {
-            if sample.contains(where: RemuxNal.looksAnnexB) {
-                annexB = true
-            } else if let other = [4, 2, 1].first(where: { n in n != nalLength && sample.allSatisfy { RemuxNal.lengthsFit($0, n) } }) {
-                nalLength = other
-            }
-        }
+        let (nalLength, annexB) = layout(width ?? 4, frames)
         let complete = width != nil && need.allSatisfy { ty in own.contains { $0.type == ty } }
         if complete, !annexB, nalLength == width {
             return Parameters(config: t.priv.data, nalLength: nalLength, annexB: false, sps: own.first { $0.type == spsType }?.data)
@@ -674,20 +675,49 @@ enum RemuxVideoTrack {
         v.displayWidth = shown == 0 ? v.width : shown
     }
 
-    private static func dolby(_ t: MkvTrack, _ probe: RemuxProbe, _ v: inout RemuxIndex.Video) {
-        var config = t.dolby.flatMap { RemuxDolby.Config($0) }
-        var rpu: RemuxBytes?
-        for f in probe.video.prefix(8) {
-            for d in RemuxNal.units(f.data, v.nalLength, annexB: v.annexB) where d.count >= 2 {
-                if (d[0] >> 1) & 0x3F == 62, rpu == nil { rpu = d }
+    private static func scan(_ f: RemuxBytes, _ width: Int, annexB: Bool) -> (rpu: RemuxBytes?, el: Bool) {
+        var out: (rpu: RemuxBytes?, el: Bool) = (nil, false)
+        for d in RemuxNal.units(f, width, annexB: annexB) where d.count >= 2 {
+            let type = (d[0] >> 1) & 0x3F
+            if type == 62, out.rpu == nil { out.rpu = d }
+            if type == 63 { out.el = true }
+        }
+        return out
+    }
+
+    /// 双轨式的杜比 7 档：基础层、增强层各占一条视频轨（UHD 蓝光本来就是两路，早年的 MakeMKV / mkvmerge 原样拆成两条），
+    /// RPU 在增强层那条里。只认真带着 7 档 RPU 的：碟里的花絮、别的机位也是第二条视频轨，不能拿来用
+    private static func layer(_ probe: RemuxProbe, _ layers: [MkvTrack]) -> (rpu: RemuxBytes, layer: RemuxIndex.Video.Layer)? {
+        for t in layers {
+            let frames = (probe.layers[t.number] ?? []).map(\.data).filter { $0.count > 4 }
+            let (width, annexB) = layout(RemuxHEVC.Config(t.priv)?.nalLength ?? 4, frames)
+            for f in frames {
+                guard let rpu = scan(f, width, annexB: annexB).rpu else { continue }
+                guard (try? RemuxRPU(nal: rpu))?.profile == 7 else { break }
+                return (rpu, .init(number: t.number, nalLength: width, annexB: annexB, strip: t.strip.map(\.data)))
             }
         }
+        return nil
+    }
+
+    private static func dolby(_ t: MkvTrack, _ probe: RemuxProbe, _ layers: [MkvTrack], _ v: inout RemuxIndex.Video) {
+        var config = t.dolby.flatMap { RemuxDolby.Config($0) }
+        var rpu: RemuxBytes?, el = false, second = config?.isSecond == true, other: RemuxIndex.Video.Layer?
+        for f in probe.video.prefix(8) {
+            let s = scan(f.data, v.nalLength, annexB: v.annexB)
+            if rpu == nil { rpu = s.rpu }
+            if s.el { el = true }
+            // 第二代：配置盒里没写（好些封装器不认得那几位）的，看 RPU 里有没有 L15
+            if !second, let r = s.rpu, (try? RemuxRPU(nal: r))?.isSecond == true { second = true }
+        }
+        if rpu == nil, !el, config == nil || config?.profile == 7, let l = layer(probe, layers) { (rpu, other) = (l.rpu, l.layer) }
         if config == nil, let rpu, let r = try? RemuxRPU(nal: rpu), r.profile != 0 {
             let p = r.profile
             config = RemuxDolby.Config(profile: p, compatibility: p == 5 ? 0 : p == 7 ? 6 : v.range == "HLG" ? 4 : v.range == "SDR" ? 2 : 1)
         }
         guard var c = config, [5, 7, 8].contains(c.profile) else { return }
         v.dvProfile = c.profile
+        v.dvVersion = second ? 2 : nil
         if c.level == 0 { c.level = RemuxDolby.level(width: v.width, height: v.height, fps: v.fps ?? 0) }
         let level = (c.level < 10 ? "0" : "") + String(c.level)
         c.el = 0
@@ -704,6 +734,7 @@ enum RemuxVideoTrack {
             // 先拿第一帧的 RPU 试转一次：转不动就整条退回 HDR10，不出半坏的杜比
             guard let rpu, (try? RemuxDolby.convert(rpu)) != nil else { v.rewrite = .drop; return }
             v.rewrite = .convert
+            v.layer = other
             c.compatibility = 1
         }
         c.profile = 8

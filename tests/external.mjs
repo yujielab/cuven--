@@ -4,7 +4,7 @@
 // 查的是：TS、AVI、WMV… 由引擎拆的那条路，登录（Basic、Digest）、口令不外泄、跳到网盘直链、传一半断掉、原文件和放出来的一帧不差、外挂字幕、拖动进度、服务器转码那条路的字幕。
 // 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书、几种音轨、大文件读得慢时按不按得住：这些 Linux 上没有。
 // 各家服务器的目录、认名字、Emby / Jellyfin 的接口、MKV 和 MP4 的细节各有自己的测试。没有 swiftc 或 ffmpeg 就跳过。
-//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / discs / copies / tracks / online / refused / heads / ahead：只查引擎、光盘镜像、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
+//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / discs / layers / copies / tracks / online / refused / heads / ahead：只查引擎、光盘镜像、双层的杜比视界、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
 //   CUVENTX_LIB：libCuvenTx.a 在哪个目录（ios/Vendor/CuvenTx/build.sh 编的，Mac 上 CUVENTX_SLICES=macosx），有就连本机转音轨一起查
 //   CUVENVX_LIB：libCuvenVx.a 在哪个目录（ios/Vendor/CuvenVx/build.sh，同上），有就连 TS、AVI、WMV… 一起查
 import crypto from 'node:crypto';
@@ -19,6 +19,8 @@ import { Dav } from './external/dav.mjs';
 import { WORDS, sup } from './external/caption.mjs';
 import * as Disc from './external/disc.mjs';
 import { ahead } from './external/ahead.mjs';
+import { HDR, dolby } from './remux/samples.mjs';
+import { frames as units } from './remux/worker.mjs';
 
 const MAC = process.platform === 'darwin', LIB = process.env.CUVENTX_LIB && path.resolve(process.env.CUVENTX_LIB), VX = process.env.CUVENVX_LIB && path.resolve(process.env.CUVENVX_LIB);
 const HERE = path.dirname(fileURLToPath(import.meta.url)), EXT = path.join(HERE, '../ios/Cuven/External');
@@ -957,6 +959,82 @@ async function discs() {
   app.end(); dav.close();
 }
 
+// ── 双层的杜比视界（7 档）：放出来都是 8.1，RPU 一帧不错 ──────────
+async function layers() {
+  // 借 Worker 写 RPU 的那几个函数。harness 一装上就把 fetch 换成不联网的：换回来
+  const { fetch } = globalThis, X = await (await import('./harness.mjs')).internals(), cut = [0, 1], name = (k, i) => at(`layer-${k}${i}`);
+  globalThis.fetch = fetch;
+  // 两段各自编：基础层 320x180，增强层四分之一大。一样的 RPU，一份和基础层装在一起（单路），一份在增强层里（双路）
+  await Promise.all(cut.flatMap(i => [['bl', '320x180'], ['el', '160x90']].map(async ([k, size]) => {
+    const f = name(k, `${i}.hevc`);
+    if (!fs.existsSync(f)) await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=24000/1001,trim=${i * 11}:${i * 11 + 11},setpts=PTS-STARTPTS,format=yuv420p10le`,
+      '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', `log-level=error:pools=2:keyint=24:min-keyint=24:bframes=4:b-pyramid=1:${HDR}`, f]);
+    const kind = i ? 'mel' : 'fel', first = 1000 + i * 1000, src = fs.readFileSync(f);
+    if (k === 'el') fs.writeFileSync(name('two', `${i}.hevc`), dolby(X, src, kind, { first })); else fs.writeFileSync(name('one', `${i}.hevc`), dolby(X, src, kind, { first, el: true }));
+  })));
+  // 裸的码流没有时间：先装成 MKV
+  await Promise.all(cut.flatMap(i => ['bl', 'one', 'two'].map(k => sh('mkvmerge', ['-q', '-o', name(k, `${i}.mkv`), name(k, `${i}.hevc`)]))));
+  const base = ['-hide_banner', '-loglevel', 'error', '-y'], tone = ['-f', 'lavfi', '-t', '11', '-i', 'sine=440:sample_rate=48000'], ts = i => ['-c:v', 'copy', '-c:a', 'ac3', '-mpegts_m2ts_mode', '1', '-muxdelay', '0', '-output_ts_offset', i ? '77.5' : '600', '-f', 'mpegts'];
+  const made = await Promise.all([
+    ...cut.map(i => sh('ffmpeg', [...base, '-i', name('bl', `${i}.mkv`), '-i', name('two', `${i}.mkv`), ...tone, '-map', '0:v', '-map', '1:v', '-map', '2:a', '-streamid', '1:4117', ...ts(i), name('two', `${i}.m2ts`)])),
+    sh('ffmpeg', [...base, '-i', name('one', '0.mkv'), ...tone, '-map', '0:v', '-map', '1:a', ...ts(0), name('one', '0.m2ts')]),
+    sh('ffmpeg', [...base, '-i', name('one', '0.mkv'), ...tone, '-i', at('own.srt'), '-t', '11', '-map', '0:v', '-map', '1:a', '-map', '2:s', '-c:v', 'copy', '-c:a', 'aac', '-c:s', 'mov_text', '-strict', 'unofficial', name('one', '0.mp4')]),
+    sh('ffmpeg', [...base, '-i', name('bl', '0.mkv'), '-i', name('two', '0.mkv'), ...tone, '-map', '0:v', '-map', '1:v', '-map', '2:a', '-c:v', 'copy', '-c:a', 'aac', '-strict', 'unofficial', name('two', '0.mp4')]),
+  ]);
+  ok(made.every(r => r.code === 0), '双层的样片做得出来', made.map(r => r.err.slice(0, 200)));
+  const parts = cut.map(i => Disc.look(name('two', `${i}.m2ts`))), film = { 'BDMV/index.bdmv': Disc.index() };
+  parts.forEach((x, i) => { film[`BDMV/STREAM/0000${i + 1}.m2ts`] = fs.readFileSync(name('two', `${i}.m2ts`)); film[`BDMV/CLIPINF/0000${i + 1}.clpi`] = Disc.clip(0x1011, x.keys, x.packets, x.from, x.to); });
+  film['BDMV/PLAYLIST/00800.mpls'] = Disc.playlist(parts.map((x, i) => ({ clip: `0000${i + 1}`, from: x.from, to: x.to })), { audio: [[0x1100, 0x81, 'eng']], video: [0x1011, 0x24] });
+  fs.writeFileSync(at('layers.iso'), Disc.image(film));
+  // 增强层走到一半没了的
+  const torn = fs.readFileSync(name('two', '0.m2ts')), half = Math.floor(torn.length / 384) * 192;
+  for (let p = half; p < torn.length; p += 192) if ((torn.readUInt16BE(p + 5) & 0x1FFF) === 0x1015) torn.writeUInt16BE(torn.readUInt16BE(p + 5) & 0xE000 | 0x1FFF, p + 5);
+  fs.writeFileSync(name('torn', '0.m2ts'), torn);
+
+  const files = ['layer-one0.mkv', 'layer-one1.mkv', 'layer-one0.m2ts', 'layer-two0.m2ts', 'layer-torn0.m2ts', 'layer-one0.mp4', 'layer-two0.mp4', 'layers.iso'];
+  const app = new App(), dav = await new Dav(Object.fromEntries(files.map(f => [f, at(f)]))).listen();
+  /** 每一帧：显示的时刻、画面和 RPU 那几个 NAL（参数集、分隔符各家封装器写得不一样，不比）。order：先放哪一段 */
+  const play = async (f, order = l => l) => {
+    const o = await app.ask('raw', { url: `${dav.address}${f}`, user: dav.user, password: dav.pass, transcoding: true });
+    if (o.error || !o.index) return { o, all: [] };
+    const dolby = /SUPPLEMENTAL-CODECS="dvh1\.08\.\d\d\/db1p"/.test((await get(o.url)).text), list = (await get(new URL('v.m3u8', o.url))).text.split('\n').filter(l => l && l[0] !== '#'), got = [];
+    for (const k of order(list.map((_, k) => k))) got[k] = units((await get(new URL(list[k], o.url))).b);
+    const all = got.flat().map(x => {
+      const d = x.data, l = [];
+      for (let p = 0; p + 4 < d.length; p += 4 + d.readUInt32BE(p)) { const t = d[p + 4] >> 1 & 63; if (t < 32 || t === 62) l.push(d.subarray(p + 4, p + 4 + d.readUInt32BE(p))); }
+      return { at: x.time + x.offset, key: x.flags, data: Buffer.concat(l), rpu: (l.at(-1)?.[0] >> 1 & 63) === 62 };
+    });
+    await app.ask('close', { token: o.token });
+    return { o, dolby, all };
+  };
+  const plain = await Promise.all(files.slice(0, 2).map(f => play(f))), rate = plain[0].all[1].at - plain[0].all[0].at;
+  const same = (t, { o, dolby, all }, want) => {
+    const off = want.filter((x, i) => !all[i] || all[i].at !== x.at || !all[i].data.equals(x.data)).length;
+    ok(dolby && all.length === want.length && !off, `双层 ${t}：是杜比视界 8.1，每一帧和单轨 MKV 的一样`, [o.error ?? o.how, dolby, all.length, want.length, off]);
+  };
+  ok(plain.every(p => p.dolby && p.all.length > 250 && p.all.every(x => x.rpu)) && rate > 0, '双层：参照的那份每帧都有 RPU', plain.map(p => p.all.length));
+  const back = l => [...l].reverse();
+  await steps(app, '双层', async step => {
+    for (const f of ['layer-one0.m2ts', 'layer-two0.m2ts', 'layer-one0.mp4', 'layer-two0.mp4']) { step(f); same(f, await play(f), plain[0].all); }
+    step('MP4 自己的字幕');
+    // 字幕是跟着画面拆出来的：和放的时候一样，一起要
+    const o = await app.ask('raw', { url: `${dav.address}layer-one0.mp4`, user: dav.user, password: dav.pass, transcoding: true }), [sub] = media_((await get(o.url)).text), v = new URL('v.m3u8', o.url);
+    const [said] = await Promise.all([sub && cues(new URL(sub.URI, o.url).href), (async () => { for (const s of (await get(v)).text.split('\n').filter(l => l && l[0] !== '#')) await get(new URL(s, v)); })()]);
+    ok(near(said?.cues ?? [], OWN.filter(l => l[0] < 11)), '双层 MP4：自带的字幕也在，一句不差', said?.cues ?? o);
+    await app.ask('close', { token: o.token });
+    step('倒着放');
+    same('layer-two0.m2ts 倒着一段一段要', await play('layer-two0.m2ts', back), plain[0].all);
+    step('光盘');
+    const shift = plain[0].all.length * 1001, both = [...plain[0].all, ...plain[1].all.map(x => ({ ...x, at: x.at + shift }))];
+    same('layers.iso', await play('layers.iso'), both);
+    same('layers.iso 倒着一段一段要', await play('layers.iso', back), both);
+    step('断了一半');
+    const { all } = await play('layer-torn0.m2ts'), kept = all.filter((x, i) => x.data.equals(plain[0].all[i]?.data)).length;
+    ok(all.length === plain[0].all.length && all.every(x => x.rpu) && kept > all.length * 0.4 && kept < all.length, '双层：增强层半路没了，后面的帧接着用最后那份 RPU', [all.length, kept]);
+  });
+  app.end(); dav.close();
+}
+
 // ── 只在 Mac 上 ──────────────────────────────────────────────────
 /** 几百 MB 的文件、播放器收得慢：收够了就按住，不全堆在内存里；接着要时从按住的地方接上，不重新来。停得比请求的超时（25 秒）久 */
 async function slow() {
@@ -1295,6 +1373,7 @@ if (process.env.EXTERNAL_ONLY === 'tracks') { await part(tracks); finish(); }
 if (process.env.EXTERNAL_ONLY === 'online') { await part(online); finish(); }
 if (process.env.EXTERNAL_ONLY === 'refused') { await part(refused); finish(); }
 if (process.env.EXTERNAL_ONLY === 'discs') { if (VX) await part(discs); finish(); }
+if (process.env.EXTERNAL_ONLY === 'layers') { if (VX) await part(layers); finish(); }
 if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await Promise.all([basic, digest, redirect].map(part));
   await Promise.all([rough, odd, post, relay, online, refused].map(part));
@@ -1305,7 +1384,7 @@ if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await part(reading);
   if (LIB) await part(sound);
 }
-if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') { await part(engine); await part(discs); } await part(engineKept); }
+if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') { await part(engine); await part(discs); await part(layers); } await part(engineKept); }
 if (MAC) await Promise.all([certificate, rich].map(part));
 if (MAC) await part(slow);
 finish();

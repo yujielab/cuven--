@@ -28,7 +28,7 @@ export async function pool(n, jobs) {
   return out;
 }
 
-/** 一份 RPU NAL（带 7C01 头、转义过）。kind：p5 / fel / mel / p81；real：像真片里的那样（ffmpeg 会逐项检查），否则写得回去的都行 */
+/** 一份 RPU NAL（带 7C01 头、转义过）。kind：p5 / fel / mel / p81 / second（8.1，扩展元数据里有第二代才有的 L15）；real：像真片里的那样（ffmpeg 会逐项检查），否则写得回去的都行 */
 export function rpu(X, kind, seed, real = false) {
   const d = dice(seed), coefLen = real || d.hit(0.8) ? 23 : d.int(33), cdt = real || d.hit(0.9) ? 0 : 1, len = cdt ? 32 : coefLen;
   const u = n => Math.floor(d.num() * 2 ** n), small = () => (d.hit(0.7) ? d.int(4) : d.int(2000));
@@ -59,7 +59,8 @@ export function rpu(X, kind, seed, real = false) {
   const D = { compressed: false, ids: [0, 0, d.int(2)], fixed: [16, 16, 16, 16, 16, 16, 16, 16, 16, 32, 32, 32, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 32, 5, 2, 2, 2, 12, 12, 10].map(u) };
   if (real) D.fixed.splice(21, 11, 65535, 0, 0, 0, 12, 0, 0, 1, 62, 3696, 42);
   D.cm29 = blocks([[1, 5], ...Array.from({ length: d.int(4) }, () => [2, 11]), [5, 7], [6, 8]]);
-  if (d.hit(0.6)) D.cm40 = blocks([[3, 2], [8, 10 + d.int(8)], [9, 1], [11, 4], [254, 2]]);
+  if (kind === 'second') D.cm40 = blocks([[3, 2], [9, 1], [11, 4], [15, 6 + d.int(20)], [16, 3], [254, 2]]);
+  else if (d.hit(0.6)) D.cm40 = blocks([[3, 2], [8, 10 + d.int(8)], [9, 1], [11, 4], [254, 2]]);
   const nal = X.nalEscape(X.dvRpuWrite({ H, M, D, coefLen: len, data, tz: d.hit(0.1) ? 2 : 0 }));
   return Buffer.concat([Buffer.from([0x7C, 0x01]), Buffer.from(nal)]);
 }
@@ -107,8 +108,54 @@ Dialogue: 0,0:00:08.00,0:00:09.00,Default,,0,0,0,,{\\b1\\i1}都有{\\b0} 你好�
 `;
 
 const pic = (o = {}) => ['-f', 'lavfi', '-i', `testsrc2=size=${o.size || '320x180'}:rate=${o.rate || '24000/1001'},${o.vf ? o.vf + ',' : ''}format=${o.fmt || 'yuv420p'}`, '-t', String(o.t || 11)];
-const HDR = 'colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400:hdr10=1';
+export const HDR = 'colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400:hdr10=1';
 const x265 = extra => ['-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', /colorprim=bt2020/.test(extra) ? 'yuv420p10le' : 'yuv420p', '-x265-params', `log-level=error:pools=2:${extra}`];
+
+/**
+ * 双轨式杜比：基础层、增强层各一条视频轨，按 how 排在一起：
+ *   queue 谁的下一块时间早先写谁（mkvmerge 那样：有 B 帧时一串基础层、一串增强层）；lead 增强层的一帧总在基础层的前面；数字：增强层比基础层晚这么多帧
+ */
+function twin(film, el, how) {
+  const number = 7, head = el.tracks[0], other = { ...head, number, kids: head.kids.map(k => (k.id === ID.TrackNumber ? { ...k, data: Buffer.from([number]) } : k)) };
+  const main = film.tracks[0].number, bl = film.blocks.filter(b => b.track === main), extra = el.blocks.filter(b => b.track === head.number).map(b => ({ ...b, track: number }));
+  let blocks = [];
+  if (how === 'queue') {
+    const lanes = [bl, extra, film.blocks.filter(b => b.track !== main)].map(l => [...l]);
+    while (lanes.some(l => l.length)) blocks.push(lanes.filter(l => l.length).reduce((a, b) => (b[0].time < a[0].time ? b : a)).shift());
+  } else {
+    let n = 0;
+    for (const b of film.blocks) {
+      if (b.track !== main) { blocks.push(b); continue; }
+      const i = n++;
+      if (how === 'lead') blocks.push(extra[i], b); else blocks.push(b, extra[i - how]);
+    }
+    if (how !== 'lead') blocks.push(...extra.slice(extra.length - how));
+    blocks = blocks.filter(Boolean);
+  }
+  return { ...film, tracks: [film.tracks[0], other, ...film.tracks.slice(1)], blocks };
+}
+
+/** 给一条 HEVC 码流的每一帧接上 RPU，三帧一换（真片里同一个镜头的几帧一样）；el：前面再加一个增强层的 NAL。first：RPU 的种子 */
+export function dolby(X, src, kind, { el = false, first = 1000 } = {}) {
+  const parts = [], start = Buffer.from([0, 0, 0, 1]), nals = [];
+  for (let i = 0; i + 3 < src.length; i++) if (!src[i] && !src[i + 1] && src[i + 2] === 1) { nals.push(i + 3); i += 2; }
+  let open = false, n = 0;
+  const close = () => {
+    if (el) parts.push(start, Buffer.from([0x7E, 0x01, 0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0x60, 0, 0, 3, 0, 0xB0, n & 127 | 1]));
+    parts.push(start, rpu(X, kind, first + Math.floor(n++ / 3), true));
+    open = false;
+  };
+  nals.forEach((s, k) => {
+    let e = k + 1 < nals.length ? nals[k + 1] - 3 : src.length;
+    while (e > s && !src[e - 1]) e--;
+    const type = (src[s] >> 1) & 63;
+    if (open && (type < 32 ? src[s + 2] & 0x80 : type <= 40 && type !== 38)) close();
+    parts.push(start, src.subarray(s, e));
+    if (type < 32) open = true;
+  });
+  close();
+  return Buffer.concat(parts);
+}
 
 /** 在 dir 里做出全部样片，回文件名；名字带 ! 的是该报错的 */
 export async function make(dir, X, seeds) {
@@ -130,6 +177,7 @@ export async function make(dir, X, seeds) {
     sound('a.dts', '-c:a', 'dca', '-strict', '-2', '-b:a', '1509k'), sound('a.thd', '-c:a', 'truehd', '-strict', '-2'), sound('a.opus', '-ac', '2', '-c:a', 'libopus', '-b:a', '96k'),
     sound('a.ogg', '-ac', '2', '-c:a', 'libvorbis'), sound('a.mp3', '-ac', '2', '-c:a', 'libmp3lame'), sound('a.mp2', '-ac', '2', '-c:a', 'mp2'),
     () => ff('hdr.hevc', ...pic({ fmt: 'yuv420p10le' }), ...x265(`keyint=48:min-keyint=48:bframes=4:b-pyramid=1:open-gop=1:${HDR}`)),
+    () => ff('quarter.hevc', ...pic({ fmt: 'yuv420p10le', size: '160x90' }), ...x265('keyint=48:min-keyint=48:bframes=4:b-pyramid=1:open-gop=1')),
     () => ff('hlg.hevc', ...pic({ fmt: 'yuv420p10le', rate: '50', t: 7 }), ...x265('keyint=50:min-keyint=50:bframes=3:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc')),
     () => ff('rh.hevc', ...pic({ rate: '25', t: 7, size: '322x182' }), ...x265('keyint=25:min-keyint=25:bframes=3:repeat-headers=1')),
     () => ff('avc.mp4', ...pic({ rate: '25', vf: 'setsar=8/9' }), '-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=44100', '-t', '11', '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '3',
@@ -141,34 +189,18 @@ export async function make(dir, X, seeds) {
     () => ff('old!.mkv', ...pic({ t: 3 }), '-c:v', 'mpeg2video', '-f', 'matroska'),
   ]);
 
-  // 杜比：RPU 三帧一换（真片里同一个镜头的几帧一样），7 档的再加增强层
-  const inject = (out, kind, el) => {
-    if (have(out)) return;
-    const src = fs.readFileSync(at(kind === 'p84' ? 'hlg.hevc' : 'hdr.hevc')), parts = [], start = Buffer.from([0, 0, 0, 1]);
-    const nals = [];
-    for (let i = 0; i + 3 < src.length; i++) if (!src[i] && !src[i + 1] && src[i + 2] === 1) { nals.push(i + 3); i += 2; }
-    let open = false, n = 0;
-    const close = () => {
-      if (el) parts.push(start, Buffer.from([0x7E, 0x01, 0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0x60, 0, 0, 3, 0, 0xB0, n & 127 | 1]));
-      parts.push(start, rpu(X, kind === 'p84' ? 'p81' : kind, 1000 + Math.floor(n++ / 3), true));
-      open = false;
-    };
-    nals.forEach((s, k) => {
-      let e = k + 1 < nals.length ? nals[k + 1] - 3 : src.length;
-      while (e > s && !src[e - 1]) e--;
-      const type = (src[s] >> 1) & 63;
-      if (open && (type < 32 ? src[s + 2] & 0x80 : type <= 40 && type !== 38)) close();
-      parts.push(start, src.subarray(s, e));
-      if (type < 32) open = true;
-    });
-    close();
-    fs.writeFileSync(at(out), Buffer.concat(parts));
+  // 杜比：7 档的带着增强层
+  const inject = (out, kind, el, from = kind === 'p84' ? 'hlg.hevc' : 'hdr.hevc') => {
+    if (!have(out)) fs.writeFileSync(at(out), dolby(X, fs.readFileSync(at(from)), kind === 'p84' ? 'p81' : kind, { el }));
   };
   inject('p5.hevc', 'p5');
   inject('fel.hevc', 'fel', true);
   inject('mel.hevc', 'mel', true);
   inject('p81.hevc', 'p81');
   inject('p84.hevc', 'p84');
+  inject('second.hevc', 'second');
+  // 双轨式的增强层：四分之一大小的画面，每一帧的 RPU 和 fel.hevc 里的一样
+  inject('el.hevc', 'fel', false, 'quarter.hevc');
 
   const subs = ['--language', '0:eng', '--track-name', '0:English, "quoted"', '@en.srt', '--language', '0:chi', '--track-name', '0:简体中文', '@zh.ass'];
   await pool(4, [
@@ -186,7 +218,9 @@ export async function make(dir, X, seeds) {
     () => ff('web.webm', '-i', at('av1.mkv'), '-c', 'copy', '-f', 'webm'),
     () => mux('av1_m.mkv', '@av1.mkv', '@a.m4a'),
     () => mux('hlg.mkv', '@hlg.hevc', '@a.flac'),
-    ...['p5', 'fel', 'mel', 'p81', 'p84'].map(k => () => mux(`${k}.mkv`, `@${k}.hevc`, '@a.eac3')),
+    ...['p5', 'fel', 'mel', 'p81', 'p84', 'second'].map(k => () => mux(`${k}.mkv`, `@${k}.hevc`, '@a.eac3')),
+    () => mux('bl.mkv', '@hdr.hevc', '@a.eac3'),
+    () => mux('el.mkv', '@el.hevc'),
     () => mux('rh_h.mkv', '@rh.hevc'),
     () => mux('rh_a.mkv', '--default-duration', '0:25fps', '@rh.h264'),
     () => mux('nocues!.mkv', '--no-cues', '@avc.mp4'),
@@ -195,7 +229,8 @@ export async function make(dir, X, seeds) {
   for (const [a, b] of [['rh_h.mkv', 'h'], ['rh_a.mkv', 'a'], ['av1.mkv', 'o'], ['fel.mkv', 'd']]) if (!have(`${b}_nopriv.mkv`)) await run('node', [path.join(TESTS, 'mkv-variants.mjs'), at(a), at(b)]);
 
   // 自己拼的：同一份编码，换各种写法
-  const own = (name, from, o, seed, part = 1) => { if (have(name)) return; const b = write(read(fs.readFileSync(at(from))), o, seed); fs.writeFileSync(at(name), b.subarray(0, Math.floor(b.length * part))); };
+  const film = name => read(fs.readFileSync(at(name)));
+  const own = (name, from, o, seed, part = 1) => { if (have(name)) return; const b = write(typeof from === 'string' ? film(from) : from(), o, seed); fs.writeFileSync(at(name), b.subarray(0, Math.floor(b.length * part))); };
   own('w_locked!.mkv', 'avc.mkv', { encrypted: true });
   own('w_strip.mkv', 'multi.mkv', { strip: [1, 2, 17], lace: { 2: 3 }, relative: false, cues: 'front' }, 3);
   own('w_unknown.mkv', 'fel.mkv', { unknown: 'segment', groups: 0.3, cues: 'lost', noise: true }, 4);
@@ -205,6 +240,28 @@ export async function make(dir, X, seeds) {
   // 传了一半的：索引在前面，后头没了
   own('w_cut.mkv', 'fel.mkv', { cues: 'front' }, 7, 0.7);
   own('w_cut2.mkv', 'lace_e.mkv', { cues: 'front', relative: false, unknown: 'segment', groups: 0.5 }, 8, 0.45);
+  // 双轨式杜比 7 档。出来的画面要和单轨的 fel.mkv 一样（tests/remux.mjs）
+  const two = (name, how, o, seed) => own(name, () => twin(film('bl.mkv'), film('el.mkv'), how), o, seed);
+  two('two_queue.mkv', 'queue', {}, 11);
+  two('two_time.mkv', 'queue', { relative: false, unknown: true, groups: 0.5, noise: true }, 12);
+  two('two_lead.mkv', 'lead', { opens: 7, strip: [1] }, 13);
+  two('two_lag.mkv', 9, { relative: false, cues: 'front' }, 14);
+  two('two_near.mkv', 0, { groups: 1 }, 15);
+  // 增强层中间断了一截、后半没了；第二条视频轨不是增强层的
+  const gone = f => ({ ...f, blocks: f.blocks.filter(b => b.track !== 7 || b.time < 3000 || (b.time > 5000 && b.time < 8000)) });
+  own('w_holes.mkv', () => gone(twin(film('bl.mkv'), film('el.mkv'), 'queue')), {}, 16);
+  own('w_angle.mkv', () => twin(film('bl.mkv'), film('rh_h.mkv'), 'queue'), {}, 17);
+  // 第二代：配置盒里写着的（功能标志的最高一位，再带一位压缩标志）
+  own('w_second.mkv', 'p81.mkv', { track: t => {
+    for (const k of t.kids) if (k.id === 0x41E4) {
+      const p = k.data.findIndex((_, i) => k.data.subarray(i, i + 4).equals(Buffer.from('dvvC')));
+      const at = k.data.indexOf(Buffer.from([0x41, 0xED])) + 3;
+      if (p < 0 || at < 3) throw new Error('mkvmerge 没写杜比的配置盒');
+      k.data = Buffer.from(k.data);
+      k.data[at + 4] |= 0x06;
+      k.data[at + 5] = 0x01;
+    }
+  } }, 18);
   for (let seed = 1; seed <= seeds; seed++) {
     const d = dice(seed * 7919), from = ['multi.mkv', 'ff.mkv', 'avc.mkv', 'av1_m.mkv', 'fel.mkv', 'h_annexb.mkv', 'lace_e.mkv'][seed % 7];
     own(`r${seed}.mkv`, from, {

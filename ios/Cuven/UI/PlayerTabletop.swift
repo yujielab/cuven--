@@ -117,7 +117,7 @@ final class TabletopPlayerHost {
     /// 文件名里写着杜比视界 / HDR：当 HDR；没写：不知道（交给光影引擎自己从片源认）
     static func range(fromName name: String) -> LightingSourceRange {
         let specs = FileName.specs(name)
-        return specs.contains(where: { $0 == "杜比视界" || $0.hasPrefix("HDR") }) ? .hdr : .unknown
+        return specs.contains(where: { $0.hasPrefix("杜比视界") || $0.hasPrefix("HDR") }) ? .hdr : .unknown
     }
 
     /// 服务器 info.json 里的视频轨：PQ / HLG 或带杜比视界档位是 HDR，SDR 是 SDR；文件名说是 HDR 的不改回去

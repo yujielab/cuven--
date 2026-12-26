@@ -89,7 +89,7 @@ enum EmbyNaming {
     private static func rule(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: "(?i)" + p) }
     // 只算 FileName.specs 和 MediaSpec 都认得的写法：「[4K]」只有一处认，照样补上 2160p
     private static let resolution = rule("(?<![0-9])(4320p|2160p|1080[pi]|720p|576p|480p|uhd(?![0-9a-z]))|[. _-][48]k[. _-]")
-    private static let dolby = rule("(?<![a-z])(dovi|dolby[ ._]?vision)(?![a-z])|[. _-]dv[. _-]")
+    private static let dolby = rule("(?<![a-z])(dovi|dolby[ ._]?vision)(?![a-z])|[. _-]dv2?[. _-]")
     private static let plus = rule("hdr10(\\+|plus)")
     private static let hdr = rule("(?<![a-z])hdr10(?![a-z])|[. _-]hdr[. _-]")
     private static let hlg = rule("[. _-]hlg[. _-]")

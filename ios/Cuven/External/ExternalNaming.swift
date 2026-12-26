@@ -210,7 +210,7 @@ enum ExternalNaming {
 
     // 各种词。都是小写
     private static let specWords: Set<String> = [
-        "4k", "8k", "uhd", "fhd", "qhd", "hdr", "hdr10", "hdr10+", "hdr10plus", "hdrvivid", "dv", "dovi", "hlg", "sdr", "edr", "bluray", "blu-ray", "bdrip", "brrip", "bdremux",
+        "4k", "8k", "uhd", "fhd", "qhd", "hdr", "hdr10", "hdr10+", "hdr10plus", "hdrvivid", "dv", "dv2", "dovi", "dovi2", "hlg", "sdr", "edr", "bluray", "blu-ray", "bdrip", "brrip", "bdremux",
         "bdmux", "bdmv", "bd25", "bd50", "bd66", "bd100", "remux", "web-dl", "webdl", "webrip", "web-rip", "webmux", "hdtv", "hdtvrip", "uhdtv", "pdtv", "dsr", "dvdrip", "dvd",
         "dvd5", "dvd9", "dvdscr", "hdrip", "hddvd", "hd-dvd", "tvrip", "vhsrip", "ldrip", "hdcam", "hdts", "hdtc", "telesync", "x264", "x265", "x266", "h264", "h265", "h266", "hevc", "avc", "av1", "vp9",
         "xvid", "divx", "mpeg2", "mpeg-2", "mpeg4", "vc1", "vc-1", "aac", "ac3", "ac-3", "eac3", "e-ac-3", "eac-3", "dd", "dd+", "ddp", "ddpa", "dts", "dts-hd", "dtshd", "dts-x", "dtsx",
