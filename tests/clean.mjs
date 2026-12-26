@@ -686,6 +686,10 @@ ok(rank('X.2160p.DV.mkv') > rank('X.2160p.HDR10.mkv') && rank('X.2160p.HDR10.mkv
 ok(rank('X.1080p.TrueHD.Atmos.mkv') > rank('X.1080p.DTS-HD.MA.mkv') && rank('X.1080p.DTS-HD.MA.mkv') > rank('X.1080p.AAC.mkv') && rank('X.1080p.AAC.mkv') > rank('X.1080p.mkv'),
    '音轨：全景声 > 无损 > 有损 > 没写');
 ok(rank('X.1080p.BluRay.REMUX.mkv') === rank('X.1080p.BluRay.mkv') + 1, 'REMUX 加 1');
+// 杜比视界第二代的写法认得，不会排到普通版后面去（那样会被当成差的那份删掉）；「杜比视界 2声道」不是第二代
+ok(['X.2160p.DV2.mkv', 'X.2160p.DoVi2.mkv', 'X.2160p.Dolby.Vision.2.mkv', '某片 2160p 杜比视界2.mkv'].every(n => rank(n) === rank('X.2160p.DV.mkv') && /杜比视界 2/.test(C.appSpecText(n))),
+   '杜比视界第二代和杜比视界一样高', ['X.2160p.DV2.mkv', 'X.2160p.DoVi2.mkv', 'X.2160p.Dolby.Vision.2.mkv', '某片 2160p 杜比视界2.mkv'].map(n => [n, rank(n), C.appSpecText(n)]));
+ok(['某片 2160p 杜比视界 2声道.mkv', 'X.DoVi.2160p.mkv', 'X.2160p.Dolby.Vision.2.0.mkv'].every(n => !/杜比视界 2/.test(C.appSpecText(n))), '后面的 2 说的是别的，不是第二代');
 const span = n => JSON.stringify(C.cleanEpSpan(n));
 ok(span('S.S01E01-E03.mkv') === '[1,2,3]' && span('S.S01E04E05.mkv') === '[4,5]' && span('S.E06-07.mkv') === '[6,7]' && span('第8-9集.mkv') === '[8,9]',
    '一个文件几集：S01E01-E03 / S01E04E05 / E06-07 / 第8-9集', [span('S.S01E01-E03.mkv'), span('S.S01E04E05.mkv'), span('S.E06-07.mkv'), span('第8-9集.mkv')]);

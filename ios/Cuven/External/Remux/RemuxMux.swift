@@ -88,11 +88,11 @@ final class RemuxPicture {
         return RemuxMath.rounded(u)
     }
 
-    /// 回写进去几个字节。第一个关键帧之前的不要
-    func add(_ f: UnsafeRawBufferPointer, ns: Double, key: Bool) throws -> Int {
+    /// 回写进去几个字节。第一个关键帧之前的不要。rpu：双轨式杜比从增强层那条轨取来的（还没改写）
+    func add(_ f: UnsafeRawBufferPointer, ns: Double, key: Bool, rpu: [UInt8]? = nil) throws -> Int {
         guard key || !sorted.isEmpty else { return 0 }
         let before = pool.count
-        if strip.isEmpty { try write(f) } else { try (strip + [UInt8](f)).withUnsafeBytes { try write($0) } }
+        if strip.isEmpty { try write(f, rpu) } else { try (strip + [UInt8](f)).withUnsafeBytes { try write($0, rpu) } }
         let pts = snap(ns)
         var lo = 0, hi = sorted.count
         while lo < hi {
@@ -138,16 +138,27 @@ final class RemuxPicture {
 
     // MARK: 帧的内容
 
-    private func write(_ f: UnsafeRawBufferPointer) throws {
+    /// 「序列到此为止」「码流到此为止」：只有它们排在 RPU 后面
+    private static func ends(_ type: UInt8) -> Bool { type == 36 || type == 37 }
+
+    /// rpu 接在这一帧的最后
+    private func write(_ f: UnsafeRawBufferPointer, _ rpu: [UInt8]?) throws {
+        var rpu = rpu
+        func attach(_ width: Int) throws {
+            guard let r = rpu else { return }
+            rpu = nil
+            _ = try r.withUnsafeBytes { try rewrite($0, width) }
+        }
         if v.annexB {
             for r in RemuxNal.annexB(f) {
                 let nal = UnsafeRawBufferPointer(rebasing: f[r])
+                if Self.ends((nal[0] >> 1) & 0x3F) { try attach(4) }
                 if try v.rewrite == nil || !rewrite(nal, 4) {
                     try length(nal.count, 4)
                     try pool.append(nal)
                 }
             }
-            return
+            return try attach(4)
         }
         let width = v.nalLength
         guard v.rewrite != nil, (1...4).contains(width) else { return try pool.append(f) }
@@ -165,10 +176,17 @@ final class RemuxPicture {
                 _ = try rewrite(UnsafeRawBufferPointer(rebasing: f[s..<s + len]), width)
                 from = s + len
                 changed = true
+            } else if rpu != nil, Self.ends(type) {
+                try pool.append(UnsafeRawBufferPointer(rebasing: f[from..<p]))
+                try attach(width)
+                from = p
+                changed = true
             }
             p = s + len
         }
-        try pool.append(UnsafeRawBufferPointer(rebasing: f[from..<(changed ? p : f.count)]))
+        // 后面要接东西的，和改过的一样：末尾不成形的那几个字节不留
+        try pool.append(UnsafeRawBufferPointer(rebasing: f[from..<(changed || rpu != nil ? p : f.count)]))
+        try attach(width)
     }
 
     /// 增强层（63）不要；RPU（62）改写成 8.1，改不了的原样留着。true = 这个 NAL 处理掉了
@@ -195,6 +213,67 @@ final class RemuxPicture {
 
     private func length(_ n: Int, _ width: Int) throws {
         try pool.append((0..<width).map { UInt8(truncatingIfNeeded: n >> (8 * (width - 1 - $0))) })
+    }
+}
+
+/// 双轨式杜比：基础层的一帧等增强层同一时刻的那一帧，拿它的 RPU。两条轨的解码顺序一样，在文件里却可能错开几帧
+/// （封装器按时间排，B 帧一多就一串一串地走；原盘的 TS 里也是各走各的）。增强层里少了的，拿旁边那帧的顶上
+struct RemuxLayerSync {
+    struct Frame { var time: Int; var key: Bool; var data: [UInt8]; var rpu: [UInt8]? }
+
+    /// 一帧最多等后面多少帧：增强层断了、少了的，不能一直等下去
+    private static let patience = 32
+    private var hold: [Frame] = []
+    /// 增强层先到了的
+    private var early: [(time: Int, rpu: [UInt8])] = []
+    /// 刚交出去的那一帧用的
+    private var last: [UInt8]?
+
+    var isEmpty: Bool { hold.isEmpty }
+
+    /// 基础层来了一帧；回这会儿可以交出去的几帧
+    mutating func base(_ frame: Frame) -> [Frame] {
+        var f = frame
+        // 时刻差 1 个单位的也算同一帧：两条轨各自取整，可能差一点
+        for t in [f.time, f.time - 1, f.time + 1] {
+            guard let i = early.firstIndex(where: { $0.time == t }) else { continue }
+            f.rpu = early.remove(at: i).rpu
+            break
+        }
+        hold.append(f)
+        // 它的增强层已经到了，排在前面还没等到的不会再来了
+        if f.rpu != nil { return rest() }
+        return hold.count > Self.patience ? settle(1) : []
+    }
+
+    /// 增强层来了一帧
+    mutating func layer(_ time: Int, _ rpu: [UInt8]) -> [Frame] {
+        guard let i = hold.firstIndex(where: { abs($0.time - time) <= 1 }) else {
+            if let j = early.firstIndex(where: { $0.time == time }) { early[j].rpu = rpu } else { early.append((time, rpu)) }
+            if early.count > 512 { early.removeFirst() }
+            return []
+        }
+        hold[i].rpu = rpu
+        return settle(i + 1)
+    }
+
+    mutating func rest() -> [Frame] { settle(hold.count) }
+
+    /// 前 n 帧交出去。增强层里没有的用上一帧的；开头就没有的（它在上一个簇里）用后面最近的那一帧的
+    private mutating func settle(_ n: Int) -> [Frame] {
+        var out = Array(hold[..<n])
+        hold.removeFirst(n)
+        for i in out.indices {
+            last = out[i].rpu ?? last ?? out[i...].first { $0.rpu != nil }?.rpu
+            out[i].rpu = last
+        }
+        return out
+    }
+
+    /// 增强层那条轨的一帧里只要 RPU（原样，还没改写）
+    static func rpu(_ frame: UnsafeRawBufferPointer, _ l: RemuxIndex.Video.Layer) -> [UInt8]? {
+        let f = RemuxBytes((l.strip.map { [UInt8]($0) } ?? []) + [UInt8](frame))
+        return RemuxNal.units(f, l.nalLength, annexB: l.annexB).first { $0.count > 1 && ($0[0] >> 1) & 0x3F == 62 }?.array
     }
 }
 

@@ -58,6 +58,8 @@ struct RemuxMP4: Codable, Equatable, Sendable {
     var range: String?
     /// 杜比视界第几档
     var dvProfile: Int?
+    /// 杜比视界第二代写 2
+    var dvVersion: Int?
     /// 视频轨的编码串（RFC 6381）：hvc1.2.4.L153.B0、dvh1.05.06、avc1.640028
     var codecs: String?
     var frameRate: Double?
@@ -217,7 +219,9 @@ struct RemuxMP4: Codable, Equatable, Sendable {
 
         file.duration = length
         if let i = mainVideo(tracks), let e = traks[i].entries.first {
-            file.dvProfile = e.dolby?.profile
+            // 双轨的 7 档：写在增强层那条轨里
+            file.dvProfile = e.dolby?.profile ?? (traks.contains { $0.kind == "vide" && $0.entries.contains { $0.dolby?.profile == 7 } } ? 7 : nil)
+            file.dvVersion = e.dolby?.isSecond == true ? 2 : nil
             file.codecs = tracks[i].codec
             file.range = transferRange(b, e)
             file.frameRate = traks[i].frameRate(b)
@@ -908,6 +912,8 @@ private extension RemuxMP4 {
         var base: Bool
         /// 基础层是哪一种：1 HDR10、2 SDR、4 HLG、6 蓝光的 HDR10
         var compat: Int
+        /// 第二代（和 RemuxDolby.Config 的 isSecond 是同一位）
+        var isSecond: Bool
         /// 7 档、4 档苹果不认。和基础层同在一条轨里的，基础层是标准的 HEVC：
         /// 叫 hvc1、配置盒改叫 free，就当普通的 HDR10 / SDR 放（增强层的数据解码器自己会跳过）
         var unsupported: Bool { base && (profile == 7 || profile == 4) }
@@ -920,6 +926,7 @@ private extension RemuxMP4 {
             level = v >> 3 & 63
             base = v & 1 == 1
             compat = Int(b[x.body + 4] >> 4)
+            isSecond = b[x.body + 4] & 2 != 0
         }
     }
 

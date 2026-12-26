@@ -1,6 +1,9 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.50 · 2026-12-24)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.51 · 2026-12-26)
  *
+ * v25.51 —— 双轨式的杜比视界 7 档（基础层、增强层各占一条 MKV 轨）也放成 8.1：RPU 从增强层那条轨里取，两条轨在文件里错开几帧的等它。以前当 HDR10 放。
+ *   杜比视界第二代（Dolby Vision 2）：配置盒里新加的那几位原样带进 fMP4（以前写成 0）；名字里的 DV2、「杜比视界 2」算杜比视界，自动清理不会把它当成普通版删掉。
+ *   顺带修好一处老毛病：跳过的大块跨出手上那一截时位置少算了，一段偶尔丢了头一帧，或者多带进下一段的几帧
  * v25.50 —— 接着看开得更快：主列表收 ?t=秒，写上 EXT-X-START，播放器直接从断点那一段读起（以前先把开头下一遍才算准备好，再跳过去），
  *   主列表一到先取的也换成那一段。不带 t 的（老版本 App、网页版）和以前一模一样。
  * v25.49 —— 用户自己服务器上的影片（App「我的服务器」：Emby、Jellyfin、WebDAV）也有在线字幕：/api/subs/ext、/api/subs/ext/vtt。
@@ -2077,7 +2080,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.50';
+const STREAM_VER = 'v25.51';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -6026,11 +6029,13 @@ const LIB_IDS_V = 2;                      // 认片名的规矩改了就加一�
 const LIB_LOST_MAX = 60;                  // 「App 里看不到的」最多列几样
 const LIB_IDS_MISS = 3, LIB_IDS_KEEP = 45;   // 认不出的过 3 天再问；认出来的 45 天重新认一次（认片的规矩会改、TMDB 会合并条目）
 
+/** 杜比视界第二代（Dolby Vision 2）：DV2、DoVi2、Dolby Vision 2、杜比视界 2 / 第二代，和 App 一样（FileName.isSecondDolby）。「DoVi.2160p」「DoVi.2Audio」里的 2 说的是别的 */
+const DV2_NAME = /(?<![a-z0-9])dv2(?![a-z0-9])|(?:dolby[ ._-]?vision|dovi)[ ._-]?2(?![0-9a-z]|\.[0-9](?![0-9]))|杜比视界 ?(?:2(?![0-9a-z声音])|第?二代)/i;
 /** 名字里写的规格，写法和 App 一样（MediaSpec）：4K · 杜比视界 · HEVC · 杜比全景声（TrueHD 7.1）。只给人看，比高低用 appSpecRank */
 function appSpecText(name) {
   const s = String(name || ''), has = re => re.test(s);
   const res = has(/4320p|[. _-]8K[. _-]/i) ? '8K' : has(/2160p|[. _-]4K[. _-]|UHD/i) ? '4K' : has(/1080[pi]/i) ? '1080p' : has(/720p/i) ? '720p' : '';
-  const range = has(/DOLBY[. _-]?VISION|[. _-]DV[. _-]|DoVi/i) ? '杜比视界' : has(/HDR10\+|HDR10PLUS/i) ? 'HDR10+'
+  const range = has(DV2_NAME) ? '杜比视界 2' : has(/DOLBY[. _-]?VISION|[. _-]DV[. _-]|DoVi/i) ? '杜比视界' : has(/HDR10\+|HDR10PLUS/i) ? 'HDR10+'
     : has(/HDR10|[. _-]HDR[. _-]/i) ? 'HDR10' : has(/[. _-]HLG[. _-]/i) ? 'HLG' : '';
   let video = has(/x265|HEVC|H[. ]?265/i) ? 'HEVC' : has(/x264|AVC|H[. ]?264/i) ? 'H.264' : has(/[. _-]AV1[. _-]/i) ? 'AV1' : '';
   if (video && has(/10[ ._-]?bit/i)) video += ' 10 bit';
@@ -6216,7 +6221,7 @@ const SPEC_RES = [
   [576, /576[pi]/i], [480, /480[pi]/i],
 ];
 const SPEC_HDR = [
-  ['DV', /(?:dolby[\s._-]?vision|dovi|\bdv\b|杜比视界)/i],
+  ['DV', /(?:dolby[\s._-]?vision|dovi|\bdv2?\b|杜比视界)/i],
   ['HDR10+', /hdr[\s._-]?10\+|hdr10plus/i],
   ['HDR', /\bhdr\b|\bhlg\b/i],
 ];
@@ -6248,7 +6253,7 @@ function parseSpec(name) {
 
 // ── 身份签名 ──
 //  去噪词表只含「技术规格 + 语言/字幕 + 营销填充」—— 与影片身份无关，剥掉安全。
-const DUPE_NOISE_LAT = /\b(?:blu[\s._-]?ray|bdrip|bdmv|bd|web[\s._-]?rip|web[\s._-]?dl|web|hdtv|dvdrip|dvd|remux|uhd|4k|2160[pi]|1440[pi]|1080[pi]|720[pi]|576[pi]|480[pi]|hdr10\+?|hdr|hlg|dovi|dolby|vision|atmos|truehd|dts(?:[\s._-]?hd)?(?:[\s._-]?ma)?|ddp?\+?\d(?:\.\d)?|eac3|ac3|aac\d?|flac|opus|mp3|x26[45]|h[\s._-]?26[45]|hevc|avc|av1|10bit|8bit|60fps|30fps|24fps|proper|repack|internal|multi|dual|audio|subs?|chs|cht|eng|jpn|cn)\b/gi;
+const DUPE_NOISE_LAT = /\b(?:blu[\s._-]?ray|bdrip|bdmv|bd|web[\s._-]?rip|web[\s._-]?dl|web|hdtv|dvdrip|dvd|remux|uhd|4k|2160[pi]|1440[pi]|1080[pi]|720[pi]|576[pi]|480[pi]|hdr10\+?|hdr|hlg|dovi2?|dv2|dolby|vision|atmos|truehd|dts(?:[\s._-]?hd)?(?:[\s._-]?ma)?|ddp?\+?\d(?:\.\d)?|eac3|ac3|aac\d?|flac|opus|mp3|x26[45]|h[\s._-]?26[45]|hevc|avc|av1|10bit|8bit|60fps|30fps|24fps|proper|repack|internal|multi|dual|audio|subs?|chs|cht|eng|jpn|cn)\b/gi;
 const DUPE_NOISE_CJK = /(?:国粤双语|国粤|国语|粤语|台配|英语|日语|韩语|双语|中英双字|中英字幕|简繁英字幕|简繁双字|简繁字幕|简体|繁体|中字|内嵌|外挂字幕|特效字幕|无水印|高清|超清|全景声|完整版|正式版)/g;
 
 //  ★ 版本轨（导演剪辑 / 加长 / 未删减 / IMAX / 修复…）必须单独抽，且要从
@@ -6549,7 +6554,7 @@ const CLEAN_EXTRA = /(?<![+＋&含附][\s._]?)(?:番外|特[别別]篇|外[传�
 function appSpecRank(name) {
   const s = String(name || ''), has = re => re.test(s);
   const res = has(/4320p|[. _-]8K[. _-]/i) ? 5 : has(/2160p|[. _-]4K[. _-]|UHD/i) ? 4 : has(/1080[pi]/i) ? 3 : has(/720p/i) ? 2 : 1;
-  const hdr = has(/DOLBY[. _-]?VISION|[. _-]DV[. _-]|DoVi/i) ? 4 : has(/HDR10\+|HDR10PLUS/i) ? 3
+  const hdr = has(DV2_NAME) || has(/DOLBY[. _-]?VISION|[. _-]DV[. _-]|DoVi/i) ? 4 : has(/HDR10\+|HDR10PLUS/i) ? 3
     : has(/HDR10|[. _-]HDR[. _-]/i) ? 2 : has(/[. _-]HLG[. _-]/i) ? 1 : 0;
   const codec = has(/TrueHD/i) ? 'truehd' : has(/DTS[. _-]?X/i) ? 'dts:x' : has(/DTS[. _-]?HD/i) ? 'dts-hd' : has(/DTS/i) ? 'dts'
     : has(/DDP|DD\+|E-?AC-?3/i) ? 'ddp' : has(/[. _-]DD[. _-]?[257][. ][01]|AC-?3/i) ? 'dd'
@@ -9915,7 +9920,7 @@ const MT_NATIVE = /[぀-ヿ㐀-鿿豈-﫿가-힯]/;   // 汉字 / 假名 / 谚�
 const MT_YEAR = /^[(（\[]?((?:19|20)\d{2})[)）\]]?$/;
 const MT_SE = /^(?:s\d{1,2}(?:e\d{1,4})?(?:-?e\d{1,4})?|e\d{1,4}|ep\d{1,4}|\d{1,2}x\d{2,3}|season|第[一二三四五六七八九十\d]+[季集话話]|全\d+集)$/i;
 // 片名到此为止的规格词（强）：画质、片源、编码、音轨
-const MT_SPEC = /^(?:4320p|2160p|1440p|1080[pi]|720p|576p|480p|4k|8k|uhd|fhd|hdr10\+?|hdr|dv|dovi|hlg|sdr|blu-?ray|bdrip|brrip|bdremux|remux|web-?dl|web-?rip|hdtv|dvdrip|dvd|hdrip|x26[45]|h26[45]|hevc|avc|av1|xvid|divx|aac\d?(?:\.\d)?|ac3|eac3|e-ac-3|ddp?\d?(?:\.\d)?|dd\+|dts(?:-?hd)?(?:-?ma)?|truehd|atmos|flac|lpcm|opus|10bit|8bit|hi10p|60fps|120fps)$/i;
+const MT_SPEC = /^(?:4320p|2160p|1440p|1080[pi]|720p|576p|480p|4k|8k|uhd|fhd|hdr10\+?|hdr|dv2?|dovi2?|hlg|sdr|blu-?ray|bdrip|brrip|bdremux|remux|web-?dl|web-?rip|hdtv|dvdrip|dvd|hdrip|x26[45]|h26[45]|hevc|avc|av1|xvid|divx|aac\d?(?:\.\d)?|ac3|eac3|e-ac-3|ddp?\d?(?:\.\d)?|dd\+|dts(?:-?hd)?(?:-?ma)?|truehd|atmos|flac|lpcm|opus|10bit|8bit|hi10p|60fps|120fps)$/i;
 // 版本词：只收不会是片名的那些（《The Cut》《Special》这类单词不收，免得把片名削掉一截）
 const MT_EDITION = /^(?:extended|unrated|uncut|remastered|restored|imax|criterion|repack|rerip|proper|internal|dubbed|subbed|multisubs?|chs|cht|中字|中英|中英字幕|双语|雙語|国语|國語|粤语|粵語|国英|国粤|國粵|未删减|未刪減|导演剪辑版|導演剪輯版|加长版|加長版|蓝光|藍光|高清)$/i;
 // 两个词的版本：Director's Cut / Special Edition / Extended Edition …（只在片名末尾、年份之前时剥掉）
@@ -10272,7 +10277,7 @@ const TV_BRANDS = [
   [/Youku|优酷|優酷/i, '优酷'], [/MGTV|芒果/i, '芒果TV'], [/Bilibili|哔哩哔哩|B站/i, '哔哩哔哩'], [/\bBBC\b/, 'BBC'],
 ];
 // 片名到此为止：季号、年份（前面得有分隔）、画质、片源、编码、全集 / 共 N 集
-const TV_SPEC = /\b(?:S\d{1,2}(?:E\d+)?|Season\s*\d{1,2}(?!\d)|4320p|2160p|1080[pi]|720p|4K|8K|UHD|WEB-?DL|WEB-?Rip|WEB|Blu-?Ray|BDRip|REMUX|HDTV|H\s?26[45]|x26[45]|HEVC|AVC|AV1|HDR10\+?|HDR|DV|DoVi|Complete|Full)\b|(?<=^|[\s\-[(（【])(?:19|20)\d{2}(?=$|[\s\-\])）】])|第\s*[一二三四五六七八九十\d]+\s*季|[全共]\s*\d+\s*[集话話]/gi;
+const TV_SPEC = /\b(?:S\d{1,2}(?:E\d+)?|Season\s*\d{1,2}(?!\d)|4320p|2160p|1080[pi]|720p|4K|8K|UHD|WEB-?DL|WEB-?Rip|WEB|Blu-?Ray|BDRip|REMUX|HDTV|H\s?26[45]|x26[45]|HEVC|AVC|AV1|HDR10\+?|HDR|DV2?|DoVi2?|Complete|Full)\b|(?<=^|[\s\-[(（【])(?:19|20)\d{2}(?=$|[\s\-\])）】])|第\s*[一二三四五六七八九十\d]+\s*季|[全共]\s*\d+\s*[集话話]/gi;
 const HAS_CJK = /[\u3400-\u9fff\uf900-\ufaff]/;
 
 /** 剧集目录名 → 片名与规格 */
@@ -10292,7 +10297,7 @@ function tvParseName(raw) {
   out.full = /\b(Complete|Full)\b|全集|完结|完結/i.test(s) || /全\s*\d+\s*[集话話]/.test(s);
   if (/4320p|\b8K\b/i.test(s)) out.res = '8K'; else if (/2160p|\b4K\b|\bUHD\b/i.test(s)) out.res = '4K';
   else if (/1080[pi]/i.test(s)) out.res = '1080p'; else if (/720p/i.test(s)) out.res = '720p';
-  if (/\b(DV|DoVi|Dolby\s*Vision)\b|杜比视界/i.test(s)) out.hdr = 'DV'; else if (/HDR10\+|HDR10Plus/i.test(s)) out.hdr = 'HDR10+';
+  if (/\b(DV2?|DoVi2?|Dolby\s*Vision)\b|杜比视界/i.test(s)) out.hdr = 'DV'; else if (/HDR10\+|HDR10Plus/i.test(s)) out.hdr = 'HDR10+';
   else if (/\bHDR(10)?\b/i.test(s)) out.hdr = 'HDR'; else if (/\bHLG\b/i.test(s)) out.hdr = 'HLG';
   if (/\b(H\s?265|x265|HEVC)\b/i.test(s)) out.codec = 'H.265'; else if (/\b(H\s?264|x264|AVC)\b/i.test(s)) out.codec = 'H.264';
   else if (/\bAV1\b/i.test(s)) out.codec = 'AV1';
@@ -12355,7 +12360,7 @@ async function handleStream(url, request, env, ctx) {
 
 const HLS_VER = 1;                          // 输出格式变更时 +1：播放列表与缓存一起换代
 const HLS_IDX_CACHE = 'https://cache.internal/hls-idx/';
-const HLS_IDX_V = 3;                          // 索引结构变更时 +1（只换索引缓存，不动分段缓存）：v2 参数集重建 / Annex B；v3 图形字幕的块位置（pgs）
+const HLS_IDX_V = 4;                          // 索引结构变更时 +1（只换索引缓存，不动分段缓存）：v2 参数集重建 / Annex B；v3 图形字幕的块位置（pgs）；v4 双轨式杜比、第二代的标志位
 const HLS_SUB_CACHE = 'https://cache.internal/hls-sub/';
 const HLS_T0 = 10;                          // 秒
 const HLS_HEAD = 512 * 1024;                // 索引首读
@@ -12825,6 +12830,13 @@ function avcBuildAvcC(sps, pps, ext, nalLen = 4) {
  * 否则从前几帧里把参数集补齐、重建。返回 { cfg, nalLen, annexB, rebuilt, sps }，
  * 实在凑不齐（缺 SPS / PPS，HEVC 还要 VPS）就抛出能直接给人看的原因。
  */
+/** 帧的封装：按配置盒里的前缀宽度切得开就是长度前缀；切不开而以起始码开头就是 Annex B */
+function hlsNalLayout(nalLen, frames) {
+  const sample = frames.slice(0, 6);
+  if (!sample.length || sample.every(f => nalLenOk(f, nalLen))) return { nalLen, annexB: false };
+  if (sample.some(nalLooksAnnexB)) return { nalLen, annexB: true };
+  return { nalLen: [4, 2, 1].find(n => n !== nalLen && sample.every(f => nalLenOk(f, n))) || nalLen, annexB: false };
+}
 function hlsParamConfig(codec, t, probe) {
   const hevc = codec === 'hevc';
   const name = hevc ? 'HEVC' : 'H.264';
@@ -12835,17 +12847,8 @@ function hlsParamConfig(codec, t, probe) {
   const fromCfg = !parsed ? [] : hevc ? parsed.nals.map(n => ({ type: n.type, data: n.data }))
     : [...parsed.sps.map(d => ({ type: 7, data: d })), ...parsed.pps.map(d => ({ type: 8, data: d })), ...(parsed.ext || []).map(d => ({ type: 13, data: d }))];
 
-  // 帧的封装：按配置盒里的前缀宽度切得开就是长度前缀；切不开而以起始码开头就是 Annex B
   const frames = probe.video.map(f => f.data).filter(f => f && f.length > 4);
-  let nalLen = parsed ? parsed.nalLen : 4, annexB = false;
-  const sample = frames.slice(0, 6);
-  if (sample.length && !sample.every(f => nalLenOk(f, nalLen))) {
-    if (sample.some(nalLooksAnnexB)) annexB = true;
-    else {
-      const alt = [4, 2, 1].find(n => n !== nalLen && sample.every(f => nalLenOk(f, n)));
-      if (alt) nalLen = alt;
-    }
-  }
+  const { nalLen, annexB } = hlsNalLayout(parsed ? parsed.nalLen : 4, frames);
   const cfgComplete = !!parsed && need.every(ty => fromCfg.some(n => n.type === ty));
   if (cfgComplete && !annexB && nalLen === parsed.nalLen) {
     return { cfg: t.priv, nalLen, annexB: false, rebuilt: false, sps: fromCfg.filter(n => n.type === need[hevc ? 1 : 0]).map(n => n.data) };
@@ -13420,6 +13423,9 @@ function alacParsePrivate(u8) {
 //    · FEL 片源把映射曲线置为恒等（MEL 保留原映射：它本来就无损）
 //    · DM 色彩矩阵换成 8.1 的标准系数；扩展元数据块（L1/L2/L6…）原样保留
 
+/* 配置盒（dvcC / dvvC / dvwC）第 5、6 字节里，兼容编号后面那 12 位：dv_md_compression（2 位）+ dv_feature_flags（10 位）。
+   第二代（Dolby Vision 2）写在功能标志的最高一位。以前重写配置盒时这 12 位一律写成 0，第二代的片子出去就成了第一代 */
+const DV_EXT_V2 = 0x200;
 function dvParseConfig(u8) {
   if (!u8 || u8.length < 5) return null;
   return {
@@ -13428,6 +13434,7 @@ function dvParseConfig(u8) {
     level: ((u8[2] & 1) << 5) | (u8[3] >> 3),
     rpu: (u8[3] >> 2) & 1, el: (u8[3] >> 1) & 1, bl: u8[3] & 1,
     compat: u8[4] >> 4,
+    ext: ((u8[4] & 15) << 8) | (u8[5] || 0),
   };
 }
 function dvBuildConfig(c) {
@@ -13436,7 +13443,8 @@ function dvBuildConfig(c) {
   out[1] = c.minor || 0;
   out[2] = (c.profile << 1) | ((c.level >> 5) & 1);
   out[3] = ((c.level & 31) << 3) | (c.rpu << 2) | (c.el << 1) | c.bl;
-  out[4] = (c.compat & 15) << 4;
+  out[4] = ((c.compat & 15) << 4) | (((c.ext || 0) >> 8) & 15);
+  out[5] = (c.ext || 0) & 255;
   return out;
 }
 function dvBoxType(profile) { return profile <= 7 ? 'dvcC' : profile <= 10 ? 'dvvC' : 'dvwC'; }
@@ -13672,6 +13680,8 @@ function dvRpuProfile(H) {
   }
   return 0;
 }
+/** 第二代的记号：CM v4.0 那组扩展元数据里有 L15（语法没有公开，只认有没有，内容原样带着走） */
+const dvRpuIsV2 = R => !!(R.D && R.D.cm40 && R.D.cm40.some(b => b.level === 15));
 function dvRpuIsMel(M) {
   return !!M && !!M.nlq && M.nlq.every(q => q.off === 0 && q.maxI === 1 && q.max === 0
     && q.slI === 0 && q.sl === 0 && q.thI === 0 && q.th === 0);
@@ -13945,9 +13955,10 @@ function hlsVideoClock(ddNs) {
 
 // ── 探测首簇：各轨第一帧（dac3/dec3 要从码流里读）、视频重排深度、杜比 RPU ──
 
-function hlsProbe(u8, tracks, scaleNs) {
+/** main：正片那条视频轨的编号；别的视频轨（可能是双轨式杜比的增强层）头几帧放在 layers 里 */
+function hlsProbe(u8, tracks, scaleNs, main) {
   const want = new Map(tracks.map(t => [t.num, t]));
-  const out = { first: new Map(), video: [] };
+  const out = { first: new Map(), video: [], layers: new Map() };
   let clusterTs = 0;
   const walk = (a, b) => {
     for (const el of ebmlChildren(u8, a, b)) {
@@ -13961,7 +13972,11 @@ function hlsProbe(u8, tracks, scaleNs) {
       const t = want.get(blk.track);
       if (!t) continue;
       const ns = (clusterTs + blk.rel) * scaleNs;
-      if (t.type === 1) {
+      if (t.type === 1 && t.num !== main) {
+        const list = out.layers.get(t.num) || [];
+        if (list.length < 8) list.push({ ns, key: blk.key, data: hlsUnstrip(t, blk.frames[0]) });
+        out.layers.set(t.num, list);
+      } else if (t.type === 1) {
         if (out.video.length < 96) out.video.push({ ns, key: blk.key, data: hlsUnstrip(t, blk.frames[0]) });
       } else if (!out.first.has(t.num)) {
         out.first.set(t.num, { ns, data: hlsUnstrip(t, blk.frames[0]), dur: blk.dur });
@@ -13999,7 +14014,8 @@ function hlsScanDvNals(frame, nalLen, annexB) {
 
 const HLS_TEXT_SUBS = new Set(['S_TEXT/UTF8', 'S_TEXT/ASCII', 'S_TEXT/ASS', 'S_TEXT/SSA', 'S_ASS', 'S_SSA', 'S_TEXT/WEBVTT']);
 
-function hlsVideoConfig(t, probe, opts) {
+/** layers：别的 HEVC 视频轨，里面可能有双轨式杜比的增强层 */
+function hlsVideoConfig(t, probe, opts, layers = []) {
   const v = { num: t.num, w: t.video?.w || 0, h: t.video?.h || 0, nalLen: 4, reorder: -1 };
   // 压缩 / 加密的帧连 NAL 都切不开：先挡掉，免得参数集扫描读一堆乱码
   if (t.encrypted || t.zlib) throw hlsErr('视频轨使用了压缩或加密的 ContentEncoding');
@@ -14097,8 +14113,28 @@ function hlsVideoConfig(t, probe, opts) {
   v.dw = Math.round(v.w * sarW / sarH) || v.w;
 
   // 杜比视界
-  if (v.codec === 'hevc') hlsDvConfig(v, t, probe, opts);
+  if (v.codec === 'hevc') hlsDvConfig(v, t, probe, opts, layers);
   return v;
+}
+
+/**
+ * 双轨式的杜比 7 档：基础层、增强层各占一条视频轨（UHD 蓝光本来就是两路，早年的 MakeMKV / mkvmerge 原样拆成两条），
+ * RPU 在增强层那条里。只认真带着 7 档 RPU 的：碟里的花絮、别的机位也是第二条视频轨，不能拿来用
+ */
+function hlsDvLayer(probe, layers) {
+  for (const t of layers) {
+    const frames = (probe.layers.get(t.num) || []).map(f => f.data).filter(f => f.length > 4);
+    let width = 4;
+    try { const c = hevcParseHvcC(t.priv); if (c) width = c.nalLen; } catch {}
+    const { nalLen, annexB } = hlsNalLayout(width, frames);
+    for (const f of frames) {
+      const { rpu } = hlsScanDvNals(f, nalLen, annexB);
+      if (!rpu) continue;
+      try { if (dvRpuProfile(dvRpuParse(dvRpuPayload(rpu)).H) !== 7) break; } catch { break; }
+      return { rpu, track: { num: t.num, nalLen, ...(annexB ? { annexB } : {}), ...(t.strip ? { strip: hlsB64(t.strip) } : {}) } };
+    }
+  }
+  return null;
 }
 
 /** 进不了系统播放器的视频编码：说清是什么、为什么、怎么办（播放页原样展示这句话） */
@@ -14123,13 +14159,19 @@ function hlsUnsupportedVideo(t) {
   return `视频是 ${name}，iPhone / iPad / Mac 的系统播放器解不了（支持 H.264、HEVC、AV1）。可以复制直链用 VLC 等播放器打开`;
 }
 
-function hlsDvConfig(v, t, probe, opts) {
+function hlsDvConfig(v, t, probe, opts, layers) {
   let cfg = t.dvcfg ? dvParseConfig(t.dvcfg) : null;
-  let el = false, rpu = null;
+  let el = false, rpu = null, second = !!cfg && !!(cfg.ext & DV_EXT_V2), layer = null;
   for (const f of probe.video.slice(0, 8)) {
     const s = hlsScanDvNals(f.data, v.nalLen, v.annexB);
     if (s.rpu && !rpu) rpu = s.rpu;
     if (s.el) el = true;
+    // 第二代：配置盒里没写（好些封装器不认得那几位）的，看 RPU 里有没有 L15
+    if (s.rpu && !second) { try { second = dvRpuIsV2(dvRpuParse(dvRpuPayload(s.rpu))); } catch {} }
+  }
+  if (!rpu && !el && opts.dv !== 'off' && (!cfg || cfg.profile === 7)) {
+    layer = hlsDvLayer(probe, layers);
+    if (layer) { rpu = layer.rpu; el = true; }
   }
   if (!cfg && rpu) {
     try {
@@ -14145,9 +14187,10 @@ function hlsDvConfig(v, t, probe, opts) {
   if (!cfg.level) cfg.level = dvLevelFor(v.w, v.h, v.fps);
   const mode = opts.dv;                         // 'auto' | 'dvh1' | 'off'
   const lvl = String(cfg.level).padStart(2, '0');
+  const more = { ...(cfg.ext ? { ext: cfg.ext } : {}), ...(second ? { v2: 1 } : {}) };
   if (cfg.profile === 5) {
     // P5 的基础层是 IPTPQc2，脱离杜比管线就是偏色画面 —— 'off' 对它无效
-    v.dv = { profile: 5, level: cfg.level, box: 'dvcC', cfg: hlsB64(dvBuildConfig({ ...cfg, el: 0 })) };
+    v.dv = { profile: 5, level: cfg.level, box: 'dvcC', cfg: hlsB64(dvBuildConfig({ ...cfg, el: 0 })), ...more };
     v.entry = 'dvh1';
     v.codecs = `dvh1.05.${lvl}`;
     v.range = 'PQ';
@@ -14161,13 +14204,14 @@ function hlsDvConfig(v, t, probe, opts) {
     v.dvStrip = mode === 'off' || !ok;
     v.dvConvert = !v.dvStrip;
     if (v.dvStrip) return;
+    if (layer) v.layer = layer.track;
     cfg = { ...cfg, profile: 8, el: 0, compat: 1 };
   }
   if (mode === 'off') return;
   const compat = cfg.compat;
   const brand = compat === 4 ? 'db4h' : compat === 2 ? 'db2g' : 'db1p';
   v.range = compat === 4 ? 'HLG' : compat === 2 ? 'SDR' : 'PQ';
-  v.dv = { profile: 8, level: cfg.level, compat, box: 'dvvC', cfg: hlsB64(dvBuildConfig({ ...cfg, profile: 8, el: 0, rpu: 1, bl: 1 })) };
+  v.dv = { profile: 8, level: cfg.level, compat, box: 'dvvC', cfg: hlsB64(dvBuildConfig({ ...cfg, profile: 8, el: 0, rpu: 1, bl: 1 })), ...more };
   if (mode === 'dvh1') { v.entry = 'dvh1'; v.codecs = `dvh1.08.${lvl}`; }
   else v.supp = `dvh1.08.${lvl}/${brand}`;
 }
@@ -14390,16 +14434,18 @@ async function hlsBuildIndex(src, opts) {
   if (firstCluster < 0) firstCluster = segStart + Math.min(...vcues.map(c => c[1]));
 
   // 首簇探测
-  const probeTracks = tracks.filter(t => t === vt || t.type === 2);
+  const layers = tracks.filter(t => t.type === 1 && t.num !== vt.num && t.codecId === 'V_MPEGH/ISO/HEVC' && !t.encrypted && !t.zlib);
+  const probeTracks = tracks.filter(t => t === vt || t.type === 2 || layers.includes(t));
   let probeBuf = await src.read(firstCluster, Math.min(segEnd, firstCluster + HLS_PROBE) - 1);
-  let probe = hlsProbe(probeBuf, probeTracks, scaleNs);
+  let probe = hlsProbe(probeBuf, probeTracks, scaleNs, vt.num);
   const audioTracks = tracks.filter(t => t.type === 2);
-  if (audioTracks.some(t => !probe.first.has(t.num)) && probeBuf.length >= HLS_PROBE) {
+  // 有的音轨晚一点才出声；4K 的头一帧就有一两 MB，增强层可能一帧都还没轮到
+  if ((audioTracks.some(t => !probe.first.has(t.num)) || layers.some(t => !probe.layers.has(t.num))) && probeBuf.length >= HLS_PROBE) {
     probeBuf = await src.read(firstCluster, Math.min(segEnd, firstCluster + 4 * HLS_PROBE) - 1);
-    probe = hlsProbe(probeBuf, probeTracks, scaleNs);
+    probe = hlsProbe(probeBuf, probeTracks, scaleNs, vt.num);
   }
 
-  const video = hlsVideoConfig(vt, probe, opts);
+  const video = hlsVideoConfig(vt, probe, opts, layers);
   const audio = audioTracks.map(t => hlsAudioConfig(t, probe.first.get(t.num)));
 
   // 复用进视频分片的默认音轨：MKV 默认轨能直通就用它；
@@ -14667,7 +14713,7 @@ class HlsQueue {
   push(u8) {
     if (this.drop) {
       const d = Math.min(this.drop, u8.length);
-      this.drop -= d; this.pos += d;
+      this.drop -= d;
       u8 = u8.subarray(d);
     }
     if (u8.length) { this.bufs.push(u8); this.len += u8.length; }
@@ -14700,11 +14746,14 @@ class HlsQueue {
     return out;
   }
   take(n) { return this._advance(n, true); }
-  /** 跳过可以超过当前已缓冲的长度：剩下的在后续 push 时直接丢弃，不占内存 */
+  /** 跳过可以超过当前已缓冲的长度：剩下的在后续 push 时直接丢弃，不占内存。
+   *  位置（pos）当场就走到跳完的地方：分段的起止全靠它和 Cues 里的字节位置比，等到 push 才补上的话，
+   *  紧跟在一个大块后面的那个块会按旧位置去比 —— 段首的关键帧被当成「还没到」跳过去，或者多吐出下一段的开头（v25.51 修） */
   skip(n) {
     const now = Math.min(n, this.len);
     this._advance(now, false);
     this.drop += n - now;
+    this.pos += n - now;
   }
 }
 
@@ -14843,6 +14892,11 @@ function hlsByteSource(cx, start, end, onBytes = null) {
   };
 }
 
+/** 双轨式杜比：两条轨在文件里能错开几帧，这一段最后几帧的 RPU 可能排在下一段的关键帧后面，往后多读这么多（够了就停） */
+const HLS_LAYER_TAIL = 6 << 20;
+/** 一帧最多等后面多少帧：增强层断了、少了的，不能一直等下去 */
+const HLS_LAYER_WAIT = 32;
+
 /** 分段的字节边界：起点总是某个 Cluster 的开头，终点是下一段关键帧块的位置 */
 function hlsSegPlan(idx, k) {
   const S = idx.segs;
@@ -14855,6 +14909,7 @@ function hlsSegPlan(idx, k) {
       const nn = S.slice(k + 2).find(s => s[0] > nx[0]);
       fetchEnd = nn ? idx.segStart + nn[0] - 1 : idx.clustersEnd - 1;
     }
+    if (idx.video.layer) fetchEnd = Math.max(fetchEnd, Math.min(idx.clustersEnd - 1, fetchEnd + HLS_LAYER_TAIL));
   }
   return {
     start: idx.segStart + cl, startRel: rel, startT: t, first: k === 0,
@@ -14868,11 +14923,13 @@ function hlsSegPlan(idx, k) {
  *   · 已知 CueRelativePosition → 按字节位置精确起止
  *   · 未知 → 从簇头开始，以「时间戳 ≥ CueTime 的视频关键帧」为界
  * 两段用同一个判定，所以每个块恰好落在一个分段里，不重不漏。
+ * 双轨式杜比的增强层例外：它和基础层对应的那一帧可能在分界的另一边。段首之前同一簇里的照样给；
+ * 到了段尾先给一个 { end: true }，要不要接着往后找由调用方定（不要了就停），再往后只给增强层的块。
  */
 async function* hlsBlocks(src, plan, idx, want) {
   const q = new HlsQueue(plan.start);
-  const vnum = idx.video.num;
-  let clusterTs = 0, skipping = !plan.first, startBlock = -1, endBlock = -1, endPending = false;
+  const vnum = idx.video.num, lnum = idx.video.layer && want.has(idx.video.layer.num) ? idx.video.layer.num : -1;
+  let clusterTs = 0, skipping = !plan.first, startBlock = -1, endBlock = -1, endPending = false, tail = false;
   const need = async n => {
     while (q.len < n) {
       const r = await src.next();
@@ -14883,7 +14940,11 @@ async function* hlsBlocks(src, plan, idx, want) {
   };
   for (;;) {
     const X = q.pos;
-    if (endBlock >= 0 && X >= endBlock) return;
+    if (endBlock >= 0 && X >= endBlock && !tail) {
+      if (lnum < 0) return;
+      tail = true;
+      yield { end: true };
+    }
     // 数据多半已经在队列里（一块 64KB 能装下几十个元素头）：够了就同步往下走，不够才 await ——
     // 每个元素头原来要 await 三四次，一段几千个块，微任务的来回比解析本身还贵
     if (q.len < 2 && !(await need(2))) return;
@@ -14897,7 +14958,7 @@ async function* hlsBlocks(src, plan, idx, want) {
       q.skip(hl);
       const data = X + hl;
       if (X === plan.start && plan.startRel >= 0) startBlock = data + plan.startRel;
-      if (X === plan.endCl) {
+      if (X === plan.endCl && !tail) {
         if (plan.endRel >= 0) endBlock = data + plan.endRel;
         else endPending = true;
       }
@@ -14913,8 +14974,8 @@ async function* hlsBlocks(src, plan, idx, want) {
     }
     if (eid !== MKV.SimpleBlock && eid !== MKV.BlockGroup) { q.skip(hl + esz); continue; }
     if (skipping && startBlock >= 0) {
-      if (X < startBlock) { q.skip(hl + esz); continue; }
-      skipping = false;
+      if (X >= startBlock) skipping = false;
+      else if (lnum < 0) { q.skip(hl + esz); continue; }
     }
 
     // 先看块头里的轨道号，决定要不要把负载留下来。SimpleBlock 的块头（轨道号 + 时间 + 标志，通常 4 字节）
@@ -14938,15 +14999,19 @@ async function* hlsBlocks(src, plan, idx, want) {
       }
     }
     if (!bh) { q.skip(hl + esz); continue; }
-    const isVideo = bh.track === vnum;
+    const isVideo = bh.track === vnum, isLayer = bh.track === lnum;
     const boundaryWatch = isVideo && ((skipping && startBlock < 0) || endPending);
-    const keep = want.has(bh.track) && !(skipping && !boundaryWatch);
+    const keep = isLayer || (!tail && want.has(bh.track) && !(skipping && !boundaryWatch));
     const ts = clusterTs + bh.rel;
 
     if (!keep && !(boundaryWatch && eid === MKV.BlockGroup)) {
       if (boundaryWatch) {
         const key = !!(bh.flags & 0x80);
-        if (endPending && key && ts >= plan.endT) return;
+        if (endPending && key && ts >= plan.endT) {
+          if (lnum < 0) return;
+          endPending = false; tail = true;
+          yield { end: true };
+        }
         if (skipping && key && ts >= plan.startT) skipping = false;
       }
       q.skip(hl + esz);
@@ -14975,10 +15040,14 @@ async function* hlsBlocks(src, plan, idx, want) {
       if (bstart == null) continue;
     }
     if (boundaryWatch && key) {
-      if (endPending && ts >= plan.endT) return;
+      if (endPending && ts >= plan.endT) {
+        if (lnum < 0) return;
+        endPending = false; tail = true;
+        yield { end: true };
+      }
       if (skipping && ts >= plan.startT) skipping = false;
     }
-    if (skipping || !want.has(bh.track)) continue;
+    if (!isLayer && (tail || skipping || !want.has(bh.track))) continue;
 
     // 帧切分：无 lacing（视频）零拷贝；有 lacing（音频，小块）拷一份再切
     // （块可以只有几个字节 —— AV1 的「显示已有帧」—— 块头按实际长度读）
@@ -15012,11 +15081,71 @@ function dvRpuMemo(raw) {
   return out;
 }
 
-/** P7：丢增强层 NAL（63），RPU（62）改写为 8.1；dvStrip：两者都丢，按 HDR10 输出 */
-function hlsRewriteHevc(pieces, nalLen, mode, stats) {
+/** 双轨式杜比：增强层那条轨的一帧里只要 RPU（原样，还没改写） */
+function hlsLayerRpu(pieces, L) {
+  if (L.strip) pieces = [hlsUnB64(L.strip), ...pieces];
+  if (L.annexB) pieces = hlsAnnexBToLen(pieces).pieces;
+  const P = new HlsPieces(pieces), w = L.annexB ? 4 : L.nalLen;
+  for (let p = 0; p + w < P.len;) {
+    let len = 0;
+    for (let i = 0; i < w; i++) len = len * 256 + P.byte(p + i);
+    p += w;
+    if (len < 1 || p + len > P.len) return null;
+    if (len > 1 && ((P.byte(p) >> 1) & 0x3F) === 62) return P.bytes(p, len);
+    p += len;
+  }
+  return null;
+}
+
+/**
+ * 双轨式杜比：基础层的一帧等增强层同一时刻的那一帧，拿它的 RPU。两条轨的解码顺序一样，在文件里却可能错开几帧
+ * （封装器按时间排，B 帧一多就一串一串地走）。增强层里少了的那几帧 rpu 是 null，由调用方拿旁边的顶上
+ */
+class HlsLayerSync {
+  constructor() { this.hold = []; this.rpu = new Map(); }
+  /** 时刻差 1 个单位的也算同一帧：两条轨各自取整，可能差一点 */
+  _take(ts) {
+    for (const t of [ts, ts - 1, ts + 1]) if (this.rpu.has(t)) { const r = this.rpu.get(t); this.rpu.delete(t); return r; }
+    return null;
+  }
+  /** 基础层来了一帧；回这会儿可以交出去的几帧 */
+  base(ts, frame) {
+    const rpu = this._take(ts);
+    this.hold.push({ ts, frame, rpu });
+    // 它的增强层已经到了，排在前面还没等到的不会再来了
+    if (rpu) return this.rest();
+    return this.hold.length > HLS_LAYER_WAIT ? this.hold.splice(0, 1) : [];
+  }
+  /** 增强层来了一帧 */
+  layer(ts, rpu) {
+    const i = this.hold.findIndex(h => Math.abs(h.ts - ts) <= 1);
+    if (i < 0) {
+      this.rpu.set(ts, rpu);
+      if (this.rpu.size > 512) this.rpu.delete(this.rpu.keys().next().value);
+      return [];
+    }
+    this.hold[i].rpu = rpu;
+    return this.hold.splice(0, i + 1);
+  }
+  rest() { return this.hold.splice(0); }
+}
+
+/** P7：丢增强层 NAL（63），RPU（62）改写为 8.1；dvStrip：两者都丢，按 HDR10 输出。
+ *  add：从增强层那条轨取来的 RPU，接在这一帧的最后（只有「序列到此为止」那两种 NAL 排在它后面） */
+function hlsRewriteHevc(pieces, nalLen, mode, stats, add = null) {
   const P = new HlsPieces(pieces);
   const out = [];
   let p = 0, size = 0, changed = false;
+  const put = raw => {
+    let nal;
+    try { nal = dvRpuMemo(raw); stats.rpu++; }
+    catch { nal = raw; stats.rpuFail++; }
+    const lenb = new Uint8Array(nalLen);
+    for (let i = 0; i < nalLen; i++) lenb[i] = (nal.length >>> (8 * (nalLen - 1 - i))) & 255;
+    out.push(lenb, nal);
+    size += nalLen + nal.length;
+    changed = true;
+  };
   while (p + nalLen <= P.len) {
     let len = 0;
     for (let i = 0; i < nalLen; i++) len = len * 256 + P.byte(p + i);
@@ -15024,22 +15153,15 @@ function hlsRewriteHevc(pieces, nalLen, mode, stats) {
     if (len < 1 || s + len > P.len) { out.push(...P.slice(p, P.len - p)); size += P.len - p; changed = true; break; }
     const type = (P.byte(s) >> 1) & 0x3F;
     if (type === 63 || (type === 62 && mode === 'strip')) { changed = true; }
-    else if (type === 62) {
-      let nal;
-      const raw = P.bytes(s, len);
-      try { nal = dvRpuMemo(raw); stats.rpu++; }
-      catch { nal = raw; stats.rpuFail++; }
-      const lenb = new Uint8Array(nalLen);
-      for (let i = 0; i < nalLen; i++) lenb[i] = (nal.length >>> (8 * (nalLen - 1 - i))) & 255;
-      out.push(lenb, nal);
-      size += nalLen + nal.length;
-      changed = true;
-    } else {
+    else if (type === 62) put(P.bytes(s, len));
+    else {
+      if (add && (type === 36 || type === 37)) { put(add); add = null; }
       out.push(...P.slice(p, nalLen + len));
       size += nalLen + len;
     }
     p = s + len;
   }
+  if (add) put(add);
   return changed ? { pieces: out, size } : { pieces, size: P.len };
 }
 
@@ -15054,6 +15176,10 @@ async function* hlsSegmentParts(cx, idx, k, sel, opts = {}) {
   const want = new Set();
   if (sel.video) want.add(V.num);
   if (A) want.add(A.num);
+  // 双轨式杜比：每一帧的 RPU 在增强层那条轨里，等它到了再交
+  const sync = sel.video && V.layer ? new HlsLayerSync() : null;
+  if (sync) want.add(V.layer.num);
+  let lastRpu = null, over = false;
   // 没有字幕 Cues 的内封字幕：视频这一遍顺手把字幕块收下，写成这一段的 VTT 进缓存。
   // 否则一开字幕，每个字幕分段都要把整段视频字节从 Dropbox 再读一遍。
   const subGrab = new Map();
@@ -15159,25 +15285,42 @@ async function* hlsSegmentParts(cx, idx, k, sel, opts = {}) {
     return e < 1 ? 0 : (dtsOf(vEmitted + e) - dtsOf(vEmitted)) / V.ts;
   };
 
+  /** 一帧画面装进待交的那一串；rpu：双轨式杜比从增强层那条轨取来的 */
+  const picture = (blk, rpu) => {
+    let pieces = blk.frames[0], size = pieces.reduce((s, x) => s + x.length, 0);
+    if (vStrip) { pieces = [vStrip, ...pieces]; size += vStrip.length; }
+    if (V.annexB) { const r = hlsAnnexBToLen(pieces); pieces = r.pieces; size = r.size; }
+    if (V.dvConvert || V.dvStrip) {
+      const r = hlsRewriteHevc(pieces, V.nalLen, V.dvStrip ? 'strip' : 'convert', stats, rpu);
+      pieces = r.pieces; size = r.size;
+    }
+    const pts = snapV(blk.ts * idx.scaleNs);
+    let lo = 0, hi = sorted.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m] < pts) lo = m + 1; else hi = m; }
+    sorted.splice(lo, 0, pts);
+    vPend.push({ pts, key: blk.key, pieces, size, idx: vCount });
+    vCount++;
+    bytes += size;
+  };
+  /** 增强层里没有的几帧用上一帧的；开头就没有的（它在上一个簇里）用后面最近的那一帧的 */
+  const synced = list => {
+    list.forEach((x, i) => {
+      const own = x.rpu || lastRpu || (list.slice(i).find(y => y.rpu) || {}).rpu || null;
+      picture(x.frame, lastRpu = own);
+    });
+  };
+
   try {
     for await (const blk of { [Symbol.asyncIterator]: () => hlsBlocks(src, plan, idx, want) }) {
+      if (blk.end) over = true;
       const ns = blk.ts * idx.scaleNs;
-      if (blk.track === V.num) {
+      if (blk.end) { /* 这一段的块都收齐了，只差几帧的 RPU */ }
+      else if (sync && blk.track === V.layer.num) {
+        const rpu = hlsLayerRpu(blk.frames[0], V.layer);
+        if (rpu) synced(sync.layer(blk.ts, rpu));
+      } else if (blk.track === V.num) {
         if (!seenKey) { if (!blk.key) continue; seenKey = true; }
-        let pieces = blk.frames[0], size = pieces.reduce((s, x) => s + x.length, 0);
-        if (vStrip) { pieces = [vStrip, ...pieces]; size += vStrip.length; }
-        if (V.annexB) { const r = hlsAnnexBToLen(pieces); pieces = r.pieces; size = r.size; }
-        if (V.dvConvert || V.dvStrip) {
-          const r = hlsRewriteHevc(pieces, V.nalLen, V.dvStrip ? 'strip' : 'convert', stats);
-          pieces = r.pieces; size = r.size;
-        }
-        const pts = snapV(ns);
-        let lo = 0, hi = sorted.length;
-        while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m] < pts) lo = m + 1; else hi = m; }
-        sorted.splice(lo, 0, pts);
-        vPend.push({ pts, key: blk.key, pieces, size, idx: vCount });
-        vCount++;
-        bytes += size;
+        if (sync) synced(sync.base(blk.ts, blk)); else picture(blk, null);
       } else if (A && blk.track === A.num) {
         const laceNs = A.fs ? A.fs * 1e9 / A.ts : 0;
         blk.frames.forEach((fr, i) => {
@@ -15205,7 +15348,9 @@ async function* hlsSegmentParts(cx, idx, k, sel, opts = {}) {
       const due = sel.video ? (readyVideoSec() >= HLS_FRAG_SEC || bytes >= HLS_FRAG_BYTES)
         : (aRun && (aRun.end - aRun.base) >= 2 * A.ts) || aRuns.length > 0 || bytes >= HLS_FRAG_BYTES;
       if (due) yield* flush(false);
+      if (over && !sync.hold.length) break;
     }
+    if (sync) synced(sync.rest());
     // 这一段的字幕块已经收齐：先在后台把 VTT 写进缓存（字幕请求可能正等着），再交最后一个片段
     if (subGrab.size) hlsSubsWrite(cx, idx, k, subGrab, pass);
     if (alt) hlsAltWrite(cx, idx, k, opts.alt, alt.finish(), pass);
@@ -16151,7 +16296,9 @@ async function hlsIndexFor(cx, opts) {
       // 不挂请求的中止信号：首个请求被取消也要把索引建完（单航班把它挂在 waitUntil 上），后面的请求都等着用
       idx = await hlsBuildIndex({ size: cx.size, read: hlsSmallReader({ ...cx, signal: undefined }) }, opts);
       idx.idh = fnv1a(key) + (opts.dv !== 'auto' ? `.${opts.dv}` : '')
-        + (idx.video && (idx.video.annexB || idx.video.psRebuilt) ? '.ps' : '');
+        + (idx.video && (idx.video.annexB || idx.video.psRebuilt) ? '.ps' : '')
+        // 双轨式杜比、配置盒里带着第二代标志的：出来的和以前不一样了，不能接着用以前缓存的分段
+        + (idx.video && idx.video.layer ? '.el' : '') + (idx.video && idx.video.dv && idx.video.dv.ext ? '.x' : '');
     } catch (e) {
       if (!hlsIdxVerdict(e)) throw e;       // 瞬时故障不落缓存
       idx = { error: e.message, status: e.status };
@@ -17513,7 +17660,9 @@ function hlsInfo(idx, xs, env, os) {
       // 配置盒从哪来：CodecPrivate 原样 / 从码流里补齐重建（annexB：帧是起始码，出分段时转成长度前缀）
       paramSets: V.psRebuilt ? 'rebuilt' : 'codec-private', annexB: !!V.annexB,
       width: V.dw, height: V.h, fps: V.fps ? +V.fps.toFixed(3) : null,
-      dolbyVision: V.dv ? { profile: V.dv.profile, level: V.dv.level, fromProfile7: !!V.dvConvert } : null,
+      dolbyVision: V.dv ? { profile: V.dv.profile, level: V.dv.level, fromProfile7: !!V.dvConvert,
+        // 第二代才写；twoTracks：基础层、增强层在两条轨里
+        ...(V.dv.v2 ? { version: 2 } : {}), ...(V.layer ? { twoTracks: true } : {}) } : null,
       dvStripped: !!V.dvStrip },
     audio: idx.audio.map((a, i) => ({ index: i, lang: a.lang, name: a.name,
       codec: a.tx ? a.tx.srcCodec : (a.codec || a.codecId), channels: a.ch, atmos: !!a.joc,
@@ -18303,7 +18452,7 @@ async function hlsPreflight(master){
 }
 function hlsBadgeText(d){
   var v=(d&&d.video)||{};
-  if(v.dolbyVision)return 'Dolby Vision';
+  if(v.dolbyVision)return v.dolbyVision.version===2?'Dolby Vision 2':'Dolby Vision';
   if(v.range==='PQ')return 'HDR10';
   if(v.range==='HLG')return 'HLG';
   return '';
@@ -18394,7 +18543,7 @@ function fmtSz(b){b=Number(b)||0;return b>=1073741824?(b/1073741824).toFixed(2)+
 
 function buildBadges(name,size){
   var out=[];
-  if(/(?:dolby[\s._-]?vision|dovi|\bdv\b|杜比视界)/i.test(name))out.push('<span class="tg dv">Dolby Vision</span>');
+  if(/(?:dolby[\s._-]?vision|dovi|\bdv2?\b|杜比视界)/i.test(name))out.push('<span class="tg dv">Dolby Vision</span>');
   else if(/hdr10\+|hdr10plus/i.test(name))out.push('<span class="tg hdr">HDR10+</span>');
   else if(/\bhdr\b|\bhlg\b/i.test(name))out.push('<span class="tg hdr">HDR</span>');
   if(/2160[pi]|\b4k\b|uhd/i.test(name))out.push('<span class=tg>4K</span>');
@@ -18437,7 +18586,7 @@ async function openInlinePlayer(path,name){
   mtitle.textContent=name;
   curPath=path;curHls='';hlsRetries=0;
   mfull.href='/watch?path='+encodeURIComponent(path);
-  if(/(?:dolby[\s._-]?vision|dovi|\bdv\b|杜比视界)/i.test(name)){mbdg.textContent='Dolby Vision';mbdg.style.display='inline-block'}
+  if(/(?:dolby[\s._-]?vision|dovi|\bdv2?\b|杜比视界)/i.test(name)){mbdg.textContent='Dolby Vision';mbdg.style.display='inline-block'}
   else if(/\bhdr10\+?\b|\bhdr\b|\bhlg\b/i.test(name)){mbdg.textContent='HDR';mbdg.style.display='inline-block'}
   else mbdg.style.display='none';
 
@@ -18771,7 +18920,7 @@ V.addEventListener('loadedmetadata',function(){
   var ats=V.audioTracks||[];
   if(ats.length>1)abtn.style.display='inline-flex';
   if(hlsMode)return;                         // HLS 模式的徽章来自码流检测，不按文件名猜
-  if(/\b(dovi|dolby[\s._-]?vision|dv)\b/i.test(FN))setBadge('Dolby Vision',true);
+  if(/\b(dovi2?|dolby[\s._-]?vision|dv2?)\b/i.test(FN))setBadge('Dolby Vision',true);
   else if(/\b(hdr10\+?|hdr|hlg|2160p|4k)\b/i.test(FN))setBadge('HDR',false);
 });
 
@@ -18815,7 +18964,7 @@ async function bootstrap(){
       }
       hlsMode=true;
       var bt=hlsBadgeText(info);
-      if(bt)setBadge(bt,bt==='Dolby Vision');
+      if(bt)setBadge(bt,/^Dolby Vision/.test(bt));
       var note=hlsAudioNote(info);
       if(note)say(note,7000);
       V.src=HLS;V.load();

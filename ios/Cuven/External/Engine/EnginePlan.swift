@@ -55,7 +55,7 @@ struct EnginePlan {
     private static func names(_ media: EngineMedia) -> [String] { media.streams.map { "\($0.kind) \($0.codec) \($0.id)" } }
 
     private static let seconds: Int64 = 1_000_000
-    private static let texts: Set<String> = ["subrip", "text", "ass", "ssa", "webvtt"]
+    private static let texts: Set<String> = ["subrip", "text", "ass", "ssa", "webvtt", "mov_text"]
 
     /// source 只用来告诉它码率多高。disc：光盘镜像里的正片，多长、几段、什么语言都写在播放列表里了
     init(_ media: EngineMedia, source: EngineSource, disc: ExternalDisc? = nil, encoder make: ((EngineCanvas) throws -> EngineEncoder)?) throws {
@@ -82,7 +82,11 @@ struct EnginePlan {
             return a.kind == .audio && a.rate > 0 && a.channels > 0 && a.program == s.program
                 && !(a.codec == "truehd" && a.id >= 0 && all.contains { $0.codec == "ac3" && $0.id == a.id && $0.rate > 0 })
         }
-        media.select([picture] + heard)
+        // 双层的杜比（UHD 原盘）：增强层是同一套节目里另外一路 HEVC，RPU 在它那里。是不是，看了头几帧才知道
+        let others = s.codec == "hevc" ? all.indices.filter { $0 != picture && all[$0].kind == .video && all[$0].codec == "hevc" && !all[$0].still && all[$0].program == s.program } : []
+        var probe = RemuxProbe()
+        func glance(_ i: Int, _ d: Data) { if probe.layers[i, default: []].count < 8 { probe.layers[i, default: []].append(RemuxProbe.Frame(ns: 0, data: RemuxBytes(d))) } }
+        media.select([picture] + heard + others)
 
         // 片头：从第一个关键帧起读几秒，看清帧率、关键帧隔多远、每条声音的头一帧
         var early: [(stream: Int, raw: Int64, data: Data)] = [], total = 0
@@ -97,6 +101,8 @@ struct EnginePlan {
                 guard p.key != 0 else { continue }
                 zero = (raw, max(0, p.pos))
                 frames.append((0, 0, bytesOf(p)))
+            } else if others.contains(i) {
+                glance(i, bytesOf(p))
             } else {
                 early.append((i, raw, bytesOf(p)))
             }
@@ -126,6 +132,8 @@ struct EnginePlan {
                     if p.key { keys.append(t) }
                 }
                 if frames.count < 300 { frames.append((p.t, p.d, frames.count < 12 ? bytesOf(p.raw) : Data())) }
+            } else if others.contains(p.stream) {
+                glance(p.stream, bytesOf(p.raw))
             } else if let t = p.t ?? p.d {
                 hear(p.stream, t, bytesOf(p.raw))
             }
@@ -173,9 +181,13 @@ struct EnginePlan {
             track.video = size
             track.codec = s.codec == "hevc" ? "V_MPEGH/ISO/HEVC" : "V_MPEG4/ISO/AVC"
             if s.extra.first == 1 { track.priv = RemuxBytes(s.extra) }
-            var probe = RemuxProbe()
             probe.video = frames.compactMap { f in f.t.flatMap { $0 >= 0 ? RemuxProbe.Frame(ns: Double($0) * 1000, data: RemuxBytes(f.data)) : nil } }
-            video = try? RemuxVideoTrack.config(track, probe)
+            video = try? RemuxVideoTrack.config(track, probe, layers: others.map { i in
+                var t = MkvTrack()
+                (t.number, t.type, t.codec) = (i, 1, track.codec)
+                if all[i].extra.first == 1 { t.priv = RemuxBytes(all[i].extra) }
+                return t
+            })
         }
         if video == nil {
             guard let make else { throw ExternalError.unsupported(s.codec) }

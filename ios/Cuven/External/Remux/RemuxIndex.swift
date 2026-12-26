@@ -3,7 +3,7 @@ import Foundation
 /// 一份 MKV 的索引：有哪些轨、怎么分段、每段在文件的哪儿。只读三四小截就能建出来，按 JSON 存在本机
 struct RemuxIndex: Codable, Equatable, Sendable {
     /// 结构或者输出变了就加一，存着的旧索引作废
-    static let current = 2
+    static let current = 3
 
     /// 时间轴整体后移这么多秒（苹果的分段器也从 10 秒起）：B 帧的解码时刻永远不会是负的
     static let shift = 10
@@ -12,6 +12,13 @@ struct RemuxIndex: Codable, Equatable, Sendable {
         enum Codec: String, Codable, Sendable { case hevc, avc, av1 }
         /// 杜比 7 档的两种处理：改写成 8.1，或者（改不了时）连元数据一起丢掉、按 HDR10 放
         enum Rewrite: String, Codable, Sendable { case convert, drop }
+        /// 双轨式的杜比 7 档：增强层在哪条轨里、它的帧怎么切。RPU 从那里面取
+        struct Layer: Codable, Equatable, Sendable {
+            var number: Int
+            var nalLength = 4
+            var annexB = false
+            var strip: Data?
+        }
 
         var codecs = ""
         var supplemental: String?
@@ -23,6 +30,8 @@ struct RemuxIndex: Codable, Equatable, Sendable {
         var fps: Double?
         /// 源文件里是几档；放出来是不是杜比看 isDolbyVision
         var dvProfile: Int?
+        /// 第二代（Dolby Vision 2）写 2，别的没有
+        var dvVersion: Int?
 
         var number: Int
         var codec = Codec.hevc
@@ -48,6 +57,7 @@ struct RemuxIndex: Codable, Equatable, Sendable {
         var dolbyBox = ""
         var dolby: Data?
         var rewrite: Rewrite?
+        var layer: Layer?
 
         init(number: Int) { self.number = number }
 
@@ -182,6 +192,8 @@ struct RemuxIndex: Codable, Equatable, Sendable {
                 while i < segmentCount, cut(i).cluster <= next.cluster { i += 1 }
                 if i < segmentCount { p.end = segmentStart + cut(i).cluster }
             }
+            // 双轨式杜比：两条轨在文件里能错开几帧，最后几帧的 RPU 可能排在下一段的关键帧后面。往后多读一截（够了就停）
+            if video.layer != nil { p.end = max(p.end, min(clustersEnd, p.end + 6 << 20)) }
         }
         p.end = min(Int(size), p.end)
         return p
@@ -199,10 +211,13 @@ struct RemuxProbe {
 
     var first: [Int: Frame] = [:]
     var video: [Frame] = []
+    /// 别的视频轨（可能是双轨式杜比的增强层）头几帧，按轨道号
+    var layers: [Int: [Frame]] = [:]
 
     init() {}
 
-    init(_ u: RemuxBytes, _ tracks: [MkvTrack], scale: Int) throws {
+    /// main：正片那条视频轨
+    init(_ u: RemuxBytes, _ tracks: [MkvTrack], main: Int, scale: Int) throws {
         let wanted = Dictionary(tracks.map { ($0.number, $0) }, uniquingKeysWith: { $1 })
         var clusterTime = 0
         // 簇里又是簇（尺寸未知的簇会把后面的都包进来）：自己记栈，不递归，乱写的文件能套出几十万层
@@ -221,7 +236,9 @@ struct RemuxProbe {
             guard el.id == MkvID.simpleBlock || el.id == MkvID.blockGroup, let blk = try? MkvBlock(u, el),
                   let t = wanted[blk.track], let data = blk.frames.first else { continue }
             let ns = Double(clusterTime + blk.relative) * Double(scale)
-            if t.type == 1 {
+            if t.type == 1, t.number != main {
+                if layers[t.number, default: []].count < 8 { layers[t.number, default: []].append(Frame(ns: ns, data: t.whole(data))) }
+            } else if t.type == 1 {
                 if video.count < 96 { video.append(Frame(ns: ns, data: t.whole(data))) }
             } else if first[t.number] == nil {
                 first[t.number] = Frame(ns: ns, data: t.whole(data))
@@ -371,18 +388,19 @@ extension RemuxIndex {
         if firstCluster < 0 { firstCluster = segmentStart + (keys.map(\.cluster).min() ?? 0) }
         firstCluster = min(firstCluster, size)
 
-        let audioTracks = tracks.filter { $0.type == 2 }, probed = [vt] + audioTracks
+        let layers = tracks.filter { $0.type == 1 && $0.number != vt.number && $0.codec == "V_MPEGH/ISO/HEVC" && !$0.encrypted && !$0.zlib }
+        let audioTracks = tracks.filter { $0.type == 2 }, probed = [vt] + audioTracks + layers
         var probeData: RemuxBytes
         if let d = await opening, firstCluster == from { probeData = d } else {
             probeData = try await file.read(firstCluster, min(segmentEnd, firstCluster + probeSize))
         }
-        var probe = try RemuxProbe(probeData, probed, scale: scale)
-        // 有的音轨晚一点才出声
-        if probeData.count >= probeSize, audioTracks.contains(where: { probe.first[$0.number] == nil }) {
+        var probe = try RemuxProbe(probeData, probed, main: vt.number, scale: scale)
+        // 有的音轨晚一点才出声；4K 的头一帧就有一两 MB，增强层可能一帧都还没轮到
+        if probeData.count >= probeSize, audioTracks.contains(where: { probe.first[$0.number] == nil }) || layers.contains(where: { probe.layers[$0.number] == nil }) {
             probeData = try await file.read(firstCluster, min(segmentEnd, firstCluster + 4 * probeSize))
-            probe = try RemuxProbe(probeData, probed, scale: scale)
+            probe = try RemuxProbe(probeData, probed, main: vt.number, scale: scale)
         }
-        let video = try RemuxVideoTrack.config(vt, probe)
+        let video = try RemuxVideoTrack.config(vt, probe, layers: layers)
         let audio = audioTracks.map { RemuxAudioTrack.config($0, probe.first[$0.number]) }
 
         // 簇区到哪儿为止：簇后面第一个已知的顶层元素

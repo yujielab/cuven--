@@ -8,6 +8,8 @@ struct ExternalFilm: Sendable {
         var width: Int?
         var height: Int?
         var dvProfile: Int?
+        /// 杜比视界第二代写 2
+        var dvVersion: Int?
     }
 
     var reel: ExternalReel
@@ -52,7 +54,8 @@ struct ExternalFilm: Sendable {
                                     subtitleName: { ExternalTrackName.subtitle($0.name, lang: $0.lang, forced: $0.forced) },
                                     chapters: stream.chapters.isEmpty ? disc?.chapters.map { ExternalChapter(kind: .chapter, start: $0) } ?? [] : stream.chapters)
             return ExternalFilm(reel: reel, entry: "master.m3u8", isHLS: true,
-                                video: Video(codecs: v.codecs, range: v.range, width: v.width, height: v.height, dvProfile: v.isDolbyVision ? v.dvProfile : nil))
+                                video: Video(codecs: v.codecs, range: v.range, width: v.width, height: v.height, dvProfile: v.isDolbyVision ? v.dvProfile : nil,
+                                             dvVersion: v.isDolbyVision ? v.dvVersion : nil))
         }
         do {
             if head.starts(with: [0x1A, 0x45, 0xDF, 0xA3]) {
@@ -69,6 +72,11 @@ struct ExternalFilm: Sendable {
                     }
                 }
             } else if isMP4(head), let first = try? await RemuxMP4.inspect(notes), first.playable {
+                // 双层的杜比（7 档）苹果只认基础层：让引擎把 RPU 改写成 8.1，放出来还是杜比视界。走不通的照旧当 HDR10 放
+                if first.dvProfile == 7, Engine.isAvailable, let engine = try? await Engine.open(file, name: "film.mp4", disc: disc) {
+                    if engine.index.video.isDolbyVision, let film = try? await segmented(.engine(engine), engine.index, await subtitles, await found) { return film }
+                    engine.close()
+                }
                 var mp4 = first
                 try decodes(mp4.needsAV1, mp4.dvProfile == 5)
                 try await hears(mp4.audioPlayable)
@@ -81,7 +89,8 @@ struct ExternalFilm: Sendable {
                                         audioName: { _ in "" }, subtitleName: { _ in "" }, head: notes.head)
                 return ExternalFilm(reel: reel, entry: mp4.quicktime ? "file.mov" : "file.mp4", isHLS: false,
                                     video: Video(codecs: mp4.codecs, range: mp4.range, width: mp4.video?.width, height: mp4.video?.height,
-                                                 dvProfile: mp4.codecs?.hasPrefix("dv") == true ? mp4.dvProfile : nil))
+                                                 dvProfile: mp4.codecs?.hasPrefix("dv") == true ? mp4.dvProfile : nil,
+                                                 dvVersion: mp4.codecs?.hasPrefix("dv") == true ? mp4.dvVersion : nil))
             }
             // 别的都交给引擎：TS、AVI、WMV、RMVB、VOB…
             guard Engine.isAvailable else { throw ExternalError.unsupported(stream.container) }

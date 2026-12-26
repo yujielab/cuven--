@@ -183,13 +183,14 @@ private struct EnginePack {
     }
 
     /// 每段的第一帧都当关键帧标：播放器只肯从那儿开始
-    mutating func add(_ d: UnsafeRawBufferPointer, _ t: Int64, key: Bool) throws {
-        bytes += try writer.add(d, ns: Double(t) * 1000, key: key || isEmpty)
+    mutating func add(_ d: UnsafeRawBufferPointer, _ t: Int64, key: Bool, rpu: [UInt8]? = nil) throws {
+        bytes += try writer.add(d, ns: Double(t) * 1000, key: key || isEmpty, rpu: rpu)
         isEmpty = false
         if writer.readySeconds >= 1 || bytes >= RemuxSegment.fragmentBytes { try flush(final: false) }
     }
 
     mutating func add(_ c: EngineCoded) throws { try c.data.withUnsafeBytes { try add($0, c.t, key: c.key) } }
+    mutating func add(_ f: RemuxLayerSync.Frame) throws { try f.data.withUnsafeBytes { try add($0, Int64(f.time), key: f.key, rpu: f.rpu) } }
 
     mutating func flush(final: Bool) throws {
         bytes = 0
@@ -202,7 +203,7 @@ private struct EnginePack {
 
 /// 出画面
 private final class EnginePictures {
-    private struct Frame { var t: Int64; var key: Bool; var data: Data }
+    private typealias Frame = RemuxLayerSync.Frame
 
     private let plan: EnginePlan
     private let media: EngineMedia
@@ -218,6 +219,10 @@ private final class EnginePictures {
     /// 原样拷：下一段开头那几帧，已经读过来了
     private var held: [Frame] = []
     private var lastKey: Frame?
+    /// 双层的杜比（原盘：基础层、增强层各占一路）：基础层的帧在这里等增强层那一路的 RPU，等到了的在 ready 里
+    private let layer: RemuxIndex.Video.Layer?
+    private var sync = RemuxLayerSync()
+    private var ready: [Frame] = []
 
     /// 重新编码：下一段的第一幅，已经编好了
     private var decoder: OpaquePointer?
@@ -229,6 +234,7 @@ private final class EnginePictures {
         self.media = media
         reader = EngineReader(media, video: plan.picture, clock: plan.clock, origin: plan.origin)
         step = Int64(1e6 / (plan.index.video.fps ?? 25))
+        layer = plan.index.video.layer
     }
 
     deinit { if let decoder { vx_video_close(decoder) } }
@@ -239,8 +245,8 @@ private final class EnginePictures {
         let fresh = next != k
         next = nil
         if fresh {
-            media.select([plan.picture])
-            (head, last, held, carry, draining) = (nil, nil, [], nil, false)
+            media.select([plan.picture] + (layer.map { [$0.number] } ?? []))
+            (head, last, held, ready, carry, draining) = (nil, nil, [], [], nil, false)
         }
         var pack = EnginePack(plan.index, k, out)
         if let encoder = plan.encoder { try convert(k, fresh, encoder, &pack) } else { try copy(k, fresh, &pack) }
@@ -258,7 +264,9 @@ private final class EnginePictures {
         var back: Int64 = key ? (plan.clock == nil ? 0 : plan.gop) + (plan.exact ? 0 : 4 * plan.step) : 500_000
         for attempt in 0..<7 {
             try reader.seek(t - back)
+            sync = RemuxLayerSync()
             while let p = try reader.next() {
+                guard p.stream == plan.picture else { pair(p); continue }
                 guard let at = p.t ?? p.d, p.key || !key else { continue }
                 if at <= t - 250_000 || (p.key && at <= t) || reader.atStart || attempt == 6 {
                     head = p
@@ -283,24 +291,25 @@ private final class EnginePictures {
         func give(_ list: [Frame]) throws {
             for f in list {
                 if f.key { lastKey = f }
-                try f.data.withUnsafeBytes { try pack.add($0, f.t, key: f.key) }
+                try pack.add(f)
             }
         }
         while let f = try frame() {
+            let t = Int64(f.time)
             if !started {
-                if f.t < a { if f.key { lastKey = f }; continue }
-                if f.t < b, !f.key { wait.append(f); continue }
+                if t < a { if f.key { lastKey = f }; continue }
+                if t < b, !f.key { wait.append(f); continue }
                 started = true
-                if f.t < b { wait = [] }
+                if t < b { wait = [] }
                 try give(wait)
                 wait = []
             }
-            if f.t >= c || (f.key && f.t >= b) {
-                if f.t < c { try give(wait); wait = [] }
+            if t >= c || (f.key && t >= b) {
+                if t < c { try give(wait); wait = [] }
                 held = wait + [f]
                 return try fill(k, &pack)
             }
-            if f.t < b, wait.isEmpty { try give([f]) } else { wait.append(f) }
+            if t < b, wait.isEmpty { try give([f]) } else { wait.append(f) }
         }
         try give(wait)
         try fill(k, &pack)
@@ -308,22 +317,31 @@ private final class EnginePictures {
 
     private func frame() throws -> Frame? {
         if !held.isEmpty { return held.removeFirst() }
-        while let p = try read() {
-            guard p.stream == plan.picture else { continue }
+        while ready.isEmpty {
+            guard let p = try read() else { ready = sync.rest(); break }
+            guard p.stream == plan.picture else { pair(p); continue }
             let t = p.t ?? p.d ?? (last ?? 0) + step
             last = max(last ?? t, t)
             // 片头第一个关键帧之前的、解不开的那几帧
             if t < 0 { continue }
-            return Frame(t: t, key: p.key, data: Data(p.bytes))
+            let f = Frame(time: Int(t), key: p.key, data: [UInt8](p.bytes))
+            ready = layer == nil ? [f] : sync.base(f)
         }
-        return nil
+        return ready.isEmpty ? nil : ready.removeFirst()
+    }
+
+    /// 增强层那一路的一帧：只要它的 RPU
+    private func pair(_ p: EngineReader.Packet) {
+        guard let layer, p.stream == layer.number, let t = p.t ?? p.d, let rpu = RemuxLayerSync.rpu(p.bytes, layer) else { return }
+        ready += sync.layer(Int(t), rpu)
     }
 
     /// 这一段什么都没有（片长写长了，或者中间断了一大截）：停在前面的画面上，别让播放器卡住
     private func fill(_ k: Int, _ pack: inout EnginePack) throws {
         guard pack.isEmpty else { return }
-        guard let f = lastKey else { throw RemuxError.damaged("empty segment") }
-        try f.data.withUnsafeBytes { try pack.add($0, plan.starts[k], key: true) }
+        guard var f = lastKey else { throw RemuxError.damaged("empty segment") }
+        f.time = Int(plan.starts[k])
+        try pack.add(f)
     }
 
     // MARK: 重新编码
@@ -518,7 +536,8 @@ private final class EngineSounds {
         guard var t = p.t ?? p.d ?? following[stream].map({ Int64($0) }) else { return }
         if plan.texts.contains(stream) {
             let length = p.raw.duration > 0 ? reader?.media.streams[stream].us(p.raw.duration) ?? 0 : 0
-            if t >= 0, !p.bytes.isEmpty { tails[stream, default: []].append(Sample(t: t, key: true, data: Data(p.bytes), length: length)) }
+            let words = reader?.media.streams[stream].codec == "mov_text" ? Self.words(p.bytes) : Data(p.bytes)
+            if t >= 0, !words.isEmpty { tails[stream, default: []].append(Sample(t: t, key: true, data: words, length: length)) }
             return
         }
         guard let i = plan.sounds.firstIndex(where: { $0.stream == stream }), t >= -10_000 else { return }
@@ -568,6 +587,13 @@ private final class EngineSounds {
         if x.mode == .copy { s.t = slot(t, x) }
         tails[stream, default: []].append(s)
         reached[stream] = max(reached[stream] ?? .min, s.t)
+    }
+
+    /// MP4 里的一句字幕：前两个字节是多长，字后面跟着的是样式。两句之间空着的是一句空话
+    private static func words(_ b: UnsafeRawBufferPointer) -> Data {
+        guard b.count > 2 else { return Data() }
+        let d = Data(b[2..<min(b.count, 2 + Int(b[0]) << 8 + Int(b[1]))])
+        return d.starts(with: [0xFE, 0xFF]) ? Data((String(data: d, encoding: .utf16) ?? "").utf8) : d
     }
 
     /// 吸到采样网格上再分段：差一两微秒不会让一帧落到两段里，或者哪段都没有

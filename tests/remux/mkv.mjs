@@ -131,7 +131,7 @@ function prefix(frames, most = 6) {
  *   lace {轨道类型: 1 xiph | 2 固定 | 3 ebml}、groups（0…1，用 BlockGroup 的比例）、strip [轨道类型]、zlib（字幕）、encrypted（视频）
  *   unknown（簇的尺寸未知；'segment' 连 Segment 也是）、relative（Cues 里写不写块的位置）、subCues（字幕有没有索引；'time' = 只写到簇）
  *   cues 'front' | 'end' | 'second'（登记在第二个 SeekHead 里）| 'lost'（哪儿都没登记）| 'none'、noise（夹 Void、CRC-32、PrevSize…）
- *   additions 'first' | 'last'（每个组都带附加数据，排在块前面还是后面）、shift（整体后移，单位 ms）、scale（时间单位换成几纳秒）、jitter（视频时间戳抖一抖，ms）、gaps（音频丢几帧）、blocks（一个簇最多几个块）、attach（附件多大）、pad（每个簇里垫多少）、track(t) 改轨道
+ *   opens（哪条轨的关键帧开新簇，不写就是头一条视频轨）、additions 'first' | 'last'（每个组都带附加数据，排在块前面还是后面）、shift（整体后移，单位 ms）、scale（时间单位换成几纳秒）、jitter（视频时间戳抖一抖，ms）、gaps（音频丢几帧）、blocks（一个簇最多几个块）、attach（附件多大）、pad（每个簇里垫多少）、track(t) 改轨道
  */
 export function write(film, o = {}, seed = 1) {
   const d = dice(seed), relative = o.relative ?? true;
@@ -151,7 +151,7 @@ export function write(film, o = {}, seed = 1) {
     if (o.encrypted && t.type === 1) t.kids.push({ id: ID.ContentEncodings, data: el(0x6240, Buffer.concat([num(0x5033, 1), el(0x5035, num(0x47E1, 5))])) });
     o.track?.(t, { num, small });
   }
-  const type = Object.fromEntries(tracks.map(t => [t.number, t.type]));
+  const type = Object.fromEntries(tracks.map(t => [t.number, t.type])), main = tracks.find(t => t.type === 1)?.number;
   if (o.gaps) list = list.filter((b, i) => type[b.track] !== 2 || i < 20 || !d.hit(0.03));
   if (o.jitter) for (const b of list) if (type[b.track] === 1) b.time += d.int(o.jitter * 2 + 1) - o.jitter;
   for (const b of list) b.time = Math.max(0, b.time + (o.shift || 0));
@@ -183,8 +183,8 @@ export function write(film, o = {}, seed = 1) {
   let cur = null, blocks = 0;
   const wide = () => (o.noise && d.hit(0.3) ? 4 + d.int(5) : 0);
   for (const b of list) {
-    const isKey = type[b.track] === 1 && b.key;
-    const full = cur && (blocks >= (o.blocks || 400) || Math.abs(b.time - cur.time) > 30000 || (o.unaligned ? d.hit(0.01) : isKey));
+    const isKey = b.track === main && b.key;
+    const full = cur && (blocks >= (o.blocks || 400) || Math.abs(b.time - cur.time) > 30000 || (o.unaligned ? d.hit(0.01) : b.track === (o.opens ?? main) && b.key));
     if (!cur || full) { cur = { time: b.time, parts: [], size: 0 }; clusters.push(cur); blocks = 0;
       if (o.noise && d.hit(0.5)) add(el(ID.CRC, Buffer.alloc(4)));
       add(num(ID.Timestamp, b.time, d.pick([0, 4, 8])));

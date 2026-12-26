@@ -1815,7 +1815,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     static func risk(_ name: String) -> Int {
         let s = MediaSpec(name: name)
         var r = 0
-        if s.range == "杜比视界" { r += 4 } else if s.range != nil { r += 2 }
+        if s.range?.hasPrefix("杜比视界") == true { r += 4 } else if s.range != nil { r += 2 }
         if s.resolution == "4K" || s.resolution == "8K" { r += 2 }
         if s.video?.hasPrefix("HEVC") == true || s.video?.hasPrefix("AV1") == true { r += 1 }
         return r
@@ -2916,8 +2916,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 文件名里写着杜比视界 / HDR（直链没有 info.json）：取帧时按它来
         if let name = current?.name {
             let specs = FileName.specs(name)
-            if specs.contains("杜比视界") { d.dolbyVision = true }
-            if specs.contains("杜比视界") || specs.contains(where: { $0.hasPrefix("HDR") }) { d.hdr = true }
+            if specs.contains(where: { $0.hasPrefix("杜比视界") }) { d.dolbyVision = true }
+            if specs.contains(where: { $0.hasPrefix("杜比视界") || $0.hasPrefix("HDR") }) { d.hdr = true }
         }
         d.recovering = recovering
         d.attempt = recoverAttempts

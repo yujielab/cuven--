@@ -65,6 +65,13 @@ enum FileName {
         return t.isEmpty ? s : t
     }
 
+    /// 杜比视界第二代（Dolby Vision 2）：DV2、DoVi2、Dolby Vision 2、杜比视界 2 / 第二代。
+    /// 「DoVi.2160p」「DoVi.2Audio」「Dolby.Vision.2.0」里的 2 说的是别的
+    static func isSecondDolby(_ name: String) -> Bool {
+        name.range(of: "(?<![a-z0-9])dv2(?![a-z0-9])|(dolby[ ._-]?vision|dovi)[ ._-]?2(?![0-9a-z]|\\.[0-9](?![0-9]))|杜比视界 ?(2(?![0-9a-z声音])|第?二代)",
+                   options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     /// 详情页的规格徽标（首页 / 列表不出，见网页版的规矩）
     static func specs(_ name: String) -> [String] {
         let n = name.lowercased()
@@ -73,7 +80,8 @@ enum FileName {
         if has("(^|[^0-9])(4320p|8k)([^0-9a-z]|$)") { out.append("8K") }
         else if has("(^|[^0-9])(2160p|4k|uhd)([^0-9a-z]|$)") { out.append("4K") }
         else if has("1080p") { out.append("1080p") }
-        if has("(^|[^a-z])(dv|dovi|dolby[ ._]?vision)([^a-z]|$)") { out.append("杜比视界") }
+        if isSecondDolby(n) { out.append("杜比视界 2") }
+        else if has("(^|[^a-z])(dv|dovi|dolby[ ._]?vision)([^a-z]|$)") { out.append("杜比视界") }
         if has("hdr10\\+|hdr10plus") { out.append("HDR10+") }
         else if has("(^|[^a-z])hdr(10)?([^a-z]|$)") { out.append("HDR") }
         if has("atmos") { out.append("杜比全景声") }

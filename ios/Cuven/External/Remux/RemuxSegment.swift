@@ -2,7 +2,9 @@ import Foundation
 
 /// 一段的拆装：把这一段的字节一截一截喂进来，出 fMP4 分片。一次只在一个任务里用。
 /// 分段边界：Cues 里写了块在簇里的位置就按字节位置切；没写就从簇头开始，以「时间到了的那个关键帧」为界。
-/// 相邻两段用同一个判定，每个块恰好落在一段里，不重不漏
+/// 相邻两段用同一个判定，每个块恰好落在一段里，不重不漏。
+/// 双轨式杜比的增强层例外：它和基础层对应的那一帧可能在分界的另一边。段首之前同一簇里的照样看；
+/// 到了段尾还有几帧没等到 RPU 的，接着往后找（linger），这时只看增强层的块
 final class RemuxSegment {
     struct Wants: Sendable {
         /// 视频（连同复用进来的默认音轨）
@@ -21,6 +23,8 @@ final class RemuxSegment {
     private(set) var isDamaged = false
 
     private let videoTrack: Int
+    /// 双轨式杜比的增强层
+    private let layer: RemuxIndex.Video.Layer?
     private let plan: RemuxIndex.Plan
     private let scale: Double
     /// 到这儿为止（不含）
@@ -42,6 +46,8 @@ final class RemuxSegment {
     private var endBlock = -1
     private var endPending = false
     private var delivered = false
+    /// 这一段的块都收齐了，只差几帧的 RPU
+    private var lingering = false
 
     // MARK: 往哪儿出
 
@@ -54,12 +60,14 @@ final class RemuxSegment {
     }
 
     private var routes: [Int: Route] = [:]
+    private var sync = RemuxLayerSync()
     private let video: RemuxPicture?
     private var muxed: RemuxVoice?
     private var voices: [Int: RemuxVoice] = [:]
     private var raws: [Int: RemuxRaw] = [:]
     private var texts: [Int: [RemuxSubtitleBlock]] = [:]
     private var ready: [Data] = []
+    private var started = false
     /// 上次封片以来收了多少
     private var bytes = 0
     private var sequence: Int
@@ -71,6 +79,7 @@ final class RemuxSegment {
 
     init(_ index: RemuxIndex, _ segment: Int, wants: Wants) {
         videoTrack = index.video.number
+        layer = wants.video ? index.video.layer : nil
         let k = max(0, min(segment, index.segmentCount - 1))
         let empty = RemuxIndex.Plan(start: 0, startRelative: -2, startTime: 0, first: true, end: 0)
         plan = index.segmentCount > 0 ? index.plan(k) : empty
@@ -124,6 +133,7 @@ final class RemuxSegment {
         isDone = true
         finished = true
         held = []
+        try synced(sync.rest())
         try flush(final: true)
         for v in voices.values { v.publish(final: true) }
         return drain()
@@ -225,7 +235,7 @@ final class RemuxSegment {
 
     private func element(_ w: UnsafeRawBufferPointer) throws -> Step {
         let rest = limit - position
-        if endBlock >= 0, position >= endBlock { return .end }
+        if endBlock >= 0, position >= endBlock, !lingering, !linger() { return .end }
         if rest < 2 { return .end }
         let first = min(16, rest)
         if w.count < first { return .more(first) }
@@ -235,7 +245,7 @@ final class RemuxSegment {
         if id.value == MkvID.cluster {
             let data = position + head
             if position == plan.start, plan.startRelative >= 0 { startBlock = data + plan.startRelative }
-            if position == plan.endCluster {
+            if position == plan.endCluster, !lingering {
                 if plan.endRelative >= 0 { endBlock = data + plan.endRelative } else { endPending = true }
             }
             return .next(head)
@@ -251,8 +261,7 @@ final class RemuxSegment {
         }
         guard id.value == MkvID.simpleBlock || id.value == MkvID.blockGroup else { return .next(total) }
         if skipping, startBlock >= 0 {
-            if position < startBlock { return .next(total) }
-            skipping = false
+            if position >= startBlock { skipping = false } else if layer == nil { return .next(total) }
         }
         return try block(w, h, simple: id.value == MkvID.simpleBlock, head: head, total: total, rest: rest)
     }
@@ -277,12 +286,12 @@ final class RemuxSegment {
             p += data + sz.value
         }
         guard let bh else { return .next(total) }
-        let isVideo = bh.track == videoTrack
+        let isVideo = bh.track == videoTrack, isLayer = layer?.number == bh.track
         let watch = isVideo && ((skipping && startBlock < 0) || endPending)
-        let route = routes[bh.track], wanted = isVideo ? video != nil : route != nil
+        let route = routes[bh.track], wanted = !lingering && (isVideo ? video != nil : route != nil)
         let time = clusterTime + bh.relative
-        if !(wanted && (!skipping || watch)), simple || !watch {
-            if watch, bh.flags & 0x80 != 0, boundary(time) { return .end }
+        if !isLayer, !(wanted && (!skipping || watch)), simple || !watch {
+            if watch, bh.flags & 0x80 != 0, boundary(time), !linger() { return .end }
             return .next(total)
         }
 
@@ -306,8 +315,8 @@ final class RemuxSegment {
             }
             key = !reference
         }
-        if watch, key, boundary(time) { return .end }
-        guard let body, !skipping, wanted else { return .next(total) }
+        if watch, key, boundary(time) { return linger() ? .next(total) : .end }
+        guard let body, isLayer || (!skipping && wanted) else { return .next(total) }
         let start = peek(w, body.lowerBound, min(body.lowerBound + 11, body.upperBound))
         guard let again = MkvBlockHead(start, 0, start.count) else { return .next(total) }
         let data = body.lowerBound + again.data..<body.upperBound
@@ -318,8 +327,22 @@ final class RemuxSegment {
             guard let laces = try? MkvBlockHead.laces(u, 0, u.count, bh.flags) else { return .next(total) }
             frames = laces.map { data.lowerBound + $0.lowerBound..<data.lowerBound + $0.upperBound }
         }
+        if isLayer {
+            if let layer, let f = frames.first, let rpu = RemuxLayerSync.rpu(UnsafeRawBufferPointer(rebasing: w[f]), layer) {
+                try synced(sync.layer(time, rpu))
+                if due { try flush(final: false) }
+            }
+            return lingering && sync.isEmpty ? .end : .next(total)
+        }
         try deliver(w, isVideo ? nil : route, time, key, duration, frames)
         return .next(total)
+    }
+
+    /// 段尾到了。双轨式杜比还有几帧在等 RPU 的，接着往后找；false = 不用找了
+    private func linger() -> Bool {
+        guard !sync.isEmpty else { return false }
+        (lingering, skipping, endPending) = (true, false, false)
+        return true
     }
 
     /// 一个视频关键帧到了：是不是该开始、该结束了。true = 这一段到此为止
@@ -331,14 +354,28 @@ final class RemuxSegment {
 
     // MARK: 装
 
+    private var due: Bool { (video?.readySeconds ?? 0) >= 1 || bytes >= Self.fragmentBytes }
+
+    /// 等到了 RPU 的几帧
+    private func synced(_ frames: [RemuxLayerSync.Frame]) throws {
+        for f in frames { bytes += try f.data.withUnsafeBytes { try video?.add($0, ns: Double(f.time) * scale, key: f.key, rpu: f.rpu) ?? 0 } }
+    }
+
     /// route 是 nil：视频
     private func deliver(_ w: UnsafeRawBufferPointer, _ route: Route?, _ time: Int, _ key: Bool, _ duration: Int, _ frames: [Range<Int>]) throws {
         let ns = Double(time) * scale
         delivered = true
         guard let route else {
             guard let video, let f = frames.first else { return }
-            bytes += try video.add(UnsafeRawBufferPointer(rebasing: w[f]), ns: ns, key: key)
-            if video.readySeconds >= 1 || bytes >= Self.fragmentBytes { try flush(final: false) }
+            if layer != nil {
+                // 第一个关键帧之前的本来就不要，不用等
+                guard started || key else { return }
+                started = true
+                try synced(sync.base(.init(time: time, key: key, data: [UInt8](w[f]))))
+            } else {
+                bytes += try video.add(UnsafeRawBufferPointer(rebasing: w[f]), ns: ns, key: key)
+            }
+            if due { try flush(final: false) }
             return
         }
         if route.muxed, let muxed {

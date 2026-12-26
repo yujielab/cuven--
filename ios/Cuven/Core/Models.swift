@@ -543,12 +543,14 @@ struct HLSVideoInfo: Decodable, Sendable {
     var width: Int?
     var height: Int?
     var dvProfile: Int?
+    /// 杜比视界第几代：第二代（Dolby Vision 2）是 2，别的不写
+    var dvVersion: Int?
 
     private enum Keys: String, CodingKey { case codecs, range, width, height, dolbyVision }
-    private enum DVKeys: String, CodingKey { case profile }
+    private enum DVKeys: String, CodingKey { case profile, version }
 
-    init(codecs: String?, range: String?, width: Int?, height: Int?, dvProfile: Int?) {
-        self.codecs = codecs; self.range = range; self.width = width; self.height = height; self.dvProfile = dvProfile
+    init(codecs: String?, range: String?, width: Int?, height: Int?, dvProfile: Int?, dvVersion: Int? = nil) {
+        self.codecs = codecs; self.range = range; self.width = width; self.height = height; self.dvProfile = dvProfile; self.dvVersion = dvVersion
     }
 
     init(from decoder: Decoder) throws {
@@ -557,16 +559,18 @@ struct HLSVideoInfo: Decodable, Sendable {
         range = c.str(.range)
         width = c.int(.width)
         height = c.int(.height)
-        dvProfile = (try? c.nestedContainer(keyedBy: DVKeys.self, forKey: .dolbyVision)).flatMap { $0.int(.profile) }
+        let dolby = try? c.nestedContainer(keyedBy: DVKeys.self, forKey: .dolbyVision)
+        dvProfile = dolby?.int(.profile)
+        dvVersion = dolby?.int(.version)
     }
 
-    /// 诊断日志里的一段：「hvc1.2.4.L153.B0 PQ 3840x2160 dv8」
+    /// 诊断日志里的一段：「hvc1.2.4.L153.B0 PQ 3840x2160 dv8」，第二代的「dv8/2」
     var summary: String {
         var parts: [String] = []
         if let codecs, !codecs.isEmpty { parts.append(codecs) }
         if let range, !range.isEmpty { parts.append(range) }
         if let width, let height { parts.append("\(width)x\(height)") }
-        if let dvProfile { parts.append("dv\(dvProfile)") }
+        if let dvProfile { parts.append("dv\(dvProfile)" + (dvVersion.map { "/\($0)" } ?? "")) }
         return parts.joined(separator: " ")
     }
 }
@@ -959,7 +963,7 @@ enum PremiumBar {
         }
         var extra = 0
         switch spec.range {
-        case "杜比视界": extra += 3
+        case "杜比视界", "杜比视界 2": extra += 3
         case "HDR10+", "HDR10": extra += 2
         case "HLG": extra += 1
         default: break
